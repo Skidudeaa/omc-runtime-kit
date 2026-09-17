@@ -1,5 +1,5 @@
 # Amo OMC Runtime Kit — v1.0.0
-A versioned recovery package for the working Fable-lead / Astra-worker setup on Apple Silicon macOS.
+Source repository for Amo's project-independent Fable-lead / Astra-worker setup, with a versioned recovery package for Apple Silicon macOS.
 
 ## Captured baseline
 - OMC CLI/plugin 5.4.0, Claude Code 2.1.274, npm Codex 0.154.0, worker Codex 0.154.0-alpha.6.2, tmux 3.6.
@@ -36,3 +36,5 @@ Worker-to-leader wake notifications have reported `mailbox_membership_unresolvab
 Treat tagged releases as immutable. Change the kit, validate in an isolated fixture, create a new version/tag, then install while sessions are closed.
 `vendor/omc-source-5.4.0.tar.gz` preserves source and dependency-lock/build files for maintenance; runtime archives preserve the exact deployed code. Upstream OMC license: `vendor/OMC-LICENSE`.
 No Git remote or public publication is configured by packaging this snapshot.
+Next deployment target: Ubuntu on DigitalOcean, after the Mac setup is stable. This release remains macOS-only; droplet deployment has not started.
+Before exporting: verify a real two-worker Mac run, add Linux client discovery/provisioning without ChatGPT.app or Homebrew assumptions, and prove isolated Linux launch, task completion, review/integration, and rollback. Preserve high effort and the two-worker policy; authenticate separately on the droplet and transfer no Mac credentials or active session state.
