@@ -1,8 +1,9 @@
-# Amo OMC Runtime Kit — v1.0.0
+# Amo OMC Runtime Kit — v1.0.1
 Source repository for Amo's project-independent Fable-lead / Astra-worker setup, with a versioned recovery package for Apple Silicon macOS.
 
 ## Captured baseline
 - OMC CLI/plugin 5.4.0, Claude Code 2.1.274, npm Codex 0.154.0, worker Codex 0.154.0-alpha.6.2, tmux 3.6.
+- Claude's captured version is inventory: client updates alone never block a prompt or restore. Authentication, routing, safeguards, all other version pins, and integrity checks still apply; normal checks do not rewrite the lock.
 - Fable 5.1 and ordinary Astra workers default to high; named higher-effort overrides remain explicit.
 - Prefer two concurrent Astra workers for independent assignments, one for overlapping work; exceed two only when explicitly requested. This is coordinator policy: OMC 5.4.0 does not enforce `team.ops.maxAgents`. Saved instructions take effect after installation in a new session.
 - Patched runtime binaries and source, global routing, two OMC shell/runtime hooks, coordinator instructions, worker presets, wrapper, process-identity helper, and integrity checker.
@@ -29,8 +30,7 @@ The kit replaces references to experimental fix folders with an immutable helper
 
 ## Evidence and remaining issues
 The baseline completed a native OMC task in a worker worktree and passed its post-run integrity check. `evidence/baseline.json` records the proof boundary.
-Live workers have still shown `t`/Vercel MCP startup warnings despite disable overrides. Configured suppression is captured; completely silent startup is not certified.
-Worker-to-leader wake notifications have reported `mailbox_membership_unresolvable`; durable task claims and completion worked.
+Known issues: `t`/Vercel MCP startup warnings persist despite suppression; worker-to-leader wake notifications have reported `mailbox_membership_unresolvable`. Durable task claims and completion worked; silent startup is not certified.
 
 ## Maintenance
 Treat tagged releases as immutable. Change the kit, validate in an isolated fixture, create a new version/tag, then install while sessions are closed.

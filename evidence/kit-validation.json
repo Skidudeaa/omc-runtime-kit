@@ -2,6 +2,20 @@
   "activationAttempted": false,
   "activeRuntimeGuardBlocked": true,
   "checkedAt": "2026-09-17T22:27:56.528159+00:00",
+  "claudeUpdateFix": {
+    "actualPromptHookPassed": true,
+    "automaticLockRewrites": false,
+    "checkedAt": "2026-09-17T23:24:29.031277+00:00",
+    "liveCheckerUpdated": true,
+    "restoreCapturesCurrentClaudeClient": "2.1.275 (Claude Code)",
+    "restorePreviewPassed": true,
+    "scope": "Claude client version is informational; existing auth, routing, worker, integrity, and transaction checks remain enforced.",
+    "sessionsRestarted": false,
+    "staleClaudeVersionPassedRealProbe": true,
+    "tamperedWrapperStillBlockedRealProbe": true,
+    "testsPassed": 33,
+    "version": "1.0.1"
+  },
   "independentAstraReview": "APPROVE",
   "installedRuntimeUnchanged": true,
   "previewPlannedFiles": 10,
@@ -10,5 +24,6 @@
   "reviewScope": "Routing restoration, configuration merges, archive integrity, rendering, session guard, rollback, and two-worker coordinator policy. Final documentation names the kit CLI.",
   "runtimeDoctorPassed": true,
   "unitTestsPassed": 29,
+  "versionAtOriginalReview": "1.0.0",
   "workerPolicy": "Two independent assignments preferred; instructions enforce the policy, not a native hard cap."
 }

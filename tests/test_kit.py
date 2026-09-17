@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+from contextlib import redirect_stdout
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -8,9 +10,15 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import kit
+
+spec = importlib.util.spec_from_file_location("omc_check", kit.ROOT / "runtime/omc-check.py")
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
 
 
 class KitTests(unittest.TestCase):
@@ -98,6 +106,98 @@ class KitTests(unittest.TestCase):
         self.assertNotIn("imported-from", text)
         self.assertNotIn("## CLINICAL", text)
         self.assertNotIn("Dr. Nick", text)
+
+    def test_restore_uses_current_claude_client_but_retains_worker_pin(self) -> None:
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            layout = SimpleNamespace(home=Path(directory), npm=Path(directory) / "npm")
+            for worker in [pinned["versions"]["codex_worker"], "codex-cli 999.0.0"]:
+                with self.subTest(worker=worker), \
+                     mock.patch.object(kit.sys, "platform", "darwin"), \
+                     mock.patch.object(kit.platform, "machine", return_value="arm64"), \
+                     mock.patch.object(kit.release, "production_layout", return_value=layout), \
+                     mock.patch.object(kit, "read_json", return_value=copy.deepcopy(pinned)), \
+                     mock.patch.object(kit.shutil, "which", return_value="/usr/bin/python3"), \
+                     mock.patch.object(kit.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                     mock.patch.object(kit, "run", side_effect=["2.1.275 (Claude Code)", worker,
+                         pinned["versions"]["codex_npm"], pinned["versions"]["tmux"], pinned["versions"]["omc_cli"]]):
+                    if worker == pinned["versions"]["codex_worker"]:
+                        ctx = kit.context()
+                        self.assertEqual(ctx["pinned"]["versions"]["claude"], "2.1.275 (Claude Code)")
+                        self.assertEqual(ctx["pinned"]["versions"]["codex_worker"], worker)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "codex_worker"):
+                            kit.context()
+
+
+class RuntimeCheckTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.saved = {"omc_version": "5.4.0", "versions": {
+            "claude": "2.1.274 (Claude Code)", "omc_cli": "5.4.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
+            "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6-astra"}}
+
+    def check(self, observed: dict, failures: list[str] | None = None,
+              accept: bool = False) -> tuple[int, dict]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / "lock.json"
+            original = json.dumps(self.saved).encode()
+            lock.write_bytes(original)
+            argv = ["omc-check", "--json", "--project", directory, "--lock", str(lock)]
+            if accept:
+                argv += ["--accept-lock", str(lock), "--omc-version", "5.4.0"]
+            output = io.StringIO()
+            previous = Path.cwd()
+            try:
+                with mock.patch.object(checker.sys, "argv", argv), \
+                     mock.patch.object(checker, "RELEASE_MARKER", root / "marker.json"), \
+                     mock.patch.object(checker, "inspect_runtime", return_value=({"lock_values": observed}, failures or [])), \
+                     redirect_stdout(output):
+                    code = checker.main()
+            finally:
+                kit.os.chdir(previous)
+            self.assertEqual(lock.read_bytes(), original, "A check must not automatically accept new lock values")
+            return code, json.loads(output.getvalue())
+
+    def test_claude_updates_do_not_block_or_rewrite_lock(self) -> None:
+        for version in ["2.1.275", "2.2.0", "3.0.0"]:
+            with self.subTest(version=version):
+                observed = copy.deepcopy(self.saved)
+                observed["versions"]["claude"] = version + " (Claude Code)"
+                code, result = self.check(observed)
+                self.assertEqual(code, 0)
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["failures"], [])
+                self.assertEqual(len(result["notices"]), 1)
+
+    def test_client_update_does_not_mask_real_runtime_failures(self) -> None:
+        for section, key, value in [("versions", "codex_worker", "codex-cli 999"),
+                                    ("integrity", "worker_wrapper_sha256", "modified"),
+                                    ("config", "worker_model", "wrong-model")]:
+            with self.subTest(section=section):
+                observed = copy.deepcopy(self.saved)
+                observed["versions"]["claude"] = "2.1.275 (Claude Code)"
+                observed[section][key] = value
+                code, result = self.check(observed)
+                self.assertEqual(code, 1)
+                self.assertFalse(result["ok"])
+                self.assertTrue(any(f"{section}.{key}:" in failure for failure in result["failures"]))
+        observed = copy.deepcopy(self.saved)
+        observed["versions"]["claude"] = "2.1.275 (Claude Code)"
+        code, result = self.check(observed, ["authentication probe failed"])
+        self.assertEqual(code, 1)
+        self.assertIn("authentication probe failed", result["failures"])
+
+    def test_unidentified_client_and_explicit_lock_acceptance_stay_strict(self) -> None:
+        observed = copy.deepcopy(self.saved)
+        observed["versions"]["claude"] = "unknown"
+        code, result = self.check(observed)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["notices"], [])
+        observed["versions"]["claude"] = "2.1.275 (Claude Code)"
+        code, result = self.check(observed, accept=True)
+        self.assertEqual(code, 1)
+        self.assertTrue(any(failure.startswith("versions.claude:") for failure in result["failures"]))
 
 
 if __name__ == "__main__":

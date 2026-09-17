@@ -137,7 +137,14 @@ def context() -> dict[str, Any]:
               "codex_npm": [str(layout.npm.parent / "@openai/codex/bin/codex.js"), "--version"],
               "tmux": ["tmux", "-V"], "omc_cli": ["omc", "--version"]}
     for key, command in probes.items():
-        if run(command) != pinned["versions"][key]:
+        observed = run(command)
+        if key == "claude":
+            if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)? \(Claude Code\)", observed):
+                raise ValueError("Claude client version could not be identified")
+            # Capture the current client in the exact restore transaction without
+            # requiring users to downgrade an automatically updated Claude client.
+            pinned["versions"][key] = observed
+        elif observed != pinned["versions"][key]:
             raise ValueError(f"Version mismatch: {key}; restore the pinned base client before installing this kit")
     candidates = [sys.executable, shutil.which("python3")]
     shim = layout.home / ".local/omc-worker-bin/ps"
@@ -180,8 +187,9 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     verified = verify()
     ctx = context()
     layout = ctx["layout"]
+    manifest = read_json(ROOT / "manifest.json")
     base = layout.home / ".local/share/omc-runtime-kit"
-    cache = base / "releases" / f"1.0.0-{verified['contentDigest'][:16]}"
+    cache = base / "releases" / f"{manifest['version']}-{verified['contentDigest'][:16]}"
     helper = cache / "worker_profiles.py"
     release.no_symlinks(cache)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -195,7 +203,6 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     payload = stage / "payload"
     payload.mkdir(mode=0o700)
     files = read_json(ROOT / "vendor/files.json")
-    manifest = read_json(ROOT / "manifest.json")
     artifacts: list[dict[str, Any]] = []
     for target in ("npm", "plugin"):
         unpack_payload(ROOT / manifest["archives"][target]["file"], payload / target, files[target])
@@ -238,7 +245,7 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         process_helper_sha256=release.sha256(ps.read_bytes()))
     add("runtime-lock.json", "runtime-lock", release.encoded(expected), 0o600)
     release.atomic_file(payload / "worker_profiles.py", content, 0o600)
-    recipe = {"schemaVersion": 1, "releaseId": "amo-omc-kit-1_0_0", "omcVersion": manifest["omcVersion"],
+    recipe = {"schemaVersion": 1, "releaseId": "amo-omc-kit-" + manifest["version"].replace(".", "_"), "omcVersion": manifest["omcVersion"],
               "artifacts": artifacts, "assets": ["payload/worker_profiles.py"]}
     release.atomic_file(stage / "release-manifest.json", release.encoded(recipe), 0o600)
     manager = release.ReleaseManager(stage)

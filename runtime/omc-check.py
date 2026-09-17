@@ -274,11 +274,25 @@ def differences(expected: Any, actual: Any, prefix: str = "") -> list[str]:
     return [] if expected == actual else [f"{prefix}: locked={expected!r}, observed={actual!r}"]
 
 
+def runtime_differences(expected: dict[str, Any], actual: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Report Claude client updates as inventory changes; retain every other lock failure."""
+    failures = differences(expected, actual)
+    versions = (expected.get("versions"), actual.get("versions"))
+    pattern = r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)? \(Claude Code\)"
+    if all(isinstance(value, dict) and isinstance(value.get("claude"), str)
+           and re.fullmatch(pattern, value["claude"]) for value in versions):
+        notices = [item for item in failures if item.startswith("versions.claude:")]
+        return [item for item in failures if item not in notices], notices
+    return failures, []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Quick check performs no model requests, updates, or worker launches. Run in the
 project's configured interactive shell so its PATH and project overrides are checked.
 Exit codes: 0 healthy, 1 drift/failed check, 2 invalid invocation or inspection error.
+Claude client version changes are informational when runtime checks pass; normal
+checks never rewrite the lock. Other versions, configuration, and integrity stay exact.
 
 Deliberate lock review/update (never automatic):
   omc-check --show-lock
@@ -313,6 +327,7 @@ quick check does not certify code integration, recovery, or model availability.
         project = options.project.expanduser().resolve(strict=True)
         os.chdir(project)
         facts, failures = inspect_runtime(project)
+        notices: list[str] = []
         observed = facts["lock_values"]
         if options.propose_lock or options.accept_lock:
             pin = options.omc_version
@@ -327,7 +342,8 @@ quick check does not certify code integration, recovery, or model availability.
         if options.accept_lock:
             failures.extend(differences(read_object(options.accept_lock), observed))
         elif not options.propose_lock:
-            failures.extend(differences(saved, observed))
+            drift, notices = runtime_differences(saved, observed)
+            failures.extend(drift)
         if options.propose_lock and not failures:
             print(json.dumps(observed, indent=2, sort_keys=True))
         elif options.accept_lock and not failures:
@@ -339,8 +355,10 @@ quick check does not certify code integration, recovery, or model availability.
             temporary.replace(options.lock)
             print(f"Accepted reviewed runtime lock: {options.lock}")
         elif options.json:
-            print(json.dumps({"ok": not failures, "failures": failures, **facts}, indent=2, sort_keys=True))
+            print(json.dumps({"ok": not failures, "failures": failures, "notices": notices, **facts}, indent=2, sort_keys=True))
         else:
+            for item in notices:
+                print(f"INFO {item}")
             for item in failures:
                 print(f"FAIL {item}", file=sys.stderr)
             if not failures:
