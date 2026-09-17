@@ -1,0 +1,14 @@
+{
+  "activationAttempted": false,
+  "activeRuntimeGuardBlocked": true,
+  "checkedAt": "2026-09-17T22:27:56.528159+00:00",
+  "independentAstraReview": "APPROVE",
+  "installedRuntimeUnchanged": true,
+  "previewPlannedFiles": 10,
+  "proofBoundary": "Real host restore preview and guard inspection; activation and rollback exercised in fixtures only while user sessions remain active.",
+  "restorePreviewPassed": true,
+  "reviewScope": "Routing restoration, configuration merges, archive integrity, rendering, session guard, rollback, and two-worker coordinator policy. Final documentation names the kit CLI.",
+  "runtimeDoctorPassed": true,
+  "unitTestsPassed": 29,
+  "workerPolicy": "Two independent assignments preferred; instructions enforce the policy, not a native hard cap."
+}

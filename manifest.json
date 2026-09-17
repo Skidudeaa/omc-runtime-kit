@@ -1,0 +1,40 @@
+{
+  "archives": {
+    "npm": {
+      "file": "vendor/omc-npm-5.4.0.tar.gz",
+      "files": 5356,
+      "sha256": "c8816469366f1800209530f59ed9e61b31b61131191dda00be43514ee417dfaa"
+    },
+    "plugin": {
+      "file": "vendor/omc-plugin-5.4.0.tar.gz",
+      "files": 5438,
+      "sha256": "e187f604be3633eb6f5e3e62a2e601222584a0105ddb7f84302c627c9cba7a33"
+    },
+    "source": {
+      "file": "vendor/omc-source-5.4.0.tar.gz",
+      "files": 1461,
+      "sha256": "bee80bcbe6d49b3a336509fe22963229adb0040baded633419433603568b7b76"
+    }
+  },
+  "baseline": "startup-profile-20260917",
+  "defaults": {
+    "effort": "high",
+    "lead": "claude-fable-5-1[1m]",
+    "worker": "gpt-6-astra"
+  },
+  "workerPolicy": {
+    "preferredConcurrentWorkers": 2,
+    "maxConcurrentWorkersWithoutExplicitRequest": 2,
+    "enforcement": "coordinator-instructions",
+    "singleWorkerWhen": "Assignments overlap in files or shared resources, or no second useful independent assignment exists."
+  },
+  "knownIssues": [
+    "Live worker showed t/vercel MCP startup warnings despite disable overrides; suppression is configured but absence of startup attempts is not certified.",
+    "Worker-to-leader wake notification reported mailbox_membership_unresolvable; durable task claim and completion succeeded."
+  ],
+  "name": "amo-omc-runtime-kit",
+  "omcVersion": "5.4.0",
+  "platform": "darwin-arm64",
+  "schemaVersion": 1,
+  "version": "1.0.0"
+}

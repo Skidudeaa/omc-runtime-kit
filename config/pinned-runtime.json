@@ -1,0 +1,144 @@
+{
+  "config": {
+    "autopilot": {
+      "agentTypes": [
+        "codex"
+      ],
+      "execution": "team"
+    },
+    "direct_codex_model": "gpt-6-astra",
+    "lead_effort_default": "high",
+    "lead_model": "claude-fable-5-1[1m]",
+    "roles": {
+      "analyst": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "architect": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "code-reviewer": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "code-simplifier": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "critic": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "debugger": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "designer": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "document-specialist": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "executor": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "explore": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "orchestrator": {
+        "model": "claude-fable-5-1[1m]"
+      },
+      "planner": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "security-reviewer": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "test-engineer": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      },
+      "writer": {
+        "model": "gpt-6-astra",
+        "provider": "codex"
+      }
+    },
+    "worker_effort_default": "high",
+    "worker_model": "gpt-6-astra",
+    "worker_provider": "codex",
+    "worktree_mode": "branch"
+  },
+  "integrity": {
+    "omc_entry_sha256": "982db9c3eaa3c9aaaeae1f5a04de9b62c5835222b47768913a0c0cd0eafaedd5",
+    "omc_prompt_sha256": {
+      "npm/skills/autopilot/SKILL.md": "442826d073ba2c04504c73edfaa2b8b7150b16924bae3881a95834bd5bb74df0",
+      "npm/skills/team/SKILL.md": "19cc85be891e61b3e453b610bc57e5644f5dbfbbd41ea82f87622bce24174532",
+      "plugin/skill-bodies/autopilot/SKILL.md": "442826d073ba2c04504c73edfaa2b8b7150b16924bae3881a95834bd5bb74df0",
+      "plugin/skill-bodies/team/SKILL.md": "19cc85be891e61b3e453b610bc57e5644f5dbfbbd41ea82f87622bce24174532"
+    },
+    "omc_runtime_sha256": {
+      "npm/bridge/cli.cjs": "4d61ac331a4f938ca842633314944971b33f14d6c824ef313b6e7f5c305aef97",
+      "npm/bridge/mcp-server.cjs": "440298d95847ac3c853eed4d0980ea4de1c1a349e96b0c5fdf338b293b0348fd",
+      "npm/bridge/runtime-cli.cjs": "72cdd7a1469453dea087b2ba77a6922571de1ef928a077597ff6c4543f47b77a",
+      "npm/bridge/team-bridge.cjs": "6dc148e05834f75f81d0616a34e22a75df6c4ef343018f2d2f4d07e7b02ca6e6",
+      "npm/bridge/team-mcp.cjs": "28d0ab000b36598d355f3d37993d501aab1c6e3b1d04a0cc4bb2f8b411bbdaa7",
+      "npm/bridge/team.js": "903cb153f9d4a6121eca2dedcde0d81f5318675b299597051b9d1bc8a7bd440a",
+      "npm/dist/cli/commands/team.js": "805a02912e6c87d47e6adaf66c2958b0209e0fa5a854520cbd90d83c104980be",
+      "npm/dist/cli/index.js": "0f3e44523bb286533ce689b7cb5e73242c444809e969e008886529846e97e60f",
+      "npm/dist/cli/launch.js": "3fe46fecb682fc4b30009e4d16b557c451543b1dc531bb76d51eb519e25e3d33",
+      "npm/dist/hud/mission-board.js": "6437701d8f737c4d8aeb992868c92b606bf3b129040b71ebfa5f7ea1880f71a8",
+      "npm/dist/lib/worktree-paths.js": "78a155c66bb5a7bb418141c5e93097ec41fc5c3ae8af0120ad92d5e1501ded5d",
+      "npm/dist/team/codex-queue.js": "b3e7861b1857749c8da120ef9a218eda7e2170ee777aac0755ab25103fa25db7",
+      "npm/dist/team/model-contract.js": "af780f6bceeec0c281f65335350590868db8aaa936ebabe4f11317e88f5eacbc",
+      "npm/dist/team/state-paths.js": "43beb94d9f22c7cb9399fe973fe8207627abcf732c683b638e1a78dffe4f0e43",
+      "npm/dist/team/verification-receipts.js": "0f425068d6c07d8124bb89425adaf42bb16b208182b627b338f235ab8e4bb58c",
+      "npm/dist/team/worker-bootstrap.js": "17e4f2d77dcd7608789c0130111c5f20bf18edae718c4401ab40906a16cb3ae3",
+      "npm/dist/utils/config-dir.js": "8733a708c33f0094cc7eeba2715bf5bba395f50b2d0eabd2d0a2218103128f60",
+      "npm/dist/utils/encode-project-path.js": "64f98faf7c006ba6b00d38b8622c2fac371793ae6b6bd70a67f40c5fabc219a2",
+      "plugin/bridge/cli.cjs": "4d61ac331a4f938ca842633314944971b33f14d6c824ef313b6e7f5c305aef97",
+      "plugin/bridge/mcp-server.cjs": "440298d95847ac3c853eed4d0980ea4de1c1a349e96b0c5fdf338b293b0348fd",
+      "plugin/bridge/runtime-cli.cjs": "72cdd7a1469453dea087b2ba77a6922571de1ef928a077597ff6c4543f47b77a",
+      "plugin/bridge/team-bridge.cjs": "6dc148e05834f75f81d0616a34e22a75df6c4ef343018f2d2f4d07e7b02ca6e6",
+      "plugin/bridge/team-mcp.cjs": "28d0ab000b36598d355f3d37993d501aab1c6e3b1d04a0cc4bb2f8b411bbdaa7",
+      "plugin/bridge/team.js": "903cb153f9d4a6121eca2dedcde0d81f5318675b299597051b9d1bc8a7bd440a",
+      "plugin/dist/cli/commands/team.js": "805a02912e6c87d47e6adaf66c2958b0209e0fa5a854520cbd90d83c104980be",
+      "plugin/dist/cli/index.js": "0f3e44523bb286533ce689b7cb5e73242c444809e969e008886529846e97e60f",
+      "plugin/dist/cli/launch.js": "3fe46fecb682fc4b30009e4d16b557c451543b1dc531bb76d51eb519e25e3d33",
+      "plugin/dist/hud/mission-board.js": "6437701d8f737c4d8aeb992868c92b606bf3b129040b71ebfa5f7ea1880f71a8",
+      "plugin/dist/lib/worktree-paths.js": "78a155c66bb5a7bb418141c5e93097ec41fc5c3ae8af0120ad92d5e1501ded5d",
+      "plugin/dist/team/codex-queue.js": "b3e7861b1857749c8da120ef9a218eda7e2170ee777aac0755ab25103fa25db7",
+      "plugin/dist/team/model-contract.js": "af780f6bceeec0c281f65335350590868db8aaa936ebabe4f11317e88f5eacbc",
+      "plugin/dist/team/state-paths.js": "43beb94d9f22c7cb9399fe973fe8207627abcf732c683b638e1a78dffe4f0e43",
+      "plugin/dist/team/verification-receipts.js": "0f425068d6c07d8124bb89425adaf42bb16b208182b627b338f235ab8e4bb58c",
+      "plugin/dist/team/worker-bootstrap.js": "17e4f2d77dcd7608789c0130111c5f20bf18edae718c4401ab40906a16cb3ae3",
+      "plugin/dist/utils/config-dir.js": "8733a708c33f0094cc7eeba2715bf5bba395f50b2d0eabd2d0a2218103128f60",
+      "plugin/dist/utils/encode-project-path.js": "64f98faf7c006ba6b00d38b8622c2fac371793ae6b6bd70a67f40c5fabc219a2"
+    },
+    "process_helper_sha256": "bf520a9e701acef44c1a485e5aad7a21e28d5452ed8bead86d3e7ca3a9cd659d",
+    "worker_profile_helper_sha256": "d160338999ff53f7bc2082381b81273fa932b49c58d5ae83f5741136fb2aa243",
+    "worker_profiles_sha256": {
+      "omc-review": "5fd05c182574608fb3b2d461492cdec5453f87254936dcd8d1ebb24d43e7e24b",
+      "omc-routine": "dde372f97f667c5588e196bc33a32176243c06af5f769de34870fe5f21e2b94a",
+      "omc-worker": "dde372f97f667c5588e196bc33a32176243c06af5f769de34870fe5f21e2b94a"
+    },
+    "worker_wrapper_sha256": "95256d5424ca1340a4ca5a0ffda112c2c21a0053bce4643d9e1d708e1cf89eb8"
+  },
+  "omcVersion": "5.4.0",
+  "versions": {
+    "claude": "2.1.274 (Claude Code)",
+    "codex_npm": "codex-cli 0.154.0",
+    "codex_worker": "codex-cli 0.154.0-alpha.6.2",
+    "omc_cli": "5.4.0",
+    "omc_package": "5.4.0",
+    "omc_plugin_manifest": "5.4.0",
+    "omc_plugin_registry": "5.4.0",
+    "tmux": "tmux 3.6"
+  }
+}

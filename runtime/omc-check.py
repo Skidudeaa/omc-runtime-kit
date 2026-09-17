@@ -1,0 +1,359 @@
+#!@@PYTHON@@
+"""Check the local OMC runtime against a deliberately reviewed version/config lock."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from typing import Any
+
+
+DEFAULT_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"
+RELEASE_MARKER = DEFAULT_LOCK.with_name("release-in-progress.json")
+WORKER_PROFILE_HELPER = Path("@@WORKER_HELPER@@")
+WORKER_MODEL = "gpt-6-astra"
+LEAD_MODEL = "claude-fable-5-1[1m]"
+
+
+def run(args: list[str], env: dict[str, str] | None = None) -> str:
+    """Run a local inspection command; raise without echoing possibly sensitive output."""
+    result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=25)
+    if result.returncode:
+        raise RuntimeError(f"{Path(args[0]).name} inspection exited {result.returncode}")
+    return result.stdout.strip()
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_object(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return value
+
+
+def check(condition: bool, message: str, failures: list[str]) -> None:
+    if not condition:
+        failures.append(message)
+
+
+def merged_settings(project: Path) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for path in (Path.home() / ".claude/settings.json", project / ".claude/settings.json",
+                 project / ".claude/settings.local.json"):
+        if not path.exists():
+            continue
+        current = read_object(path)
+        for key, value in current.items():
+            if isinstance(value, dict) and isinstance(result.get(key), dict):
+                result[key] = {**result[key], **value}
+            else:
+                result[key] = value
+    return result
+
+
+def wrapper_target(source: str) -> tuple[str, Path, bool]:
+    """Recognize the installed shell/macOS or Python/Linux wrapper target assignment."""
+    shell = re.findall(r"(?m)^REAL=(.+)$", source)
+    if len(shell) == 1 and len(shlex.split(shell[0])) == 1:
+        return "REAL=" + shell[0], Path(shlex.split(shell[0])[0]), False
+    python = re.findall(r"(?m)^(real = str\(Path\.home\(\) / (.+)\))$", source)
+    if len(python) == 1:
+        return python[0][0], Path.home() / ast.literal_eval(python[0][1]), True
+    raise RuntimeError("Cannot identify the installed worker wrapper target assignment")
+
+
+def wrapper_probe(wrapper: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Exercise the actual wrapper text with an inert executable substituted for REAL."""
+    source = wrapper.read_text()
+    with tempfile.TemporaryDirectory(prefix="omc-check-") as directory:
+        temp = Path(directory)
+        recorder = temp / "record-argv"
+        recorder.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            "print(json.dumps({'argv': sys.argv[1:], 'path': os.environ['PATH']}))\n"
+        )
+        recorder.chmod(0o700)
+        assignment, _, is_python = wrapper_target(source)
+        replacement = "real = " + repr(str(recorder)) if is_python else "REAL=" + shlex.quote(str(recorder))
+        substituted = source.replace(assignment, replacement, 1)
+        probe = temp / "codex-probe"
+        probe.write_text(substituted)
+        worker_env = {**env, "OMC_TEAM_WORKER": "omc-check/worker-1"}
+        # The inert probe is not a worker in the caller's live team.
+        for key in ("OMC_TEAM_STATE_ROOT", "OMC_TEAM_LEADER_CWD", "OMC_CODEX_WORKER_PROFILE"):
+            worker_env.pop(key, None)
+        return json.loads(run([sys.executable if is_python else "/bin/sh", str(probe),
+                               "--dangerously-bypass-approvals-and-sandbox",
+                               "--model", WORKER_MODEL, "--version"], worker_env))
+
+
+def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
+    """Collect allowlisted local facts and reject invalid auth, routing, or safeguards."""
+    failures: list[str] = []
+    clis: dict[str, str] = {}
+    for name in ("omc", "claude", "codex", "tmux", "node", "npm", "git"):
+        path = shutil.which(name)
+        if not path:
+            raise RuntimeError(f"Required CLI missing: {name}")
+        clis[name] = path
+    npm_root = Path(run([clis["npm"], "root", "-g"]))
+    package = npm_root / "oh-my-claude-sisyphus"
+    package_info = read_object(package / "package.json")
+    check(package_info.get("name") == "oh-my-claude-sisyphus", "omc resolves to an unexpected package", failures)
+    installed = read_object(Path.home() / ".claude/plugins/installed_plugins.json")
+    records = installed.get("plugins", {}).get("oh-my-claudecode@omc", [])
+    user_records = [item for item in records if item.get("scope") == "user"]
+    if len(user_records) != 1:
+        raise RuntimeError("Expected exactly one user-scope OMC plugin installation")
+    plugin = user_records[0]
+    plugin_path = Path(plugin["installPath"])
+    manifest = read_object(plugin_path / ".claude-plugin/plugin.json")
+    settings = merged_settings(project)
+    env = {**os.environ, **{str(k): str(v) for k, v in settings.get("env", {}).items()}}
+    check(settings.get("enabledPlugins", {}).get("oh-my-claudecode@omc") is True,
+          "OMC plugin is not enabled", failures)
+    check(env.get("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS") == "1", "Claude native teams are not enabled", failures)
+    for key in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+        check(env.get(key, "0").lower() in ("0", "false", ""), f"{key} selects a non-Max provider", failures)
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
+        check(not env.get(key), f"{key} is set and can override Max routing", failures)
+    check(not settings.get("apiKeyHelper"), "apiKeyHelper can override Max authentication", failures)
+    auth_raw = json.loads(run([clis["claude"], "auth", "status"], env))
+    auth = {key: auth_raw.get(key) for key in ("loggedIn", "authMethod", "apiProvider", "subscriptionType")}
+    check(auth == {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"},
+          "Claude auth is not the expected logged-in Max account", failures)
+    lead_model = env.get("ANTHROPIC_MODEL") or settings.get("model")
+    check(lead_model == LEAD_MODEL, f"Lead model differs from {LEAD_MODEL}", failures)
+    node_code = """
+const {loadConfig, getConfigPaths, loadJsoncFile} = await import(process.argv[1]);
+const {normalizeClaudeLaunchArgs} = await import(new URL('../cli/launch.js', process.argv[1]));
+const paths = getConfigPaths();
+for (const path of [paths.user, paths.project]) {
+  const fs = await import('node:fs');
+  if (fs.existsSync(path) && loadJsoncFile(path) === null) throw new Error('Invalid OMC config');
+}
+const c = loadConfig();
+console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs([]), model: c.externalModels?.defaults?.codexModel,
+  worktree: process.env.OMC_TEAM_WORKTREE_MODE ?? c.team?.ops?.worktreeMode,
+  agent: c.team?.ops?.defaultAgentType, roles: c.team?.roleRouting,
+  autopilot: {execution: c.autopilot?.execution, agentTypes: c.autopilot?.team?.agentTypes}}));
+"""
+    config = json.loads(run([clis["node"], "--input-type=module", "-e", node_code,
+                             (package / "dist/config/loader.js").as_uri()], env))
+    check(config.get("model") == WORKER_MODEL, "Effective OMC Codex model is not Astra", failures)
+    check(config.get("leadLaunchDefaults") == ["--effort", "high"],
+          "OMC lead launch does not default to high effort", failures)
+    check(config.get("worktree") in ("branch", "named", "detached"), "Worker worktree isolation is disabled", failures)
+    check(config.get("agent") == "codex", "Default external worker provider is not codex", failures)
+    check(config.get("autopilot") == {"execution": "team", "agentTypes": ["codex"]},
+          "Autopilot execution is not routed to a Codex team", failures)
+    check(config.get("roles", {}).get("orchestrator") == {"model": LEAD_MODEL},
+          "OMC orchestrator route is not explicitly Fable 5.1", failures)
+    for role in ("planner", "analyst", "architect", "executor", "debugger", "critic",
+                 "code-reviewer", "security-reviewer", "test-engineer", "designer",
+                 "writer", "code-simplifier", "explore", "document-specialist"):
+        check(config.get("roles", {}).get(role) == {"provider": "codex", "model": WORKER_MODEL},
+              f"Worker role {role} is not explicitly routed to Astra", failures)
+    direct_config = tomllib.loads((Path.home() / ".codex/config.toml").read_text())
+    check(direct_config.get("model") == WORKER_MODEL, "Direct Codex model is not Astra", failures)
+    wrapper = Path.home() / ".local/bin/codex"
+    _, worker_target, _ = wrapper_target(wrapper.read_text())
+    npm_codex = npm_root / "@openai/codex/bin/codex.js"
+    worker_help = run([str(worker_target), "--help"])
+    check("--approve-for-me" in worker_help and "workspace-write sandbox" in worker_help,
+          "Worker Codex no longer documents sandboxed automatic review", failures)
+    probe = wrapper_probe(wrapper, env)
+    args = probe["argv"]
+    check("--approve-for-me" in args, "Wrapper does not enable sandboxed automatic review", failures)
+    check("--dangerously-bypass-approvals-and-sandbox" not in args,
+          "Wrapper passes the dangerous sandbox bypass to Codex", failures)
+    check(not any("danger-full-access" in arg for arg in args), "Wrapper requests unrestricted access", failures)
+    for value in ("features.hooks=false", "features.plugin_hooks=false", "disable_paste_burst=true",
+                  "tui.disable_paste_burst=true", "shell_environment_policy.inherit=all"):
+        check(value in args, f"Wrapper startup safeguard missing: {value}", failures)
+    integrity: dict[str, Any] = {"worker_wrapper_sha256": digest(wrapper), "omc_entry_sha256": digest(Path(clis["omc"]))}
+    integrity["worker_profile_helper_sha256"] = digest(WORKER_PROFILE_HELPER)
+    integrity["worker_profiles_sha256"] = {
+        name: digest(Path.home() / ".codex" / f"{name}.config.toml")
+        for name in ("omc-worker", "omc-routine", "omc-review")
+    }
+    for value in ('model="gpt-6-astra"', 'model_reasoning_effort="high"',
+                  'sandbox_mode="workspace-write"', 'approvals_reviewer="auto_review"',
+                  'features.chronicle=false', 'sandbox_workspace_write.writable_roots=[]'):
+        check(value in args, f"Worker profile safeguard missing: {value}", failures)
+    if sys.platform == "darwin":
+        check("--no-alt-screen" in args, "macOS wrapper inline terminal safeguard is missing", failures)
+        helper = Path.home() / ".local/omc-worker-bin/ps"
+        check(probe["path"].split(os.pathsep)[0] == str(helper.parent), "Worker process-identity helper is not first in PATH", failures)
+        expected_start = run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())])
+        check(run([str(helper), "-o", "lstart=", "-p", str(os.getpid())]) == expected_start,
+              "Process-identity helper disagrees with system ps", failures)
+        integrity["process_helper_sha256"] = digest(helper)
+    check(shutil.which("codex", path=probe["path"]) == str(wrapper),
+          "Launch PATH selects a Codex binary that bypasses the worker wrapper; run from the configured interactive shell", failures)
+    # Version strings alone cannot detect an update removing a local runtime repair.
+    runtime_files = ("bridge/cli.cjs", "bridge/runtime-cli.cjs", "bridge/team-bridge.cjs",
+                     "bridge/team-mcp.cjs", "bridge/mcp-server.cjs", "bridge/team.js",
+                     "dist/team/worker-bootstrap.js", "dist/lib/worktree-paths.js",
+                     "dist/cli/commands/team.js", "dist/cli/index.js", "dist/cli/launch.js",
+                     "dist/team/model-contract.js", "dist/team/codex-queue.js",
+                     "dist/team/verification-receipts.js", "dist/hud/mission-board.js",
+                     "dist/team/state-paths.js", "dist/utils/config-dir.js",
+                     "dist/utils/encode-project-path.js")
+    integrity["omc_runtime_sha256"] = {
+        f"{name}/{relative}": digest(root / relative)
+        for name, root in (("npm", package), ("plugin", plugin_path)) for relative in runtime_files
+    }
+    # Full skill bodies also carry the dispatch protocol used by the lead model.
+    integrity["omc_prompt_sha256"] = {
+        f"npm/skills/{name}/SKILL.md": digest(package / "skills" / name / "SKILL.md")
+        for name in ("team", "autopilot")
+    } | {
+        f"plugin/skill-bodies/{name}/SKILL.md": digest(plugin_path / "skill-bodies" / name / "SKILL.md")
+        for name in ("team", "autopilot")
+    }
+    codex_auth: dict[str, str] = {}
+    for name, path in (("npm", npm_codex), ("worker", worker_target)):
+        status = run([str(path), "login", "status"], env)
+        # Login status writes to stderr on some releases; inspect separately without printing it.
+        if not status:
+            result = subprocess.run([str(path), "login", "status"], capture_output=True, text=True, env=env, timeout=25)
+            status = result.stderr.strip()
+        codex_auth[name] = "ChatGPT" if "Logged in using ChatGPT" in status else "unexpected"
+        check(codex_auth[name] == "ChatGPT", f"{name} Codex is not logged in with ChatGPT", failures)
+    versions = {
+        "omc_cli": run([clis["omc"], "--version"]),
+        "omc_package": str(package_info.get("version")),
+        "omc_plugin_registry": str(plugin.get("version")),
+        "omc_plugin_manifest": str(manifest.get("version")),
+        "codex_npm": run([str(npm_codex), "--version"]),
+        "codex_worker": run([str(worker_target), "--version"]),
+        "claude": run([clis["claude"], "--version"]),
+        "tmux": run([clis["tmux"], "-V"]),
+    }
+    locked = {
+        "schema_version": 2,
+        "platform": sys.platform,
+        "versions": versions,
+        "config": {"lead_model": lead_model, "worker_model": config.get("model"),
+                   "lead_effort_default": "high", "worker_effort_default": "high",
+                   "direct_codex_model": direct_config.get("model"),
+                   "worktree_mode": config.get("worktree"), "worker_provider": config.get("agent"),
+                   "autopilot": config.get("autopilot"), "roles": config.get("roles")},
+        "integrity": integrity,
+        "paths": {"omc_package": str(package), "omc_plugin": str(plugin_path),
+                  "codex_npm": str(npm_codex), "worker_wrapper": str(wrapper),
+                  "codex_worker": str(worker_target)},
+    }
+    return {"lock_values": locked, "auth": auth, "codex_auth": codex_auth,
+            "config_paths": config["paths"], "project": str(project),
+            "worker_safeguards": {"sandbox": "workspace-write", "approval": "automatic-review",
+                                  "bypass_removed": "--dangerously-bypass-approvals-and-sandbox" not in args}}, failures
+
+
+def differences(expected: Any, actual: Any, prefix: str = "") -> list[str]:
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        result: list[str] = []
+        for key in sorted(expected.keys() | actual.keys()):
+            result.extend(differences(expected.get(key), actual.get(key), f"{prefix}.{key}".lstrip(".")))
+        return result
+    return [] if expected == actual else [f"{prefix}: locked={expected!r}, observed={actual!r}"]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Quick check performs no model requests, updates, or worker launches. Run in the
+project's configured interactive shell so its PATH and project overrides are checked.
+Exit codes: 0 healthy, 1 drift/failed check, 2 invalid invocation or inspection error.
+
+Deliberate lock review/update (never automatic):
+  omc-check --show-lock
+  omc-check --propose-lock --omc-version 5.4.0 > /tmp/omc-lock.candidate.json
+  diff -u ~/.config/claude-omc/runtime-lock.json /tmp/omc-lock.candidate.json
+  omc-check --accept-lock /tmp/omc-lock.candidate.json --omc-version 5.4.0
+
+--accept-lock validates the reviewed candidate against the current installation;
+it changes only the lock. Install/upgrade CLIs and plugins separately. A passing
+quick check does not certify code integration, recovery, or model availability.
+""")
+    parser.add_argument("--lock", type=Path, default=DEFAULT_LOCK)
+    parser.add_argument("--project", type=Path, default=Path.cwd())
+    parser.add_argument("--json", action="store_true", help="print allowlisted evidence and failures as JSON")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--show-lock", action="store_true", help="print the saved lock without probing")
+    action.add_argument("--propose-lock", action="store_true", help="print a candidate; does not modify the saved lock")
+    action.add_argument("--accept-lock", type=Path, help="explicitly accept a reviewed candidate matching the live runtime")
+    parser.add_argument("--omc-version", help="explicit version required when proposing or accepting a lock")
+    options = parser.parse_args()
+    if (options.propose_lock or options.accept_lock) and not options.omc_version:
+        parser.error("lock proposal/acceptance requires --omc-version VERSION")
+    try:
+        if RELEASE_MARKER.exists() or RELEASE_MARKER.is_symlink():
+            marker = read_object(RELEASE_MARKER)
+            nonce = marker.get("nonce")
+            if not isinstance(nonce, str) or not nonce or os.environ.get("OMC_RELEASE_TRANSACTION") != nonce:
+                raise RuntimeError("OMC release transaction is in progress; wait for activation or rollback to finish")
+        if options.show_lock:
+            print(json.dumps(read_object(options.lock), indent=2, sort_keys=True))
+            return 0
+        project = options.project.expanduser().resolve(strict=True)
+        os.chdir(project)
+        facts, failures = inspect_runtime(project)
+        observed = facts["lock_values"]
+        if options.propose_lock or options.accept_lock:
+            pin = options.omc_version
+        else:
+            saved = read_object(options.lock)
+            pin = saved.get("omc_version")
+            check(isinstance(pin, str) and bool(pin), "Lock has no explicit OMC version", failures)
+        for key, value in observed["versions"].items():
+            if key.startswith("omc_"):
+                check(value == pin, f"{key}={value} differs from pinned OMC {pin}", failures)
+        observed["omc_version"] = pin
+        if options.accept_lock:
+            failures.extend(differences(read_object(options.accept_lock), observed))
+        elif not options.propose_lock:
+            failures.extend(differences(saved, observed))
+        if options.propose_lock and not failures:
+            print(json.dumps(observed, indent=2, sort_keys=True))
+        elif options.accept_lock and not failures:
+            options.lock.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", dir=options.lock.parent, delete=False) as handle:
+                json.dump(observed, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+                temporary = Path(handle.name)
+            temporary.replace(options.lock)
+            print(f"Accepted reviewed runtime lock: {options.lock}")
+        elif options.json:
+            print(json.dumps({"ok": not failures, "failures": failures, **facts}, indent=2, sort_keys=True))
+        else:
+            for item in failures:
+                print(f"FAIL {item}", file=sys.stderr)
+            if not failures:
+                versions = observed["versions"]
+                print(f"PASS OMC {pin} CLI/plugin; Max; Fable lead; Astra workers; {observed['config']['worktree_mode']} worktrees")
+                print(f"PASS npm {versions['codex_npm']}; worker {versions['codex_worker']}; sandboxed automatic review; wrapper intact")
+                print(f"Lock: {options.lock} | Project: {project}")
+        return 1 if failures else 0
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
+        # Never include command output, settings contents, or auth data in errors.
+        print(f"ERROR {type(error).__name__}: {error if isinstance(error, (RuntimeError, FileNotFoundError)) else 'invalid local inspection data'}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

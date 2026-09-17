@@ -1,0 +1,36 @@
+{
+  "model": "claude-fable-5-1[1m]",
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
+  },
+  "enabledPlugins": {
+    "oh-my-claudecode@omc": true
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "# omc-native-session\nset -eu\nif [ -z \"${TMUX_PANE:-}\" ] || [ -z \"${CLAUDE_ENV_FILE:-}\" ] || [ -n \"${OMC_TEAM_WORKER:-}\" ]; then exit 0; fi\nomc_session=$(tmux display-message -p -t \"$TMUX_PANE\" '#S')\ncase \"$omc_session\" in omc|omc-*) ;; *) exit 0 ;; esac\nomc_target=$(tmux display-message -p -t \"$TMUX_PANE\" \"#{session_id}\")\ntmux set-option -t \"$omc_target\" default-shell /bin/bash\ntmux set-option -t \"$omc_target\" default-command '/bin/bash --noprofile --norc'\nprintf '%s\\n' 'export SHELL=/bin/bash' 'export OMC_TEAM_NO_RC=1' 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$CLAUDE_ENV_FILE\"\n",
+            "timeout": 10,
+            "statusMessage": "Preparing Astra workers"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "# omc-runtime-lock-gate\nset -eu\nif [ -z \"${TMUX_PANE:-}\" ] || [ -n \"${OMC_TEAM_WORKER:-}\" ]; then exit 0; fi\nomc_session=$(tmux display-message -p -t \"$TMUX_PANE\" '#S')\ncase \"$omc_session\" in omc|omc-*) ;; *) exit 0 ;; esac\nif omc_check_output=$(PATH=\"$HOME/.local/bin:$PATH\" \"$HOME/.local/bin/omc-check\" 2>&1); then exit 0; fi\nprintf '%s' \"$omc_check_output\" | python3 -c 'import json,sys; print(json.dumps({\"continue\": False, \"stopReason\": \"OMC runtime check failed. Run omc-check and resolve or explicitly review the version lock before retrying.\\n\" + sys.stdin.read()}))'\n",
+            "timeout": 15,
+            "statusMessage": "Checking OMC runtime"
+          }
+        ]
+      }
+    ]
+  }
+}

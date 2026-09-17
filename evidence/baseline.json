@@ -1,0 +1,13 @@
+{
+  "capturedAt": "2026-09-17T22:13:23.629536+00:00",
+  "baseline": "startup-profile-20260917",
+  "nativeTeamTaskPassed": true,
+  "runtimeIntegrityAfterTrustWritesPassed": true,
+  "unitTestsPassed": 51,
+  "independentAstraReview": "APPROVE",
+  "knownIssues": [
+    "Live worker showed t/vercel MCP startup warnings despite disable overrides; suppression is configured but absence of startup attempts is not certified.",
+    "Worker-to-leader wake notification reported mailbox_membership_unresolvable; durable task claim and completion succeeded."
+  ],
+  "proofScope": "Preserved working baseline, not a claim that every optional subsystem is fully optimized."
+}
