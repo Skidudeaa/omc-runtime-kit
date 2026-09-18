@@ -62,6 +62,18 @@ sequential (not concurrent) comparison against **A = `omc`** (unchanged).
    enforces it). Two-strike cap, done-artifact per brief, runtime throttle, cleanup evidence archive.
    See §4.
 9. **Made omc-pair its own project**, committed both repos.
+10. **Post-session review found two defects in the amendment, both fixed (`b3f8d06`):**
+    - The evidence archive was hooked on `team-ops.teamCleanup`, but the runtime's shutdown
+      path calls `monitor.cleanupTeamState` — so the inc38 team was deleted with **no archive**.
+      Now hooked on both paths via `team-evidence-archive.ts`; verified end-to-end through the
+      built B runtime, not just a unit test. Lesson: the vitest passed on a function the runtime
+      never called.
+    - The throttle keyed liveness on the tmux session, which its own window kept alive after
+      the lead exited — it never stopped and **blocked A**. Now exits on lead-pane death and
+      kills the empty session.
+    - Also cleared upstream test-fixture pollution (`legacy-v1-team` etc.) from `~/.omc/state/team`.
+    Net: **no B run has produced surviving evidence yet, and the throttle has never fired.**
+    Both inc37 and inc38 records are gone. The next `omc-pair` run is the first real observation.
 
 ## 4. What B actually changes (and what it doesn't)
 
@@ -94,9 +106,11 @@ only on evidence that a rule produced a *wrong* outcome, not a slow one, and the
 
 ## 5. Verification state (this session's final run)
 
-- omc-pair Python: **18/18** (launcher 10, throttle 8)
+- omc-pair Python: **19/19** (launcher 10, throttle 9)
 - kit Python (`pytest tests`): **33 passed, 20 subtests**
-- B candidate vitest, targeted: **56/56**; full `src/team`: **2004 passed, 8 skipped, 0 failed**
+- B candidate vitest, targeted: **57/57**; full `src/team`: **2005 passed, 8 skipped, 0 failed** (real HOME;
+  running with `OMC_STATE_DIR` or a fake HOME fails ~50 *upstream* tests that assume defaults — not ours)
+- Archive end-to-end via built runtime `team api cleanup`: **passed**
 - tsc + eslint on changed TS: clean
 - `omc-check` (A): PASS (info: Claude 2.1.276 vs locked 2.1.275 — by design informational)
 - `omc-pair --check`: candidate verified
