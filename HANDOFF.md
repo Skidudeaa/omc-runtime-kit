@@ -1,0 +1,154 @@
+# Handoff — OMC supervision work, 2026-09-17/18
+
+Written for a fresh session with no prior context. Everything below is verifiable from git
+history, the files named, or the commands given. Where something is unproven, it says so.
+
+## 1. What this is about
+
+Amo runs Claude Code (Fable 5.1) as an orchestrator over Codex (gpt-6-astra) workers via
+**oh-my-claudecode (OMC) 5.4.0**, launched with `omc`. The complaint that started this:
+Astra would run autonomously for 5–30 minutes while Fable "sat with his thumb up his ass" —
+no back-and-forth, no arbitration, decisions made without the lead.
+
+The night's work produced **B = `omc-pair`**: a supervised-collaboration variant, run as a
+sequential (not concurrent) comparison against **A = `omc`** (unchanged).
+
+## 2. Where things live
+
+| Thing | Path | Git |
+|---|---|---|
+| omc-pair project (this) | `~/jan25/omc-pair` | own repo, `main` |
+| OMC runtime kit (Mac recovery kit, A's baseline) | `~/jan25/omc-runtime-kit` | own repo, `main`, tag v1.0.1 unchanged |
+| B runtime (patched plugin copy, built) | `~/.local/share/omc-pair/staged-20260918/candidate` | **not in git**; rebuild with `build_candidate.py` |
+| B integrity manifest | `~/.local/share/omc-pair/candidate.json` | not in git; `omc-pair --check` verifies |
+| B throttle logs | `~/.local/share/omc-pair/throttle/<session>.jsonl` | not in git |
+| Post-run team evidence (B only) | `<project>/.omc/state/team-archive/<team>-<ts>/` | not in git |
+| Entry points | `~/.local/bin/omc-pair`; `~/.zshrc` defines `omc()` → `omc-pair --baseline` | zshrc backup at `~/.local/share/omc-pair/zshrc-before-*` |
+| A runtime lock | `~/.config/claude-omc/runtime-lock.json` | backups `runtime-lock.before-codex-0.155-*.json` |
+
+## 3. Chronology (what happened, in order)
+
+1. **`omc` "[exited]" investigation.** Not a crash: bare `omc` = `omc launch` into tmux; the pane
+   ended because the OMC runtime-lock hook blocked prompts after Claude Code auto-updated
+   (2.1.274→2.1.275). Lock re-accepted. Also fixed: Codex `config.toml` MCP "mismatch" (false
+   positive from OMC's line-based TOML parser — rewrote 6 sections to OMC's canonical single-line
+   form), and `omc-native-session` hook misclassified as non-OMC (annotated its comment).
+2. **Sextant removed** (user: project in hibernation). `npm unlink -g sextant`; hooks/permissions/
+   MCP entries scrubbed from 57 files across repos, `~/.claude/settings.json`, `~/.claude.json`,
+   OMC registry, Codex config. Backup tar: `~/.claude/backups/sextant-removal-20260918T001316Z.tar`.
+   10 git-tracked project `.claude/settings.json` files were emptied to `{}` and are now dirty in
+   those repos (Steward, FF26, wayGrade, solarWatch, physioTheater, Noctober24, BLACnativeARglasses,
+   Dictum/dictum-multispeaker-dialogue, Steward/server, physioTheater/paper-texture-lab).
+3. **Disk was 100% full** (112 MiB free). Freed ~19 GB: `uv cache clean`, `brew cleanup`. Still ~98%.
+   Larger untouched candidates: `~/.cache/codex-runtimes` 3.2 GB, `~/Library/Caches/interpreter-updater` 1.9 GB.
+4. **Codex auto-updated** (0.154→0.155, worker alpha.6.2→alpha.9). Lock gate blocked; reviewed and
+   accepted via `omc-check --propose-lock` / `--accept-lock`. Kit `doctor` now reports
+   `codex_worker` version mismatch — **expected**; kit v1.0.1 pins the old Codex. Needs a v1.0.2
+   once the new Codex is trusted.
+5. **Worker startup defect diagnosed**: MCP `t` fails and "skills context budget exceeded". Root
+   cause: Codex loads 311 plugin skills despite per-plugin disables. Fix = `features.plugins=false`
+   in the worker helper/presets. **Assigned to a separate process (plan "Stop inherited plugin
+   loading in OMC workers"). Not done. Affects both A and B workers.** Do not edit
+   `~/.local/share/omc-fixes/startup-profile-20260917/runtime-tools/worker_profiles.py` or
+   `~/.codex/omc-*.config.toml` without confirming that process is not mid-edit.
+6. **B designed and built** (plan "Fable–Astra supervised collaboration", approved). See §4.
+7. **First live B run** (team `inc37-queue-determinism-read-u`, 26 min, 35 messages). Protocol
+   worked: every consult/step_ready got a correlated decision in 12–50 s; every decision acked
+   before resumption; real arbitration observed both ways (Astra corrected Fable's expected proof;
+   Fable redirected Astra off an already-refuted hypothesis). **Runaway risk was in Fable**: on an
+   open-ended "diagnose" task it spent ~29 min in private reproduction while worker-1 sat blocked
+   with a 15-min lease ticking. Post-run evidence was lost because cleanup deleted the team dir.
+8. **Thread-throttling amendment** (user's model: decide the stop before starting, external trigger
+   enforces it). Two-strike cap, done-artifact per brief, runtime throttle, cleanup evidence archive.
+   See §4.
+9. **Made omc-pair its own project**, committed both repos.
+
+## 4. What B actually changes (and what it doesn't)
+
+**Unchanged from A:** models (Fable 5.1 lead, gpt-6-astra workers), effort (high), permission mode
+(`dontAsk`), worker sandbox (`workspace-write`, `--approve-for-me`, bypass stripped), worktrees,
+task claiming/lease semantics, independent review + integration gate, runtime lock.
+
+**Changed (B only, via `runtime.patch` + `coordinator.txt`):**
+- Worker overlay (Codex only): consult at material obstacles; correlated `decision`→`decision_ack`
+  before resuming; `blocked/awaiting_leader_decision` while waiting; lease-expiry release/reclaim
+  rules; **two-strike cap** with `blocked_record`; **named done-artifact** or refuse the brief;
+  **`throttle_checkin` is mandatory to answer**. Non-Codex workers untouched.
+- Lead prompt: active supervision (read unread mailbox, not just counts, every 15–30 s); correlated
+  JSON decisions; **two-strike cap on Fable's own verification**; done-artifact in every brief;
+  **`throttle_checkin` is a hard interrupt** — decision or explicit hold, never more investigation.
+- Runtime: `teamCleanup` archives config/events/mailboxes/tasks/worker status before deletion.
+- `omc-cli-rendering`: with `OMC_PAIR_ACTIVE=1`, worker commands use the absolute B runtime path.
+- `throttle.py`: tmux window inside each B session; pings leader when a request is unanswered
+  ~10 min or a blocked worker's lease is within 3 min; pings a *working* worker silent ~25 min.
+  Rate-limited per request. Never kills, never edits lifecycle, never resends. Exits with the session.
+
+**Launcher guards:** `omc-pair` refuses to start if A or leftover OMC workers are live (including
+detached panes and finished-but-unshut-down Codex processes); reattaches if a B session already
+exists; refuses Claude flags (no resume/permission overrides); verifies candidate hashes and
+baseline drift. `omc` (via zsh function) refuses to start while B is live. Absolute-path
+invocations bypass the shell guard — this is a convenience interlock, not OS enforcement.
+
+**User's standing instruction: "don't let it get watered down."** Cap and timer thresholds change
+only on evidence that a rule produced a *wrong* outcome, not a slow one, and the change goes in git.
+
+## 5. Verification state (this session's final run)
+
+- omc-pair Python: **18/18** (launcher 10, throttle 8)
+- kit Python (`pytest tests`): **33 passed, 20 subtests**
+- B candidate vitest, targeted: **56/56**; full `src/team`: **2004 passed, 8 skipped, 0 failed**
+- tsc + eslint on changed TS: clean
+- `omc-check` (A): PASS (info: Claude 2.1.276 vs locked 2.1.275 — by design informational)
+- `omc-pair --check`: candidate verified
+- `kit.py verify`: ok; `kit.py doctor`: codex_worker mismatch (expected, see §3.4)
+
+**Not verified:** whether Fable *obeys* a `throttle_checkin` under real hyper-focus. The live
+session that ran tonight started before the amendment, so its Fable prompt is the old one; the
+throttle was attached retroactively. The next `omc-pair` launch is the first real test.
+
+## 6. Open issues, in priority order
+
+1. **Plugin/skill leak in workers** (`features.plugins=false`) — owned by the other process. Both
+   A and B workers show `MCP startup incomplete (failed: t)` until fixed. Functional but noisy;
+   377 skills loaded into worker context.
+2. **Observe Fable under throttle** — run a fresh `omc-pair` on a task with a deliberately
+   open-ended diagnosis and watch `~/.local/share/omc-pair/throttle/<session>.jsonl` plus the
+   archived mailbox. Success = a `decision`/`hold` correlated to the pending request within a few
+   minutes of the ping. Failure = Fable keeps investigating → design runtime enforcement, do not
+   soften the prompt.
+3. **Kit v1.0.2** — capture Codex 0.155 pins, the `omc-native-session` comment change, and the
+   two-worker coordinator text that is in the kit but never installed to `~/.claude/CLAUDE.md`
+   (live CLAUDE.md lacks the `<!-- amo-omc-kit:begin/end -->` markers; a `kit.py install` today
+   would append a duplicate block). Do this only after a clean two-worker A run on 0.155.
+4. **Dirty `{}` settings files** in ten repos from the sextant removal — commit or `git rm` per repo.
+5. **Disk** still ~98%.
+6. **Deferred by user:** VelaTerm integration (backburner); GUI/dashboard for supervision (after
+   B is proven); DigitalOcean droplet (kit is macOS-only, Linux provisioning not started).
+
+## 7. How to operate
+
+```sh
+omc-pair --status      # blockers + candidate/activation state, no launch
+omc-pair               # start B (or reattach if running); give Fable a NEW task at the prompt
+omc-pair "task text"   # start B with an initial prompt (refused if B already running)
+omc                    # A; refused while B is live
+omc-check              # A runtime lock gate; on version drift:
+omc-check --propose-lock --omc-version 5.4.0 > /tmp/lock.json && diff -u ~/.config/claude-omc/runtime-lock.json /tmp/lock.json && omc-check --accept-lock /tmp/lock.json --omc-version 5.4.0
+python3 ~/jan25/omc-pair/build_candidate.py   # rebuild B runtime (refuses while B live)
+```
+
+Review a finished B run: `ls <project>/.omc/state/team-archive/`, then read `mailbox/*.json`
+(bodies are JSON: kind/task_id/step_id/reply_to/decision) and `events.jsonl`.
+
+Ending a stuck run: `omc team shutdown <team>` from the project dir first; kill tmux sessions only
+after; the guards will tell you what is still alive. Never kill the other process's sessions
+without checking `omc-pair --status` and the pane contents.
+
+## 8. Judgment calls made, for the record
+
+- Kept `dontAsk` as the lead's permission mode; did not use `--madmax`/bypass for the lead.
+- Did not run `omc setup` to add CLAUDE.md markers (user: leave CLAUDE.md as is).
+- Did not touch the other process's startup-fix files; B inherits the defect deliberately.
+- Rejected a hard wall-clock kill in favor of a forced re-decision (announced long builds survive).
+- Two-strike cap is hard for workers, near-hard for Fable (only the user is above Fable).
+- B runtime kept out of git (5k-file plugin copy); reproducibility via `runtime.patch` + hashes.
