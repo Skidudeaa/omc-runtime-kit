@@ -242,9 +242,10 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         "omc_plugin_manifest": str(manifest.get("version")),
         "codex_npm": run([str(npm_codex), "--version"]),
         "codex_worker": run([str(worker_target), "--version"]),
-        "claude": run([clis["claude"], "--version"]),
         "tmux": run([clis["tmux"], "-V"]),
     }
+    # Claude Code auto-updates; its version is reported as evidence but never locked.
+    claude_client = run([clis["claude"], "--version"])
     locked = {
         "schema_version": 2,
         "platform": sys.platform,
@@ -259,7 +260,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
                   "codex_npm": str(npm_codex), "worker_wrapper": str(wrapper),
                   "codex_worker": str(worker_target)},
     }
-    return {"lock_values": locked, "auth": auth, "codex_auth": codex_auth,
+    return {"lock_values": locked, "auth": auth, "codex_auth": codex_auth, "claude_client": claude_client,
             "config_paths": config["paths"], "project": str(project),
             "worker_safeguards": {"sandbox": "workspace-write", "approval": "automatic-review",
                                   "bypass_removed": "--dangerously-bypass-approvals-and-sandbox" not in args}}, failures
@@ -274,25 +275,13 @@ def differences(expected: Any, actual: Any, prefix: str = "") -> list[str]:
     return [] if expected == actual else [f"{prefix}: locked={expected!r}, observed={actual!r}"]
 
 
-def runtime_differences(expected: dict[str, Any], actual: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Report Claude client updates as inventory changes; retain every other lock failure."""
-    failures = differences(expected, actual)
-    versions = (expected.get("versions"), actual.get("versions"))
-    pattern = r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)? \(Claude Code\)"
-    if all(isinstance(value, dict) and isinstance(value.get("claude"), str)
-           and re.fullmatch(pattern, value["claude"]) for value in versions):
-        notices = [item for item in failures if item.startswith("versions.claude:")]
-        return [item for item in failures if item not in notices], notices
-    return failures, []
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Quick check performs no model requests, updates, or worker launches. Run in the
 project's configured interactive shell so its PATH and project overrides are checked.
 Exit codes: 0 healthy, 1 drift/failed check, 2 invalid invocation or inspection error.
-Claude client version changes are informational when runtime checks pass; normal
-checks never rewrite the lock. Other versions, configuration, and integrity stay exact.
+The Claude Code client auto-updates and is not locked (reported under --json only);
+normal checks never rewrite the lock. All other versions, configuration, and integrity stay exact.
 
 Deliberate lock review/update (never automatic):
   omc-check --show-lock
@@ -327,12 +316,14 @@ quick check does not certify code integration, recovery, or model availability.
         project = options.project.expanduser().resolve(strict=True)
         os.chdir(project)
         facts, failures = inspect_runtime(project)
-        notices: list[str] = []
         observed = facts["lock_values"]
         if options.propose_lock or options.accept_lock:
             pin = options.omc_version
         else:
             saved = read_object(options.lock)
+            # Legacy locks pinned the Claude Code client; ignore it rather than fail forever.
+            if isinstance(saved.get("versions"), dict):
+                saved["versions"].pop("claude", None)
             pin = saved.get("omc_version")
             check(isinstance(pin, str) and bool(pin), "Lock has no explicit OMC version", failures)
         for key, value in observed["versions"].items():
@@ -342,8 +333,7 @@ quick check does not certify code integration, recovery, or model availability.
         if options.accept_lock:
             failures.extend(differences(read_object(options.accept_lock), observed))
         elif not options.propose_lock:
-            drift, notices = runtime_differences(saved, observed)
-            failures.extend(drift)
+            failures.extend(differences(saved, observed))
         if options.propose_lock and not failures:
             print(json.dumps(observed, indent=2, sort_keys=True))
         elif options.accept_lock and not failures:
@@ -355,10 +345,8 @@ quick check does not certify code integration, recovery, or model availability.
             temporary.replace(options.lock)
             print(f"Accepted reviewed runtime lock: {options.lock}")
         elif options.json:
-            print(json.dumps({"ok": not failures, "failures": failures, "notices": notices, **facts}, indent=2, sort_keys=True))
+            print(json.dumps({"ok": not failures, "failures": failures, **facts}, indent=2, sort_keys=True))
         else:
-            for item in notices:
-                print(f"INFO {item}")
             for item in failures:
                 print(f"FAIL {item}", file=sys.stderr)
             if not failures:

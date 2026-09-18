@@ -132,7 +132,6 @@
   },
   "omcVersion": "5.4.0",
   "versions": {
-    "claude": "2.1.274 (Claude Code)",
     "codex_npm": "codex-cli 0.154.0",
     "codex_worker": "codex-cli 0.154.0-alpha.6.2",
     "omc_cli": "5.4.0",

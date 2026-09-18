@@ -107,7 +107,7 @@ class KitTests(unittest.TestCase):
         self.assertNotIn("## CLINICAL", text)
         self.assertNotIn("Dr. Nick", text)
 
-    def test_restore_uses_current_claude_client_but_retains_worker_pin(self) -> None:
+    def test_restore_never_pins_claude_client_but_retains_worker_pin(self) -> None:
         pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
         with tempfile.TemporaryDirectory() as directory:
             layout = SimpleNamespace(home=Path(directory), npm=Path(directory) / "npm")
@@ -123,7 +123,7 @@ class KitTests(unittest.TestCase):
                          pinned["versions"]["codex_npm"], pinned["versions"]["tmux"], pinned["versions"]["omc_cli"]]):
                     if worker == pinned["versions"]["codex_worker"]:
                         ctx = kit.context()
-                        self.assertEqual(ctx["pinned"]["versions"]["claude"], "2.1.275 (Claude Code)")
+                        self.assertNotIn("claude", ctx["pinned"]["versions"])
                         self.assertEqual(ctx["pinned"]["versions"]["codex_worker"], worker)
                     else:
                         with self.assertRaisesRegex(ValueError, "codex_worker"):
@@ -133,7 +133,7 @@ class KitTests(unittest.TestCase):
 class RuntimeCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self.saved = {"omc_version": "5.4.0", "versions": {
-            "claude": "2.1.274 (Claude Code)", "omc_cli": "5.4.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
+            "omc_cli": "5.4.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
             "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6-astra"}}
 
     def check(self, observed: dict, failures: list[str] | None = None,
@@ -159,42 +159,46 @@ class RuntimeCheckTests(unittest.TestCase):
             self.assertEqual(lock.read_bytes(), original, "A check must not automatically accept new lock values")
             return code, json.loads(output.getvalue())
 
-    def test_claude_updates_do_not_block_or_rewrite_lock(self) -> None:
-        for version in ["2.1.275", "2.2.0", "3.0.0"]:
+    def test_claude_client_is_never_locked_or_reported(self) -> None:
+        # The lock carries no Claude Code version, so client updates cannot cause drift.
+        observed = copy.deepcopy(self.saved)
+        code, result = self.check(observed)
+        self.assertEqual(code, 0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["failures"], [])
+        self.assertNotIn("notices", result)
+        self.assertNotIn("claude", result["lock_values"]["versions"])
+
+    def test_legacy_claude_pin_in_saved_lock_is_ignored(self) -> None:
+        for version in ["2.1.274", "2.1.275", "unknown"]:
             with self.subTest(version=version):
+                self.saved["versions"]["claude"] = version + " (Claude Code)" if version != "unknown" else version
                 observed = copy.deepcopy(self.saved)
-                observed["versions"]["claude"] = version + " (Claude Code)"
+                del observed["versions"]["claude"]
                 code, result = self.check(observed)
                 self.assertEqual(code, 0)
-                self.assertTrue(result["ok"])
                 self.assertEqual(result["failures"], [])
-                self.assertEqual(len(result["notices"]), 1)
 
-    def test_client_update_does_not_mask_real_runtime_failures(self) -> None:
+    def test_real_runtime_failures_still_block(self) -> None:
         for section, key, value in [("versions", "codex_worker", "codex-cli 999"),
                                     ("integrity", "worker_wrapper_sha256", "modified"),
                                     ("config", "worker_model", "wrong-model")]:
             with self.subTest(section=section):
                 observed = copy.deepcopy(self.saved)
-                observed["versions"]["claude"] = "2.1.275 (Claude Code)"
                 observed[section][key] = value
                 code, result = self.check(observed)
                 self.assertEqual(code, 1)
                 self.assertFalse(result["ok"])
                 self.assertTrue(any(f"{section}.{key}:" in failure for failure in result["failures"]))
-        observed = copy.deepcopy(self.saved)
-        observed["versions"]["claude"] = "2.1.275 (Claude Code)"
-        code, result = self.check(observed, ["authentication probe failed"])
+        code, result = self.check(copy.deepcopy(self.saved), ["authentication probe failed"])
         self.assertEqual(code, 1)
         self.assertIn("authentication probe failed", result["failures"])
 
-    def test_unidentified_client_and_explicit_lock_acceptance_stay_strict(self) -> None:
+    def test_explicit_lock_acceptance_stays_strict(self) -> None:
+        # A legacy candidate still carrying a Claude pin must be regenerated, not accepted as-is.
+        self.saved["versions"]["claude"] = "2.1.275 (Claude Code)"
         observed = copy.deepcopy(self.saved)
-        observed["versions"]["claude"] = "unknown"
-        code, result = self.check(observed)
-        self.assertEqual(code, 1)
-        self.assertEqual(result["notices"], [])
-        observed["versions"]["claude"] = "2.1.275 (Claude Code)"
+        del observed["versions"]["claude"]
         code, result = self.check(observed, accept=True)
         self.assertEqual(code, 1)
         self.assertTrue(any(failure.startswith("versions.claude:") for failure in result["failures"]))

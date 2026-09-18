@@ -2,8 +2,8 @@
 Source repository for Amo's project-independent Fable-lead / Astra-worker setup, with a versioned recovery package for Apple Silicon macOS.
 
 ## Captured baseline
-- OMC CLI/plugin 5.4.0, Claude Code 2.1.274, npm Codex 0.154.0, worker Codex 0.154.0-alpha.6.2, tmux 3.6.
-- Claude's captured version is inventory: client updates alone never block a prompt or restore. Authentication, routing, safeguards, all other version pins, and integrity checks still apply; normal checks do not rewrite the lock.
+- OMC CLI/plugin 5.4.0, npm Codex 0.154.0, worker Codex 0.154.0-alpha.6.2, tmux 3.6.
+- The Claude Code client is not version-locked: it auto-updates, so its version is never written to the lock or compared (`omc-check --json` still reports it as `claude_client`). Authentication, routing, safeguards, all other version pins, and integrity checks still apply; normal checks do not rewrite the lock.
 - Fable 5.1 and ordinary Astra workers default to high; named higher-effort overrides remain explicit.
 - Prefer two concurrent Astra workers for independent assignments, one for overlapping work; exceed two only when explicitly requested. This is coordinator policy: OMC 5.4.0 does not enforce `team.ops.maxAgents`. Saved instructions take effect after installation in a new session.
 - Patched runtime binaries and source, global routing, two OMC shell/runtime hooks, coordinator instructions, worker presets, wrapper, process-identity helper, and integrity checker.

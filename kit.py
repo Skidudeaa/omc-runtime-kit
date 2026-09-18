@@ -141,9 +141,8 @@ def context() -> dict[str, Any]:
         if key == "claude":
             if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)? \(Claude Code\)", observed):
                 raise ValueError("Claude client version could not be identified")
-            # Capture the current client in the exact restore transaction without
-            # requiring users to downgrade an automatically updated Claude client.
-            pinned["versions"][key] = observed
+            # Claude Code auto-updates: require a working client, never lock its version.
+            pinned["versions"].pop(key, None)
         elif observed != pinned["versions"][key]:
             raise ValueError(f"Version mismatch: {key}; restore the pinned base client before installing this kit")
     candidates = [sys.executable, shutil.which("python3")]
