@@ -122,18 +122,18 @@
       "plugin/dist/utils/encode-project-path.js": "64f98faf7c006ba6b00d38b8622c2fac371793ae6b6bd70a67f40c5fabc219a2"
     },
     "process_helper_sha256": "bf520a9e701acef44c1a485e5aad7a21e28d5452ed8bead86d3e7ca3a9cd659d",
-    "worker_profile_helper_sha256": "d160338999ff53f7bc2082381b81273fa932b49c58d5ae83f5741136fb2aa243",
+    "worker_profile_helper_sha256": "8ee5cdf3374ea0723a3af66a908931e5b794a2bdc376bcf372e3d3720f0a90f8",
     "worker_profiles_sha256": {
-      "omc-review": "5fd05c182574608fb3b2d461492cdec5453f87254936dcd8d1ebb24d43e7e24b",
-      "omc-routine": "dde372f97f667c5588e196bc33a32176243c06af5f769de34870fe5f21e2b94a",
-      "omc-worker": "dde372f97f667c5588e196bc33a32176243c06af5f769de34870fe5f21e2b94a"
+      "omc-review": "5a31ae5c07aaadcd0ebc196673940824c0af82bb5bab138a0d6c754490cffdc5",
+      "omc-routine": "c66ef500ba6d450074f7a27a6afd9ad2b2599c5fcbed622373297192c63ae32f",
+      "omc-worker": "c66ef500ba6d450074f7a27a6afd9ad2b2599c5fcbed622373297192c63ae32f"
     },
-    "worker_wrapper_sha256": "95256d5424ca1340a4ca5a0ffda112c2c21a0053bce4643d9e1d708e1cf89eb8"
+    "worker_wrapper_sha256": "323b854c0afd2b00e618c3172b8c1cb7ac187fdc9e96ec8af73cecfd695f016c"
   },
   "omcVersion": "5.4.0",
   "versions": {
-    "codex_npm": "codex-cli 0.154.0",
-    "codex_worker": "codex-cli 0.154.0-alpha.6.2",
+    "codex_npm": "codex-cli 0.155.0",
+    "codex_worker": "codex-cli 0.155.0-alpha.9",
     "omc_cli": "5.4.0",
     "omc_package": "5.4.0",
     "omc_plugin_manifest": "5.4.0",

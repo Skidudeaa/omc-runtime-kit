@@ -269,7 +269,8 @@ def known_team_roots(layout: Layout, project: Path, snapshot: RuntimeSnapshot) -
     return roots
 
 
-def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot) -> list[str]:
+def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot,
+                     *, team_roots: set[Path] | None = None) -> list[str]:
     pids = {process.pid for process in snapshot.processes}
     blockers: set[str] = set()
     for pane in snapshot.panes:
@@ -291,7 +292,7 @@ def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot) -
             continue
         if any(pattern in process.command for pattern in patterns) or re.match(r"^(?:\S*/)?claude(?:\s|$)", process.command) or "/claude/versions/" in process.command:
             blockers.add(f"Live OMC/Claude runtime process: pid {process.pid}")
-    for root in known_team_roots(layout, project, snapshot):
+    for root in known_team_roots(layout, project, snapshot) if team_roots is None else team_roots:
         if not root.exists():
             continue
         no_symlinks(root)

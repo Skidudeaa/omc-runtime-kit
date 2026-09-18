@@ -101,6 +101,25 @@ def wrapper_probe(wrapper: Path, env: dict[str, str]) -> dict[str, Any]:
                                "--model", WORKER_MODEL, "--version"], worker_env))
 
 
+def inspect_worker_isolation(binary: Path, probe_args: list[str], env: dict[str, str]) -> dict[str, Any]:
+    """Inspect the effective worker prompt and MCP inventory without a model request."""
+    if probe_args[-1:] != ["--version"]:
+        raise RuntimeError("Worker argv probe no longer ends with --version")
+    args = [str(binary), *probe_args[:-1]]
+    prompt = json.loads(run([*args, "debug", "prompt-input", "OMC isolation diagnostic."], env))
+    servers = json.loads(run([*args, "mcp", "list", "--json"], env))
+    if not isinstance(prompt, list) or not prompt or not all(isinstance(item, dict) for item in prompt):
+        raise RuntimeError("Codex prompt inspection returned an unsupported shape")
+    if not isinstance(servers, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("name"), str)
+        and isinstance(item.get("enabled"), bool) for item in servers
+    ):
+        raise RuntimeError("Codex MCP inspection returned an unsupported shape")
+    # Retain only counts and server identities, never task content or credentials.
+    return {"automatic_skill_catalogs": json.dumps(prompt).count("### Available skills"),
+            "enabled_mcp_servers": sorted(item["name"] for item in servers if item["enabled"])}
+
+
 def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
     """Collect allowlisted local facts and reject invalid auth, routing, or safeguards."""
     failures: list[str] = []
@@ -182,9 +201,17 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     check("--dangerously-bypass-approvals-and-sandbox" not in args,
           "Wrapper passes the dangerous sandbox bypass to Codex", failures)
     check(not any("danger-full-access" in arg for arg in args), "Wrapper requests unrestricted access", failures)
-    for value in ("features.hooks=false", "features.plugin_hooks=false", "disable_paste_burst=true",
+    for value in ("features.hooks=false", "features.plugin_hooks=false", "features.plugins=false",
+                  "features.skill_search=false", "features.skill_mcp_dependency_install=false",
+                  "skills.include_instructions=false", "skills.bundled.enabled=false", "disable_paste_burst=true",
                   "tui.disable_paste_burst=true", "shell_environment_policy.inherit=all"):
         check(value in args, f"Wrapper startup safeguard missing: {value}", failures)
+    # Exercise Codex itself: argv-only checks previously missed ignored overrides.
+    worker_isolation = inspect_worker_isolation(worker_target, args, env)
+    check(worker_isolation["automatic_skill_catalogs"] == 0,
+          "Worker still receives an automatic skills catalog", failures)
+    check(not worker_isolation["enabled_mcp_servers"],
+          "Worker still has enabled MCP servers: " + ", ".join(worker_isolation["enabled_mcp_servers"]), failures)
     integrity: dict[str, Any] = {"worker_wrapper_sha256": digest(wrapper), "omc_entry_sha256": digest(Path(clis["omc"]))}
     integrity["worker_profile_helper_sha256"] = digest(WORKER_PROFILE_HELPER)
     integrity["worker_profiles_sha256"] = {
@@ -261,7 +288,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
                   "codex_worker": str(worker_target)},
     }
     return {"lock_values": locked, "auth": auth, "codex_auth": codex_auth, "claude_client": claude_client,
-            "config_paths": config["paths"], "project": str(project),
+            "config_paths": config["paths"], "project": str(project), "worker_isolation": worker_isolation,
             "worker_safeguards": {"sandbox": "workspace-write", "approval": "automatic-review",
                                   "bypass_removed": "--dangerously-bypass-approvals-and-sandbox" not in args}}, failures
 
@@ -353,6 +380,7 @@ quick check does not certify code integration, recovery, or model availability.
                 versions = observed["versions"]
                 print(f"PASS OMC {pin} CLI/plugin; Max; Fable lead; Astra workers; {observed['config']['worktree_mode']} worktrees")
                 print(f"PASS npm {versions['codex_npm']}; worker {versions['codex_worker']}; sandboxed automatic review; wrapper intact")
+                print("PASS effective worker prompt: no automatic skills catalog; no enabled MCP servers")
                 print(f"Lock: {options.lock} | Project: {project}")
         return 1 if failures else 0
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:

@@ -19,9 +19,56 @@ import kit
 spec = importlib.util.spec_from_file_location("omc_check", kit.ROOT / "runtime/omc-check.py")
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
+spec = importlib.util.spec_from_file_location("worker_profiles", kit.ROOT / "runtime/worker_profiles.py")
+profiles = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_maintenance_keeps_global_discovery_unless_launch_scope_is_explicit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            layout = kit.release.Layout.for_tests(root)
+            snapshot = kit.release.RuntimeSnapshot((), ())
+            with mock.patch.object(kit.release, "known_team_roots", return_value=set()) as discover:
+                kit.release.runtime_blockers(layout, root, snapshot)
+                discover.assert_called_once()
+                discover.reset_mock()
+                kit.release.runtime_blockers(layout, root, snapshot, team_roots={root / "team"})
+                discover.assert_not_called()
+
+    def test_worker_catalog_isolation_is_pinned_for_every_profile(self) -> None:
+        for name in profiles.PROFILES:
+            settings = profiles.profile_settings(name, {"mcp_servers": ["custom"], "plugins": {"omc@omc": ["t"]}})
+            self.assertFalse(settings["features"]["plugins"])
+            self.assertFalse(settings["features"]["skill_search"])
+            self.assertFalse(settings["features"]["skill_mcp_dependency_install"])
+            self.assertFalse(settings["skills"]["include_instructions"])
+            self.assertFalse(settings["skills"]["bundled"]["enabled"])
+            self.assertFalse(settings["mcp_servers"]["custom"]["enabled"])
+            self.assertEqual(settings["sandbox_mode"], "workspace-write")
+            for override in [["--enable", "plugins"], ["-c", "skills.include_instructions=true"]]:
+                with self.assertRaises(ValueError):
+                    profiles.clean_args(override, name)
+
+    def test_worker_isolation_uses_effective_codex_outputs(self) -> None:
+        for catalogs, enabled in [(0, []), (1, ["t"])]:
+            prompt = [{"type": "message", "role": "developer", "content": [
+                {"type": "input_text", "text": "### Available skills" if catalogs else "Worker context"}]}]
+            servers = [{"name": "t", "enabled": bool(enabled)}]
+            with mock.patch.object(checker, "run", side_effect=[json.dumps(prompt), json.dumps(servers)]) as run:
+                result = checker.inspect_worker_isolation(Path("/codex"), ["-c", "features.plugins=false", "--version"], {})
+            self.assertEqual(result, {"automatic_skill_catalogs": catalogs, "enabled_mcp_servers": enabled})
+            self.assertNotIn("--version", run.call_args_list[0].args[0])
+            self.assertIn("prompt-input", run.call_args_list[0].args[0])
+            self.assertEqual(run.call_args_list[1].args[0][-3:], ["mcp", "list", "--json"])
+
+    def test_worker_isolation_rejects_unknown_inspection_shapes(self) -> None:
+        for prompt, servers in [({}, []), ([], []), ([{}], [{"name": "t"}]), ([{}], {})]:
+            with mock.patch.object(checker, "run", side_effect=[json.dumps(prompt), json.dumps(servers)]), \
+                 self.assertRaises(RuntimeError):
+                checker.inspect_worker_isolation(Path("/codex"), ["--version"], {})
+
     def test_settings_merge_preserves_unrelated_values_and_is_idempotent(self) -> None:
         existing = {"env": {"PRIVATE_SETTING": "test-only"}, "effortLevel": "xhigh", "hooks": {
             "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "echo keep"},

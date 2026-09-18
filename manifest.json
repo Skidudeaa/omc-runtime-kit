@@ -29,12 +29,12 @@
     "singleWorkerWhen": "Assignments overlap in files or shared resources, or no second useful independent assignment exists."
   },
   "knownIssues": [
-    "Live worker showed t/vercel MCP startup warnings despite disable overrides; suppression is configured but absence of startup attempts is not certified.",
+    "Worker isolation passes no-model prompt/MCP probes; a complete task using the revised worker profile is not yet certified.",
     "Worker-to-leader wake notification reported mailbox_membership_unresolvable; durable task claim and completion succeeded."
   ],
   "name": "amo-omc-runtime-kit",
   "omcVersion": "5.4.0",
   "platform": "darwin-arm64",
   "schemaVersion": 1,
-  "version": "1.0.1"
+  "version": "1.0.2"
 }

@@ -101,7 +101,12 @@ def profile_settings(name: str, found: dict[str, Any]) -> dict[str, Any]:
         "approvals_reviewer": "auto_review",
         "disable_paste_burst": True,
         "notify": [],
-        "features": {"hooks": False, "plugin_hooks": False, "chronicle": False},
+        # Per-plugin overrides do not suppress discovery in the desktop CLI.
+        # Workers receive task-specific instructions from their lead instead.
+        "features": {"hooks": False, "plugin_hooks": False, "chronicle": False,
+                     "plugins": False, "skill_search": False,
+                     "skill_mcp_dependency_install": False},
+        "skills": {"include_instructions": False, "bundled": {"enabled": False}},
         "tui": {"disable_paste_burst": True},
         "shell_environment_policy": {"inherit": "all"},
         # Never inherit an interactive user's unrelated writable directories.
