@@ -1,7 +1,9 @@
 # omc-pair — supervised Fable/Astra collaboration (experiment B)
 
-Sequential comparison against the installed OMC (A). A is `omc`; B is `omc-pair`.
-Never run both on the same work item or at the same time; the launchers refuse overlap.
+A is `omc`; B is `omc-pair`. Independent projects may run concurrently.
+Launch locks cover both Git common-directory and native OMC team-state identity. Sessions sharing either resource are blocked, including linked worktrees; same-repository concurrency requires further explicit isolation.
+`omc-pair` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. Unclassifiable live runtimes block launch.
+Shared runtime upgrades keep the machine-wide maintenance guard. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
 
 ## What B changes
 - Worker protocol (Codex only): consult at material obstacles, correlated `decision`/`decision_ack`,
@@ -15,6 +17,7 @@ Never run both on the same work item or at the same time; the launchers refuse o
 ## Dependency
 Requires the OMC runtime kit (`~/jan25/omc-runtime-kit`) for runtime inspection (`runtime/release_manager.py`).
 Override the location with `OMC_KIT`, e.g. `OMC_KIT=$HOME/src/omc-runtime-kit omc-pair`.
+Both variants use the shared Codex worker wrapper. Workers receive no automatic skills catalog or plugin MCPs; include a specific skill path in a brief when required. `omc-pair --check` verifies candidate hashes and the shared runtime's effective prompt/MCP isolation. Existing sessions retain the context loaded at startup.
 
 ## Files
 - `launcher.py` — `omc-pair` (B) and `omc --baseline` guard (A). Reattaches to a live B session.
