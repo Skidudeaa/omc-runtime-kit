@@ -18,13 +18,13 @@ sequential (not concurrent) comparison against **A = `omc`** (unchanged).
 | Thing | Path | Git |
 |---|---|---|
 | omc-pair project (this) | `~/jan25/omc-pair` | own repo, `main` |
-| OMC runtime kit (Mac recovery kit, A's baseline) | `~/jan25/omc-runtime-kit` | own repo, `main`, tag v1.0.1 unchanged |
+| OMC runtime kit (Mac recovery kit, A's baseline) | `~/jan25/omc-runtime-kit` | own repo, `main`; tag v1.0.1 + commit `90480e5` (Claude client unlocked, untagged) |
 | B runtime (patched plugin copy, built) | `~/.local/share/omc-pair/staged-20260918/candidate` | **not in git**; rebuild with `build_candidate.py` |
 | B integrity manifest | `~/.local/share/omc-pair/candidate.json` | not in git; `omc-pair --check` verifies |
 | B throttle logs | `~/.local/share/omc-pair/throttle/<session>.jsonl` | not in git |
 | Post-run team evidence (B only) | `<project>/.omc/state/team-archive/<team>-<ts>/` | not in git |
 | Entry points | `~/.local/bin/omc-pair`; `~/.zshrc` defines `omc()` → `omc-pair --baseline` | zshrc backup at `~/.local/share/omc-pair/zshrc-before-*` |
-| A runtime lock | `~/.config/claude-omc/runtime-lock.json` | backups `runtime-lock.before-codex-0.155-*.json` |
+| A runtime lock | `~/.config/claude-omc/runtime-lock.json` | backups `runtime-lock.before-codex-0.155-*.json`; no longer contains `versions.claude` |
 
 ## 3. Chronology (what happened, in order)
 
@@ -74,6 +74,13 @@ sequential (not concurrent) comparison against **A = `omc`** (unchanged).
     - Also cleared upstream test-fixture pollution (`legacy-v1-team` etc.) from `~/.omc/state/team`.
     Net: **no B run has produced surviving evidence yet, and the throttle has never fired.**
     Both inc37 and inc38 records are gone. The next `omc-pair` run is the first real observation.
+11. **Claude Code client version removed from the lock** (kit commit `90480e5`). Kit v1.0.1 had only
+    downgraded client drift from FAIL to an INFO line, so every Claude auto-update still nagged and
+    needed a manual lock bump. Now `omc-check` never writes or compares `versions.claude`; the
+    observed client is reported as `claude_client` under `--json` only. Legacy locks that still
+    carry the key pass normal checks; `--accept-lock` stays strict (regenerate stale candidates via
+    `--propose-lock`). `kit.py context()` still requires a working `claude` but never pins it.
+    Installed `~/.local/bin/omc-check` and the live lock were updated in place. Kit tests 34/34.
 
 ## 4. What B actually changes (and what it doesn't)
 
@@ -107,12 +114,12 @@ only on evidence that a rule produced a *wrong* outcome, not a slow one, and the
 ## 5. Verification state (this session's final run)
 
 - omc-pair Python: **19/19** (launcher 10, throttle 9)
-- kit Python (`pytest tests`): **33 passed, 20 subtests**
+- kit Python (`pytest tests`): **34 passed, 20 subtests** (after `90480e5`)
 - B candidate vitest, targeted: **57/57**; full `src/team`: **2005 passed, 8 skipped, 0 failed** (real HOME;
   running with `OMC_STATE_DIR` or a fake HOME fails ~50 *upstream* tests that assume defaults — not ours)
 - Archive end-to-end via built runtime `team api cleanup`: **passed**
 - tsc + eslint on changed TS: clean
-- `omc-check` (A): PASS (info: Claude 2.1.276 vs locked 2.1.275 — by design informational)
+- `omc-check` (A): PASS, no INFO line (Claude client no longer locked; see §3.11)
 - `omc-pair --check`: candidate verified
 - `kit.py verify`: ok; `kit.py doctor`: codex_worker mismatch (expected, see §3.4)
 
@@ -146,7 +153,7 @@ omc-pair --status      # blockers + candidate/activation state, no launch
 omc-pair               # start B (or reattach if running); give Fable a NEW task at the prompt
 omc-pair "task text"   # start B with an initial prompt (refused if B already running)
 omc                    # A; refused while B is live
-omc-check              # A runtime lock gate; on version drift:
+omc-check              # A runtime lock gate; Claude Code updates never trip it. On Codex/OMC/tmux drift:
 omc-check --propose-lock --omc-version 5.4.0 > /tmp/lock.json && diff -u ~/.config/claude-omc/runtime-lock.json /tmp/lock.json && omc-check --accept-lock /tmp/lock.json --omc-version 5.4.0
 python3 ~/jan25/omc-pair/build_candidate.py   # rebuild B runtime (refuses while B live)
 ```
