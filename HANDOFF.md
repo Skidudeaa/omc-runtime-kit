@@ -145,6 +145,31 @@ throttle was attached retroactively. The next `omc-pair` launch is the first rea
 5. **Disk** still ~98%.
 6. **Deferred by user:** VelaTerm integration (backburner); GUI/dashboard for supervision (after
    B is proven); DigitalOcean droplet (kit is macOS-only, Linux provisioning not started).
+7. **Codex versions still exactly pinned — decision deferred by user ("not yet").** After §3.11
+   the Claude client can't trip the gate, but `versions.codex_npm` and `versions.codex_worker`
+   still do. `ChatGPT.app` auto-updates the worker binary (alpha.6.2→alpha.9 happened this
+   session) and npm Codex moves too; each time requires the propose/diff/accept ritual in §7.
+   This is the most likely next "it's broken again". Proposed middle ground, not implemented:
+   keep the live wrapper/safeguard checks strict (`--approve-for-me`, sandbox flags, profile
+   safeguards are already probed against the real binary), make only the two Codex version
+   strings informational like `claude_client`. Argument against: the version gate is what forces
+   a look when Codex changes behaviour under the wrapper. Revisit when the user says so.
+
+## 6a. Using A/`omc-check` from other projects
+
+The lock is global (`~/.config/claude-omc/runtime-lock.json`); `omc-check` is project-independent
+except that it merges `<project>/.claude/settings.json` and `.claude/settings.local.json`. A project
+that overrides `model`, sets `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_BASE_URL`, or
+enables Bedrock/Vertex/Foundry will FAIL the gate there — correctly. The `{}` files from the
+sextant removal (§3.2) are harmless.
+
+What can still block, and whether it's intended:
+- Claude Code auto-update → **no longer blocks** (§3.11).
+- Codex npm/worker auto-update → **blocks, by design** (§6.7). Re-accept via §7.
+- OMC upgrade, runtime file hash drift, wrapper/profile edits → blocks, by design; that is the lock.
+- Running from a shell where `~/.local/bin/codex` is not first in PATH → blocks ("Launch PATH
+  selects a Codex binary that bypasses the worker wrapper"). Use the normal interactive shell.
+- Worker `MCP startup incomplete (failed: t)` / 377 skills → **not a gate failure**, noisy only (§6.1).
 
 ## 7. How to operate
 
