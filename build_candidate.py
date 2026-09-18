@@ -21,15 +21,15 @@ STATE = HOME / ".local/share/omc-pair"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
 PINNED = [
-    "src/team/worker-bootstrap.ts", "src/team/team-ops.ts",
+    "src/team/worker-bootstrap.ts", "src/team/team-ops.ts", "src/team/monitor.ts", "src/team/team-evidence-archive.ts",
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/recovery-reservation-claim.test.ts",
     "src/team/__tests__/team-cleanup-archive.test.ts", "src/utils/omc-cli-rendering.ts",
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
-    "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/utils/omc-cli-rendering.js",
+    "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
     "bin/omc-pair-runtime",
 ]
-BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p]
+BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p]
 VITEST = [
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/team-cleanup-archive.test.ts",
     "src/team/__tests__/recovery-reservation-claim.test.ts", "src/team/__tests__/api-interop.dispatch.test.ts",

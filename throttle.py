@@ -168,8 +168,21 @@ def render(finding: Finding) -> str:
     return json.dumps({"kind": "throttle_checkin", "trigger": finding.kind, **d, "text": text})
 
 
-def session_alive(session: str) -> bool:
-    return subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode == 0
+def lead_alive(session: str, self_window: str = "throttle") -> bool:
+    """True while the B session has a live pane other than the throttle's own window.
+
+    Keying on the session alone is wrong: the throttle's own window keeps the
+    session alive after the lead exits, so it would never stop and would block A.
+    """
+    result = subprocess.run(["tmux", "list-panes", "-t", session, "-s", "-F", "#{window_name}\t#{pane_dead}"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return False
+    for line in result.stdout.splitlines():
+        window, _, dead = line.partition("\t")
+        if window != self_window and dead.strip() != "1":
+            return True
+    return False
 
 
 def team_belongs_to_session(team_root: Path, session: str) -> bool:
@@ -208,8 +221,10 @@ def main() -> int:
     log({"event": "start", "session": args.session, "project": str(args.project), "pid": os.getpid()})
     last_sent: dict[str, datetime] = {}
     while True:
-        if not session_alive(args.session):
-            log({"event": "exit", "reason": "session_gone"})
+        if not lead_alive(args.session):
+            log({"event": "exit", "reason": "lead_pane_gone"})
+            # Take the now-empty session down with us so it cannot block A.
+            subprocess.run(["tmux", "kill-session", "-t", args.session], capture_output=True)
             return 0
         now = datetime.now(timezone.utc)
         team_dir = args.project / ".omc/state/team"

@@ -97,48 +97,88 @@
  ${bootstrapInstructions ? `## Role Context\n${bootstrapInstructions}\n` : ''}`;
 --- a/src/team/team-ops.ts
 +++ b/src/team/team-ops.ts
-@@ -11,7 +11,7 @@
- 
- import { createHash, randomUUID } from 'node:crypto';
- import { existsSync } from 'node:fs';
--import { appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-+import { appendFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+@@ -15,6 +15,7 @@
  import { dirname, join } from 'node:path';
  
  import { TeamPaths, absPath } from './state-paths.js';
-@@ -299,7 +299,53 @@
++import { archiveTeamEvidence } from './team-evidence-archive.js';
+ import { normalizeTeamManifest, resolveMaxWorkers } from './governance.js';
+ import { normalizeTeamGovernance } from './governance.js';
+ import { isValidPersistedMaxWorkers, migrateTeamConfigRevision, readRevisionedTeamConfig, saveTeamConfigAtRevision } from './monitor.js';
+@@ -299,7 +300,10 @@
    return manifest ? normalizeTeamManifest(manifest) : null;
  }
  
++export { archiveTeamEvidence };
++
+ export async function teamCleanup(teamName: string, cwd: string): Promise<void> {
++  await archiveTeamEvidence(teamName, cwd);
+   await rm(teamDir(teamName, cwd), { recursive: true, force: true });
+ }
+ 
+--- a/src/team/monitor.ts
++++ b/src/team/monitor.ts
+@@ -19,6 +19,7 @@
+ import { WORKER_NAME_SAFE_PATTERN } from './contracts.js';
+ 
+ import { TeamPaths, absPath } from './state-paths.js';
++import { archiveTeamEvidence } from './team-evidence-archive.js';
+ import { withProcessIdentityFileLock } from './process-identity-lock.js';
+ import type {
+   TeamConfig,
+@@ -1084,6 +1085,8 @@
+   const root = absPath(cwd, TeamPaths.root(teamName));
+   const { rm } = await import('fs/promises');
+   try {
++    // This is the path shutdownTeamV2 takes; archive here or the record is lost.
++    await archiveTeamEvidence(teamName, cwd);
+     await rm(root, { recursive: true, force: true });
+     return true;
+   } catch {
+--- /dev/null
++++ b/src/team/team-evidence-archive.ts
+@@ -0,0 +1,56 @@
 +/**
-+ * Coordination evidence a post-run review needs. Everything else (checkpoints,
-+ * locks, launch attempts, worktree metadata) is runtime state and is not kept.
++ * Preserve the reviewable coordination record of a team before its state root
++ * is removed. Kept dependency-free (state-paths only) so both deletion paths —
++ * `teamCleanup` in team-ops and `cleanupTeamState` in monitor — can call it
++ * without an import cycle.
 + */
-+const TEAM_ARCHIVE_ENTRIES = ['config.json', 'events.jsonl', 'mailbox', 'tasks', 'dispatch', 'workers'] as const;
-+const TEAM_ARCHIVE_WORKER_FILES = new Set(['status.json', 'inbox.md', 'AGENTS.md']);
++import { existsSync } from 'node:fs';
++import { cp, mkdir, writeFile } from 'node:fs/promises';
++import { dirname, join } from 'node:path';
++
++import { TeamPaths, absPath } from './state-paths.js';
++
++/** Evidence a post-run review needs. Everything else is runtime state and is not kept. */
++const ENTRIES = ['config.json', 'events.jsonl', 'mailbox', 'tasks', 'dispatch', 'workers'] as const;
++const WORKER_FILES = new Set(['status.json', 'inbox.md', 'AGENTS.md']);
++
++export function teamArchiveRoot(teamRoot: string): string {
++  return join(dirname(teamRoot), '..', 'team-archive');
++}
 +
 +/**
-+ * Copy the reviewable parts of a team's state root to `.omc/state/team-archive/`.
-+ * Best effort: archive failure must never block cleanup, but a successful archive
-+ * is written completely before the live directory is removed.
++ * Copy the reviewable parts of a team's state root to `.omc/state/team-archive/<team>-<ts>/`.
++ * Best effort: a failure must never block cleanup, but a successful archive is complete
++ * before the live directory is removed. Returns the archive path or null.
 + */
 +export async function archiveTeamEvidence(teamName: string, cwd: string): Promise<string | null> {
-+  const source = teamDir(teamName, cwd);
++  const source = absPath(cwd, TeamPaths.root(teamName));
 +  if (!existsSync(source)) return null;
 +  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-+  const target = join(dirname(source), '..', 'team-archive', `${teamName}-${stamp}`);
++  const target = join(teamArchiveRoot(source), `${teamName}-${stamp}`);
 +  try {
 +    await mkdir(target, { recursive: true });
-+    for (const entry of TEAM_ARCHIVE_ENTRIES) {
++    for (const entry of ENTRIES) {
 +      const from = join(source, entry);
 +      if (!existsSync(from)) continue;
 +      if (entry === 'workers') {
-+        // Worker dirs also hold launch-attempt and heartbeat state; keep only the review-relevant files.
 +        await cp(from, join(target, entry), {
 +          recursive: true,
 +          filter: (path) => {
 +            const rel = path.slice(from.length).split(/[\\/]/).filter(Boolean);
-+            return rel.length <= 1 || (rel.length === 2 && TEAM_ARCHIVE_WORKER_FILES.has(rel[1]));
++            return rel.length <= 1 || (rel.length === 2 && WORKER_FILES.has(rel[1]));
 +          },
 +        });
 +        continue;
@@ -154,12 +194,6 @@
 +    return null;
 +  }
 +}
-+
- export async function teamCleanup(teamName: string, cwd: string): Promise<void> {
-+  await archiveTeamEvidence(teamName, cwd);
-   await rm(teamDir(teamName, cwd), { recursive: true, force: true });
- }
- 
 --- a/src/team/__tests__/worker-bootstrap.test.ts
 +++ b/src/team/__tests__/worker-bootstrap.test.ts
 @@ -148,11 +148,48 @@
@@ -253,13 +287,14 @@
      const first = await requeueRecoveredTask(recoveryInput, d);
 --- /dev/null
 +++ b/src/team/__tests__/team-cleanup-archive.test.ts
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,73 @@
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 +import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
 +import { join } from 'node:path';
 +
 +import { archiveTeamEvidence, teamCleanup } from '../team-ops.js';
++import { cleanupTeamState } from '../monitor.js';
 +import { TeamPaths, absPath } from '../state-paths.js';
 +
 +let cwd: string;
@@ -311,6 +346,15 @@
 +    expect(existsSync(root)).toBe(false);
 +    const archives = readdirSync(join(root, '..', '..', 'team-archive'));
 +    expect(archives.some((name) => name.startsWith(`${team}-`))).toBe(true);
++  });
++
++  it('archives on the shutdownTeamV2 path (monitor.cleanupTeamState), which is what the runtime actually calls', async () => {
++    const root = absPath(cwd, TeamPaths.root(team));
++    expect(await cleanupTeamState(team, cwd)).toBe(true);
++    expect(existsSync(root)).toBe(false);
++    const archives = readdirSync(join(root, '..', '..', 'team-archive')).filter((name) => name.startsWith(`${team}-`));
++    expect(archives).toHaveLength(1);
++    expect(readFileSync(join(root, '..', '..', 'team-archive', archives[0], 'mailbox/leader-fixed.json'), 'utf8')).toContain('consult');
 +  });
 +
 +  it('is a no-op for a team that does not exist', async () => {

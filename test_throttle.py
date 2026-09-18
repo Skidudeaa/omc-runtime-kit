@@ -93,6 +93,19 @@ class ThrottleTests(unittest.TestCase):
             {"state": "blocked", "reason": "awaiting_leader_decision", "current_task_id": "3", "updated_at": iso(-timedelta(minutes=26))}))
         self.assertEqual(throttle.evaluate(self.root, NOW), [])
 
+    def test_lead_alive_ignores_own_window_and_dead_panes(self):
+        from unittest import mock
+        def fake(stdout, rc=0):
+            return mock.Mock(returncode=rc, stdout=stdout)
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("0\t0\nthrottle\t0\n")):
+            self.assertTrue(throttle.lead_alive("s"))
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("throttle\t0\n")):
+            self.assertFalse(throttle.lead_alive("s"), "only the throttle's own window left: lead is gone")
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("0\t1\nthrottle\t0\n")):
+            self.assertFalse(throttle.lead_alive("s"), "dead lead pane does not count")
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("", rc=1)):
+            self.assertFalse(throttle.lead_alive("s"))
+
     def test_session_scoping_and_rendered_message_shape(self):
         self.assertTrue(throttle.team_belongs_to_session(self.root, "omc-pair-x"))
         self.assertFalse(throttle.team_belongs_to_session(self.root, "omc-pair-y"))
