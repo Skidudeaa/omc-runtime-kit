@@ -192,7 +192,8 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     wrapper = Path.home() / ".local/bin/codex"
     _, worker_target, _ = wrapper_target(wrapper.read_text())
     npm_codex = npm_root / "@openai/codex/bin/codex.js"
-    worker_help = run([str(worker_target), "--help"])
+    # Clap wraps help to the TTY width; normalize whitespace so line breaks cannot split the phrase.
+    worker_help = " ".join(run([str(worker_target), "--help"]).split())
     check("--approve-for-me" in worker_help and "workspace-write sandbox" in worker_help,
           "Worker Codex no longer documents sandboxed automatic review", failures)
     probe = wrapper_probe(wrapper, env)
