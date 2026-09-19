@@ -25,11 +25,17 @@ class WorkspacePreflightTests(unittest.TestCase):
             require_workspace_trust(self.repo, self.home)
         self.assertFalse((self.home / 'config.toml').exists())
 
-    def test_trusted_parent_and_exact_repository(self):
-        for path in (self.root, self.repo):
-            before = self.config([(path,'trusted')])
-            self.assertEqual(require_workspace_trust(self.repo,self.home)['codex_trust'],'trusted')
-            self.assertEqual((self.home/'config.toml').read_text(),before)
+    def test_trusted_parent_does_not_admit_a_new_clone(self):
+        before = self.config([(self.root, 'trusted')])
+        with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+            require_workspace_trust(self.repo, self.home)
+        self.assertEqual((self.home/'config.toml').read_text(), before)
+
+    def test_exact_repository_trust_is_read_only(self):
+        before = self.config([(self.repo, 'trusted')])
+        result = require_workspace_trust(self.repo, self.home)
+        self.assertEqual(result['trust_source'], [str(self.repo)])
+        self.assertEqual((self.home/'config.toml').read_text(), before)
 
     def test_broad_temporary_directory_trust_is_not_workspace_admission(self):
         self.config([(Path(tempfile.gettempdir()).resolve(),'trusted')])

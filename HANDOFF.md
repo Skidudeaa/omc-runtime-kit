@@ -1,3 +1,25 @@
+# Current repair — 2026-09-19 (activation pending)
+
+The user requested fixes for the nested polish-clone trust failure, stuck shutdown, inconsistent command routing, and interactive Codex startup errors. This entry supersedes older active-state claims below.
+
+- The validated Mac candidate is `~/.local/share/omc-pair/staged-20260919-010955/candidate`; its sibling `candidate.json` is staged, not the active manifest. Theater6 and Noctober OMC sessions still use the prior candidate. The user has been asked whether to stop both sessions for normal guarded activation; do not infer approval from no response.
+- Exact canonical repository trust replaces ancestor trust. The staged command path rejects a nested clone before registration/team dispatch or state allocation. User trust settings were not changed.
+- Pane and attempt identity are saved before provider dispatch. Shutdown reconciles incomplete pre-repair config using the current initial-launch record and validates termination separately from live-provider lookup. Missing, conflicting or uncertain proof still preserves state. Source is packaged in `workflow/runtime.patch`.
+- The reported Theater6 team `omc-pair-b-supervised-step-wor` was successfully shut down using the staged CLI. Its native evidence was backed up before cleanup under `~/.local/share/omc-fixes/polish-cleanup-1789798306176619000/`. All three ledger tables match that backup exactly: deck attempt 1 / failed; reader-map attempt 0 / registered. No replacement worker or application work was launched.
+- Managed command routing is installed in marked blocks in `.zshenv` and `.zprofile`; backups are under `~/.local/share/omc-shell-routing/`. `zsh -c` and `zsh -lic` both resolve `~/.local/bin/omc` and `~/.local/bin/codex`. The launcher normalizes inherited PATH without shadowing the worker process helper. Reapply via `python3 runtime/shell_routing.py --install`.
+- Mac validation: 55 kit tests; 72 workflow tests pass with 2 Linux-only skips (74 discovered); TypeScript compilation and 220 native tests pass. Staged manifest integrity and actual CLI admission probes pass. This is not a new paid model journey or proof of every launch/bind/recovery scenario.
+
+## Interactive Codex repair on this Mac
+
+- OMC's Codex plugin used a literal `${CLAUDE_PLUGIN_ROOT}` MCP argument, which Codex passed unexpanded. Its `.mcp.json` now names the installed bridge by absolute path. Missing runtime dependencies are linked from `~/.local/share/omc-codex-plugin-deps/5.4.0-node25/`; the dependency manifest/lock remain there. Native SQLite opens successfully, and the MCP initialize/tools-list handshake returns 55 tools.
+- The Codex Companion and OMC Codex-plugin SessionEnd declarations now use the already-enforced 3-second synchronous behavior. Twilio Agent Connect's skill now has valid YAML frontmatter. Cache-file backups are under `~/.local/share/omc-fixes/codex-hooks-1789798172554978000/` and `codex-startup-1789798293921708000/`. Plugin updates can replace these local compatibility fixes.
+- Chronicle remains enabled. Its informational development notice is acknowledged with `suppress_unstable_features_warning = true`; config backup is `~/.local/share/omc-fixes/codex-config-1789798186539584000.toml`. Existing model, Fast, approval, sandbox and project-trust settings are preserved.
+- A fresh ordinary Codex TUI startup and transcript had no startup issues after these repairs (session `01a0b84a-cced-79d3-b8ec-320c003c93cd`). Hooks were explicitly left untrusted during this no-model check; their execution is not certified by it. Both probe TUIs were closed. Interactive high/Fast/YOLO comes from the user's global preferences; it is not the supervised medium/default/sandboxed worker profile.
+
+## Remaining boundary
+
+Normal candidate activation is waiting on the two live OMC sessions and the user's response. Do not overwrite the active candidate, kill Noctober workers, reset journals, resume the polish lap, or unpark LiveUAMap to complete maintenance. No DigitalOcean deployment was performed in this repair. The broader launch/register/bind transaction recommended in the older handoff remains future work.
+
 # Resume here — reliability overhaul handoff, 2026-09-19
 
 The user requested a handoff after reviewing the remaining reliability gaps. This is a documentation checkpoint, not completion of those gaps. Do not resume the terminated Theater6 application task or launch workers merely to read this handoff.

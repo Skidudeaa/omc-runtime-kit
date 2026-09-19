@@ -8,8 +8,9 @@ import tempfile
 def require_workspace_trust(workspace, codex_home=None):
     """Conservative trust check; never writes config or answers a trust prompt.
 
-    Only explicit user-config trust on the canonical workspace or its nearest
-    configured ancestor counts. Conflicting aliases and explicit distrust fail
+    Only explicit user-config trust on the canonical workspace counts.
+    A separately cloned repository does not inherit its parent's trust.
+    Conflicting aliases and explicit distrust fail
     closed. Project-local TOML cannot grant itself trust.
     """
     root = Path(workspace).resolve(strict=True)
@@ -22,9 +23,9 @@ def require_workspace_trust(workspace, codex_home=None):
         if not path.is_absolute():
             continue
         canonical = path.resolve()
-        if root == canonical or canonical in root.parents:
+        if root == canonical:
             matches.append((len(canonical.parts), settings.get('trust_level'), name))
-    nearest = [row for row in matches if row[0] == max((r[0] for r in matches), default=-1)]
+    nearest = matches
     broad = {Path('/').resolve(), Path('/tmp').resolve(), Path('/private/tmp').resolve(), Path(tempfile.gettempdir()).resolve()}
     if not nearest or any(level != 'trusted' or Path(name).expanduser().resolve() in broad for _, level, name in nearest):
         raise ValueError(

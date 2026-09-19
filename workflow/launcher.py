@@ -13,11 +13,12 @@ import subprocess
 import sys
 import time
 import uuid
-from host_runtime import executable, legacy_entry, lead_permissions, process_cwd
+from host_runtime import executable, legacy_entry, lead_permissions, process_cwd, prefer_managed_commands
 from collections.abc import Iterator
 
 # The kit's release_manager supplies runtime inspection (processes, tmux panes,
 # live team blockers). Both components live in the same repository.
+prefer_managed_commands()
 KIT = Path(os.environ.get("OMC_KIT", Path(__file__).resolve().parents[1])).expanduser()
 if not (KIT / "runtime/release_manager.py").is_file():
     sys.exit(f"omc-pair: OMC runtime kit not found at {KIT}; set OMC_KIT to its path.")

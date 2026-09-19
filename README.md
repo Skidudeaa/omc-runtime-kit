@@ -35,6 +35,8 @@ PATH="$HOME/.local/bin:$PATH" python3 kit.py install --project "$PWD"
 PATH="$HOME/.local/bin:$PATH" python3 workflow/build_candidate.py
 ```
 
+On macOS, `python3 runtime/shell_routing.py --install` installs backed-up, marked routing blocks in `.zshenv` and `.zprofile`. This makes IDE command shells and login shells resolve the same managed `omc` and `codex` wrappers, while preserving the worker process-inspection helper. The supervised launcher also repairs its inherited PATH when invoked directly.
+
 Install activates the shared runtime and both command names transactionally. Rebuild the candidate only when its source/protocol changes and no supervised session is active. Runtime caches, pinned binaries, rollback transactions and old evaluation evidence retain their existing private paths under `~/.local/share/`; those are installation data, not additional source checkouts.
 
 See [HANDOFF.md](HANDOFF.md) for the active transaction and proof limits. No new superiority claim follows from making supervised work the default.

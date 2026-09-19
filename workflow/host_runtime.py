@@ -7,6 +7,15 @@ import sys
 import subprocess
 
 
+def prefer_managed_commands():
+    """Direct wrapper invocations must not inherit npm-first IDE PATH order."""
+    preferred = [str(Path.home() / '.local/bin')]
+    if os.environ.get('OMC_TEAM_WORKER'):
+        preferred.insert(0, str(Path.home() / '.local/omc-worker-bin'))
+    existing = os.environ.get('PATH', '').split(os.pathsep)
+    os.environ['PATH'] = os.pathsep.join(preferred + [p for p in existing if p not in preferred])
+
+
 def executable(name: str) -> str:
     path = shutil.which(name)
     if not path:

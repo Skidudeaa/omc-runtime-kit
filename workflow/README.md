@@ -2,7 +2,7 @@
 
 This is the default behind `omc`. Historical A/B terminology below refers to the legacy fallback (A) and supervised workflow (B).
 
-# omc-pair — supervised Fable/Astra collaboration (experiment B)
+## Supervised Fable/Astra collaboration
 
 The supervised workflow is `omc` (also `omc-pair`); the legacy fallback is `omc --legacy`. Independent projects may run concurrently.
 Launch locks cover both Git common-directory and native OMC team-state identity. Sessions sharing either resource are blocked, including linked worktrees; same-repository concurrency requires further explicit isolation.
@@ -65,10 +65,10 @@ The installed plugin's TypeScript source can lag its patched compiled runtime. R
 `effort_eval.py prepare` creates fresh committed fixtures and narrowly trusts only those generated repositories. Use `launch <arm-folder>` then `collect <arm-folder>` in the order recorded by `order.json`. Raw model logs, native state, checkpoints and usage stay under `~/.local/share/omc-pair/evaluations/`, outside this repo. Read [LIVE_EVALUATION.md](LIVE_EVALUATION.md) for actual outcomes and limits.
 `coordinator.txt` defines eligibility, failure classification and claim-safe replacement. Changing a profile does not change an existing worker. Close the failed attempt, retain its checkpoint and cumulative attempt number, and confirm shutdown before replacement. `evals.json` requires fresh matched fixtures, actual worker-argv effort, total workflow usage/time, and independent post-acceptance checks; a profile launch is not evidence of better workflow outcomes.
 
-## Status
-Experimental. First live run (2026-09-18, team inc37) confirmed the consult/decision loop; the lead,
+## Validation history
+Supervised work is the installed default; `omc-pair` is its compatibility alias. Reliability and comparative efficiency remain under evaluation. First live run (2026-09-18, team inc37) confirmed the consult/decision loop; the lead,
 not the worker, was the runaway risk, which motivated the throttle and two-strike cap. Whether the lead
-obeys `throttle_checkin` under real hyper-focus is not yet observed. Not a release; A is unchanged.
+obeys `throttle_checkin` under real hyper-focus is not yet observed. The root HANDOFF contains current deployment state and supersedes historical A/B setup instructions.
 
 ## Host portability
 

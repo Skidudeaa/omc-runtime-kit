@@ -28,6 +28,7 @@ SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
 PINNED = [
+    "src/team/worker-launch-ack.ts", "dist/team/worker-launch-ack.js",
     "src/team/worker-bootstrap.ts", "src/team/team-ops.ts", "src/team/monitor.ts", "src/team/team-evidence-archive.ts",
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/recovery-reservation-claim.test.ts",
     "src/team/__tests__/team-cleanup-archive.test.ts", "src/utils/omc-cli-rendering.ts",

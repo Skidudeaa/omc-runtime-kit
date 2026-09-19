@@ -565,7 +565,23 @@
    const claimTaskCommand = formatOmcCliInvocation(
      `team api claim-task --input '${JSON.stringify({ team_name: teamName, task_id: taskId, worker: workerName })}' --json`,
      {},
-@@ -3065,6 +3080,13 @@
+@@ -793,6 +808,7 @@
+   workerIndex: number;
+   agentType: CliAgentType;
+   launchDescriptor: WorkerLaunchDescriptor;
++  onLaunchPrepared?: WorkerPaneConfig['onLaunchPrepared'];
+   task: { subject: string; description: string };
+   taskId: string;
+   cwd: string;
+@@ -1171,6 +1187,7 @@
+     launchBootstrapPath: resolveRuntimeCliPath(),
+     launchStateCwd: opts.cwd,
+     launchContext: { kind: 'initial' },
++    onLaunchPrepared: opts.onLaunchPrepared,
+   };
+   const startupContext: StartupPaneContext = await spawnOwnedWorkerInPane(
+     opts.sessionName,
+@@ -3065,6 +3082,13 @@
      }, null, 2), 'utf-8');
    };
  
@@ -579,7 +595,71 @@
    if (!safety.hasEvidence) {
      try {
        await writeFailureMarker();
-@@ -4823,6 +4845,9 @@
+@@ -3607,6 +3631,16 @@
+       workerIndex,
+       agentType: prepared.agentType,
+       launchDescriptor: prepared.descriptor,
++      onLaunchPrepared: async attempt => {
++        // Record the attempt before provider dispatch, including launches whose
++        // readiness/acknowledgement path throws instead of returning a result.
++        launchedWorkers.push({ name: wName, paneId: attempt.pane_id,
++          launchAttemptId: attempt.attempt_id, provider: prepared.agentType });
++        workerInfo.pane_id = attempt.pane_id;
++        workerInfo.launch_attempt_id = attempt.attempt_id;
++        teamConfig.workers = workersInfo;
++        await saveTeamConfig(teamConfig, leaderCwd, teamConfig.state_revision);
++      },
+       task,
+       taskId,
+       cwd: leaderCwd,
+@@ -3619,11 +3653,10 @@
+ 
+     if (workerLaunch.paneId) {
+       if (workerLaunch.startupAssigned) workerPaneIds.push(workerLaunch.paneId);
+-      launchedWorkers.push({
+-        name: wName, paneId: workerLaunch.paneId,
+-        ...(workerLaunch.launchAttemptId ? { launchAttemptId: workerLaunch.launchAttemptId } : {}),
+-        provider: prepared.agentType,
+-      });
++      if (!launchedWorkers.some(worker => worker.name === wName)) {
++        launchedWorkers.push({ name: wName, paneId: workerLaunch.paneId,
++          launchAttemptId: workerLaunch.launchAttemptId, provider: prepared.agentType });
++      }
+       {
+         workerInfo.pane_id = workerLaunch.paneId;
+         workerInfo.assigned_tasks = workerLaunch.startupAssigned ? [taskId] : [];
+@@ -4743,11 +4776,26 @@
+   const providerCleanupFailures: string[] = [];
+   const paneCleanupAlive: string[] = [];
+   const paneCleanupUnknown: string[] = [];
+-  for (const worker of config.workers) {
++  for (const savedWorker of config.workers) {
++    let worker = savedWorker;
+     if (!worker.pane_id) {
+-      providerCleanupFailures.push(worker.name);
+-      continue;
+-    }
++      // A pre-repair startup may have failed before config acquired the pane.
++      // Use the fenced current launch record, never guess from pane numbers,
++      // timestamps, process disappearance or another worker's receipt.
++      const provider = worker.launch_descriptor?.provider ?? worker.worker_cli;
++      const current = provider ? await loadCurrentWorkerLaunchAttempt({
++        cwd, teamName: sanitized, workerName: worker.name, provider, forCleanup: true,
++      }) : null;
++      if (!current || current.context?.kind !== 'initial'
++        || (worker.launch_attempt_id && worker.launch_attempt_id !== current.attempt_id)
++        || current.pane_id === config.leader_pane_id
++        || config.workers.some(other => other.name !== worker.name && other.pane_id === current.pane_id)) {
++        providerCleanupFailures.push(worker.name);
++        continue;
++      }
++      worker = { ...worker, pane_id: current.pane_id, launch_attempt_id: current.attempt_id };
++    }
++    if (!worker.pane_id) { providerCleanupFailures.push(worker.name); continue; }
+     // Legacy v2 workers may have pane_id but no launch_attempt_id.
+     // Attempt ownership-safe pane cleanup without provider termination.
+     if (!worker.launch_attempt_id) {
+@@ -4823,6 +4871,9 @@
          else paneCleanupUnknown.push(worker.name);
          return false;
        } catch {
@@ -614,7 +694,47 @@
 +});
 --- a/src/team/__tests__/runtime-v2.shutdown.test.ts
 +++ b/src/team/__tests__/runtime-v2.shutdown.test.ts
-@@ -237,6 +237,59 @@
+@@ -84,6 +84,39 @@
+   afterEach(() => {
+     rmSync(repoDir, { recursive: true, force: true });
+   });
++
++  it.each(['valid', 'wrong-receipt', 'wrong-attempt', 'missing-current', 'unknown-pane'])(
++    'reconciles partial startup config only with verified launch evidence: %s', async mode => {
++      const teamName = 'shutdown-partial-start';
++      const teamRoot = join(repoDir, '.omc/state/team', teamName);
++      const attempt = await prepareAcceptedLaunch(repoDir, teamName, 'worker-1', '%42');
++      const expected = JSON.parse(readFileSync(attempt.expectedPath, 'utf8'));
++      const started = { ...expected, kind: 'worker_launch_provider_started', pid: 999_999,
++        process_start_identity: '1', process_group_id: 999_999, written_at: new Date().toISOString() };
++      writeFileSync(attempt.startedPath, JSON.stringify(started));
++      writeFileSync(`${attempt.startedPath}.terminal`, JSON.stringify({ ...started,
++        kind: 'worker_launch_provider_terminal', outcome: 'exit', cleanup_verified: true,
++        child_reaped: true, ...(mode === 'wrong-receipt' ? { nonce: 'foreign' } : {}) }));
++      if (mode === 'missing-current') rmSync(attempt.currentPath);
++      if (mode === 'unknown-pane') tmuxMocks.getWorkerLiveness.mockResolvedValue('unknown');
++      writeFileSync(join(teamRoot, 'config.json'), JSON.stringify({
++        name: teamName, task: 'failed startup', agent_type: 'claude', worker_launch_mode: 'interactive',
++        worker_count: 1, max_workers: 20, created_at: new Date().toISOString(), next_task_id: 1,
++        tmux_session: `${teamName}:0`, leader_pane_id: '%1',
++        workers: [{ name: 'worker-1', index: 1, role: 'executor', assigned_tasks: [], worker_cli: 'claude',
++          ...(mode === 'wrong-attempt' ? { launch_attempt_id: 'other-attempt' } : {}) }],
++      }));
++      const { shutdownTeamV2 } = await import('../runtime-v2.js');
++      const result = await shutdownTeamV2(teamName, repoDir, { force: true, timeoutMs: 0 });
++      if (mode === 'valid') {
++        expect(existsSync(teamRoot)).toBe(false);
++        expect(existsSync(attempt.currentPath)).toBe(false);
++      } else {
++        expect(result.outcome).toBe('preserved');
++        expect(existsSync(teamRoot)).toBe(true);
++        expect(tmuxMocks.killTeamSession).not.toHaveBeenCalled();
++      }
++    });
+ 
+   it('removes dormant team-created worktrees during normal shutdown', async () => {
+     const teamName = 'shutdown-team';
+@@ -237,6 +270,59 @@
      const inbox = readFileSync(join(teamRoot, 'workers', 'worker-wt', 'inbox.md'), 'utf-8');
      expect(inbox).toContain('$OMC_TEAM_STATE_ROOT/workers/worker-wt/shutdown-ack.json');
      expect(inbox).not.toContain(`Write your ack to: .omc/state/team/${teamName}`);
@@ -676,10 +796,57 @@
    it('keeps worktrees and team state when a worker pane remains alive after shutdown kill', async () => {
 --- a/src/team/__tests__/runtime-v2.dispatch.test.ts
 +++ b/src/team/__tests__/runtime-v2.dispatch.test.ts
-@@ -1211,6 +1211,41 @@
+@@ -46,7 +46,7 @@
+   retireWorkerLaunchAttempt: vi.fn(async () => true),
+   terminateWorkerLaunchProvider: vi.fn(async () => true),
+   retireAndCleanupCurrentWorkerLaunchAttempt: vi.fn(async (_attempt: unknown, _reason: string, cleanup: () => Promise<boolean>) => cleanup()),
+-  loadWorkerLaunchAttempt: vi.fn(async () => ({})),
++  loadWorkerLaunchAttempt: vi.fn(async (_input: any) => ({})),
+   loadCurrentWorkerLaunchAttempt: vi.fn(async () => null),
+   isWorkerLaunchAttemptAccepted: vi.fn(async () => true),
+   isWorkerLaunchAttemptCurrent: vi.fn(async () => true),
+@@ -452,7 +452,7 @@
+     launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt.mockReset();
+     launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt.mockImplementation(async (_attempt: unknown, _reason: string, cleanup: () => Promise<boolean>) => cleanup());
+     launchMocks.loadWorkerLaunchAttempt.mockReset();
+-    launchMocks.loadWorkerLaunchAttempt.mockResolvedValue({});
++    launchMocks.loadWorkerLaunchAttempt.mockImplementation(async (input: any) => ({ attempt_id: input.attemptId, pane_id: input.paneId }));
+     launchMocks.loadCurrentWorkerLaunchAttempt.mockReset();
+     launchMocks.loadCurrentWorkerLaunchAttempt.mockResolvedValue(null);
+     launchMocks.isWorkerLaunchAttemptAccepted.mockReset();
+@@ -479,6 +479,7 @@
+         workerName: string;
+         provider: string;
+         envVars?: Record<string, string>;
++        onLaunchPrepared?: (attempt: any) => Promise<void>;
+       },
+     ) => {
+       const attempt = {
+@@ -495,6 +496,7 @@
+         decisionPath: '/tmp/decision.json',
+         runtimeCliPath: '/tmp/runtime-cli.cjs',
+       };
++      await config.onLaunchPrepared?.(attempt);
+       await mocks.spawnWorkerInPane(sessionName, ownership.paneId, {
+         ...config,
+         envVars: {
+@@ -1006,8 +1008,8 @@
+     const manifestPath = join(cwd, '.omc', 'state', 'team', 'dispatch-team', 'manifest.json');
+     const persisted = JSON.parse(await readFile(configPath, 'utf-8'));
+     const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'));
+-    expect(persisted.state_revision).toBe(1);
+-    expect(manifest.state_revision).toBe(1);
++    expect(persisted.state_revision).toBe(2);
++    expect(manifest.state_revision).toBe(2);
+     expect(persisted.workspace_mode).toBe('worktree');
+     expect(persisted.worktree_mode).toBe('named');
+     expect(manifest.workspace_mode).toBe('worktree');
+@@ -1209,6 +1211,41 @@
        .rejects.toMatchObject({ code: 'ENOENT' });
-   });
- 
+     await expect(readFile(join(cwd, '.omc', 'team', 'dispatch-team', 'worktrees', 'worker-1', 'AGENTS.md'), 'utf-8'))
+       .rejects.toMatchObject({ code: 'ENOENT' });
++  });
++
 +  it('retains supervised startup state and clean worktrees for ledger retirement', async () => {
 +    const originalPair = process.env.OMC_PAIR_ACTIVE;
 +    process.env.OMC_PAIR_ACTIVE = '1';
@@ -713,8 +880,99 @@
 +      if (originalPair === undefined) delete process.env.OMC_PAIR_ACTIVE;
 +      else process.env.OMC_PAIR_ACTIVE = originalPair;
 +    }
+   });
+ 
+ 
+@@ -1437,7 +1474,7 @@
+     expect(mocks.deliverStartupInbox).not.toHaveBeenCalled();
+   });
+ 
+-  it('aborts startup without persisting a live worker when launch acknowledgement fails', async () => {
++  it('retains launch ownership when acknowledgement fails before the provider returns', async () => {
+     cwd = await mkdtempFixture('omc-runtime-v2-start-delivery-fail-');
+     mocks.spawnWorkerInPane.mockRejectedValueOnce(new Error('worker_start_ack_ack_timeout:worker-1:%2:attempt'));
+     const { startTeamV2 } = await import('../runtime-v2.js');
+@@ -1454,8 +1491,25 @@
+     expect(mocks.killTeamSession).not.toHaveBeenCalled();
+     const configPath = join(cwd, '.omc', 'state', 'team', 'dispatch-team', 'config.json');
+     const persisted = JSON.parse(await readFile(configPath, 'utf-8'));
+-    expect(persisted.workers[0].pane_id).toBeUndefined();
++    expect(persisted.workers[0].pane_id).toBe('%2');
++    expect(persisted.workers[0].launch_attempt_id).toBe('attempt-worker-1');
+     expect(persisted.workers[0].assigned_tasks).toEqual([]);
 +  });
 +
++  it('persists ownership before readiness failure and retains it when cleanup is uncertain', async () => {
++    cwd = await mkdtempFixture('omc-startup-durable-owner-');
++    mocks.deliverStartupInbox.mockImplementationOnce(async () => {
++      const saved = JSON.parse(await readFile(join(cwd, '.omc/state/team/dispatch-team/config.json'), 'utf8'));
++      expect(saved.workers[0]).toMatchObject({ pane_id: '%2', launch_attempt_id: 'attempt-worker-1', assigned_tasks: [] });
++      return { ok: false, reason: 'readiness_timeout' };
++    });
++    launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt.mockResolvedValue(false);
++    const { startTeamV2 } = await import('../runtime-v2.js');
++    await expect(startTeamV2({ teamName: 'dispatch-team', workerCount: 1, agentTypes: ['codex'],
++      tasks: [{ subject: 'fixture', description: 'fixture' }], cwd,
++    })).rejects.toThrow('worker_cleanup_incomplete');
++    const saved = JSON.parse(await readFile(join(cwd, '.omc/state/team/dispatch-team/config.json'), 'utf8'));
++    expect(saved.workers[0]).toMatchObject({ pane_id: '%2', launch_attempt_id: 'attempt-worker-1' });
+   });
  
-   it('uses owner-aware startup allocation when task owners are provided', async () => {
-     cwd = await mkdtempFixture('omc-runtime-v2-owner-startup-');
+   it('cleans the owned pane before provider launch when required layout fails', async () => {
+@@ -1564,7 +1618,7 @@
+   it('fails closed when exact provider process cleanup cannot be verified', async () => {
+     cwd = await mkdtempFixture('omc-runtime-v2-provider-cleanup-unverified-');
+     mocks.sendToWorker.mockResolvedValue(false);
+-    launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt.mockResolvedValueOnce(false);
++    launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt.mockResolvedValue(false);
+     mocks.killOwnedWorkerPane.mockClear();
+     const { startTeamV2 } = await import('../runtime-v2.js');
+ 
+@@ -1574,7 +1628,7 @@
+       agentTypes: ['claude'],
+       tasks: [{ subject: 'Dispatch test', description: 'Reject unverified provider cleanup' }],
+       cwd,
+-    })).rejects.toThrow('worker_startup_cleanup_unverified:worker-1:%2');
++    })).rejects.toThrow('worker_cleanup_incomplete');
+     expect(launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt).toHaveBeenCalled();
+     expect(mocks.killOwnedWorkerPane).not.toHaveBeenCalled();
+   });
+--- a/src/team/worker-launch-ack.ts
++++ b/src/team/worker-launch-ack.ts
+@@ -461,6 +461,8 @@
+   teamName: string;
+   workerName: string;
+   provider: CliAgentType;
++  /** Cleanup validates termination separately; terminal workers are not live. */
++  forCleanup?: boolean;
+ }): Promise<WorkerLaunchAttempt | null> {
+   const currentPath = absPath(input.cwd, TeamPaths.workerLaunchCurrent(input.teamName, input.workerName));
+   try {
+@@ -481,7 +483,7 @@
+         runtimeCliPath: record.runtime_cli_path,
+       });
+       if (!attempt || !await isWorkerLaunchAttemptAccepted(attempt)
+-        || !await isWorkerLaunchProviderStarted(attempt)
++        || (!input.forCleanup && !await isWorkerLaunchProviderStarted(attempt))
+         || !await isCurrentLaunchIdentity(currentPath, attempt)) return null;
+       return {
+         ...attempt,
+--- a/src/team/tmux-session.ts
++++ b/src/team/tmux-session.ts
+@@ -444,6 +444,8 @@
+   launchStateCwd?: string;
+   launchContext?: WorkerLaunchContext;
+   launchAttempt?: WorkerLaunchAttempt;
++  /** Persist ownership before any provider command can run. */
++  onLaunchPrepared?: (attempt: WorkerLaunchAttempt) => Promise<void>;
+ }
+ 
+ /** Shells known to support the `-lc 'exec "$@"'` invocation pattern. */
+@@ -1513,6 +1515,7 @@
+     ...(config.launchContext ? { context: config.launchContext } : {}),
+   });
+   try {
++    await config.onLaunchPrepared?.(attempt);
+     const launchEnv: Record<string, string> = {
+       ...config.envVars,
+       OMC_WORKER_LAUNCH_ATTEMPT_ID: attempt.attempt_id,

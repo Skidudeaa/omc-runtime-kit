@@ -6,6 +6,13 @@ import host_runtime
 
 
 class HostRuntimeTests(unittest.TestCase):
+    def test_direct_wrapper_repairs_path_without_shadowing_worker_helper(self):
+        with mock.patch.object(host_runtime.Path, 'home', return_value=Path('/test-home')), \
+             mock.patch.dict(host_runtime.os.environ, {'PATH': '/opt/homebrew/bin:/test-home/.local/bin:/bin', 'OMC_TEAM_WORKER': 'test/worker-1'}):
+            host_runtime.prefer_managed_commands()
+            host_runtime.prefer_managed_commands()
+            self.assertEqual(host_runtime.os.environ['PATH'], '/test-home/.local/omc-worker-bin:/test-home/.local/bin:/opt/homebrew/bin:/bin')
+
     def test_executables_follow_host_path_and_missing_tools_fail(self):
         for path in ('/usr/bin/node', '/opt/homebrew/bin/node'):
             with mock.patch.object(host_runtime.shutil, 'which', return_value=path):
