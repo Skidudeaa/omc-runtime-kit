@@ -1,3 +1,42 @@
+# Resume here — reliability overhaul handoff, 2026-09-19
+
+The user requested a handoff after reviewing the remaining reliability gaps. This is a documentation checkpoint, not completion of those gaps. Do not resume the terminated Theater6 application task or launch workers merely to read this handoff.
+
+## Current deployment and source
+
+- Canonical Mac checkout: `/Users/thomasamosson/jan25/omc`; DigitalOcean: `ssh digitalocean`, `/root/jan25/omc`. The task's older `omc-runtime-kit` working directory can be stale; set the working directory explicitly.
+- Branch `main`, origin `Skidudeaa/omc-runtime-kit`. Repair implementation is `171e4e8`; activation record is `2d78e25`. Both hosts were clean and synchronized at `2d78e25` before this handoff edit. Earlier authorization covered committing, pushing and activation on both hosts.
+- Both repaired candidates are active; exact paths and evidence are in the next section. No reinstall, re-lock or candidate rebuild is needed for this documentation update.
+- Supervised Astra implementation uses medium; lead and justified exceptions use high; explicit independent review uses xhigh. Fast stays disabled and service tier stays default. Keep separate host pins and credentials.
+- User terminated the unwanted Theater6 session. Preserve its abandoned work, both incident journals and private snapshots. The already-deleted native evidence cannot be reconstructed. Do not reset attempt history or count the replacement journal as the full history.
+
+## Remaining engineering gaps
+
+1. Launch/bind coordination is still agent-driven. The lead launches asynchronously, discovers the native task, then binds during startup. Startup expects worker status/claim, while claim requires binding. Instructions mitigate this dependency but do not remove it.
+2. Step transitions, acceptance and attempt counts are gated; every file edit/tool call is not. Worker pause and private retries still rely on cooperative instruction following. Do not describe the ledger or same-user observer as a malicious-agent security boundary.
+3. Claims expire after 15 minutes; heartbeats/checkpoints do not renew them. Interrupted-lead recovery, adoption/replacement and long-delay supervision need a complete live failure-and-recovery proof. Preserved startup evidence and unit coverage are not that proof.
+4. Trust preflight catches the observed scratch-clone hang. It is not a complete readiness check for authentication, spend limits, other interactive prompts or provider availability. Do not automatically answer trust dialogs or broaden trust to temporary roots.
+5. Baseline preparation and safe integration still require lead judgment. The supported workflow is a clean Git baseline with repository-only reversible changes and fixed mechanical acceptance. Preserve dirty user files and security settings; never silently restore, stash or commit them to satisfy admission.
+6. Documentation still contains old active-state headings, paths and A/B experiment terminology. The newest root handoff takes precedence; historical entries are evidence, not current setup instructions.
+
+## Next implementation target (recommended, not implemented)
+
+Build one supervised launch operation that owns preflight, registration, native launch, binding and failed-start cleanup. Replace the lead's manual launch/discover/bind sequence with a durable operation that can resume or reconcile an interrupted invocation without duplicate workers or resetting the logical work's attempt budget.
+
+Ground the design in `workflow/pair_runtime.py`, `workflow/workspace_preflight.py`, `workflow/runtime.patch`, `workflow/launcher.py`, and `workflow/coordinator.txt`. Inspect existing native task/launch evidence before adding another state store. Preserve the authoritative native claim lifecycle and existing ledger rather than inventing approval from a timeout or missing output.
+
+Acceptance for that work should exercise the actual command path with inert providers first: successful launch/binding; rejection before dispatch for untrusted baselines; failure before and after task creation; interruption between launch and binding; safe repeat/reconciliation; proven provider termination with retained state/worktree; and uncertain cleanup producing a recoverable hold. Include two simultaneous invocations so a retry cannot create overlapping owners. Then perform bounded real journeys on Mac and Linux and capture outcomes and costs separately from deterministic tests. Do not silently repeat paid trials or increase effort to diagnose environment failures.
+
+## Evidence limits and maintenance
+
+- Latest repair: 70 Mac workflow tests pass with 2 Linux-only skips; all 72 pass on Linux. Both activation builds passed 214 native tests; installed `omc --check` passed on both hosts.
+- Active CLI probes on both hosts rejected untrusted repositories before `.omc` state existed and accepted exact trust only in an isolated fixture config. No model calls were made by those probes.
+- The prior successful Linux single-worker journey is recorded in `PORTABILITY.md`. It does not certify the newly repaired failure path. A fresh end-to-end Mac journey, live interrupted-start recovery, multiworker contention and long-running supervision remain unverified. Medium-first workflow savings remain unproven.
+- Recheck Git state and actual OMC ownership before maintenance; unrelated Claude sessions and droplet Blink sessions must remain undisturbed. Stage-only builds can run before activation; normal candidate activation requires supervised sessions closed. Shared runtime changes use the guarded installer, not an ad hoc lock acceptance.
+- Refresh `checksums.json` for any changed tracked package files, run `python3 kit.py verify` and relevant behavioral tests, review the diff, then publish. Prefer Git fast-forward updates on the droplet; if copying files, preserve receiving ownership with `--no-owner --no-group`.
+
+The sections below retain deployment evidence and historical context. Their older active-state claims are superseded by the latest deployment entry immediately below.
+
 # Startup admission/recovery repair — active on Mac and DigitalOcean, 2026-09-19
 
 - Incident and repair details: [STARTUP_RECOVERY.md](STARTUP_RECOVERY.md). The previous trusted-fixture evaluation missed a fresh scratch clone's interactive trust prompt; startup rollback then erased evidence needed to retire its bound step.
