@@ -29,20 +29,20 @@ Global configuration changes are merged; unrelated hooks, settings, and instruct
 
 ## Restore boundary
 This v1 kit restores an **existing compatible, version-locked OMC stack**. It is not a clean-machine provisioner.
-Provider clients, a Node/npm installation, Python 3.11+, an existing runtime lock, and separate Claude/ChatGPT logins are required. Mac additionally requires ChatGPT.app and psutil for its process helper. Linux uses npm Codex directly and native process inspection; the existing reviewed root-compatible OMC launcher is required. No clients or credentials are downloaded or purchased.
+Provider clients, a Node/npm installation, Python 3.11+, an existing runtime lock, and separate Claude/ChatGPT logins are required. Mac additionally requires ChatGPT.app and psutil for its process helper. Linux uses npm Codex directly and native process inspection; the existing reviewed root-compatible OMC launcher is required for first activation. Activation preserves it as `~/.local/bin/omc-legacy` and installs the supervised command; repeat activation verifies the preserved launcher. No clients or credentials are downloaded or purchased.
 The kit replaces references to experimental fix folders with an immutable helper cache when explicitly installed. Packaging alone does not change the active runtime.
 Workers on both platforms use the full terminal UI without inheriting raw-output preferences. Packaged startup detection ignores historical Codex loading banners; synchronous Git probes ignore unused stdin so the worker sandbox can resolve repository state.
 
 ## Evidence and remaining issues
 The baseline completed a native OMC task in a worker worktree and passed its post-run integrity check. `evidence/baseline.json` records the proof boundary.
 Worker catalog isolation passes no-model prompt/MCP probes. On Ubuntu, a native Astra worker claimed a task, verified and committed its output, and completed the native task record; the commit was independently reviewed and integrated into its disposable leader checkout. Fable connectivity and 41 tests passed. Full two-worker Mac certification remains pending. Worker-to-leader wake notifications still report `mailbox_membership_unresolvable`; poll durable task status when a wake is missed.
-Native shutdown removed the test worker pane but reported `worker_pane_liveness_unknown`; automatic cleanup is not certified. The test session was closed and the maintenance guard cleared. Rollback and reactivation of the final Linux fix transaction both passed.
+The historical native fallback shutdown removed a test worker pane but reported `worker_pane_liveness_unknown`. The supervised candidate now rechecks independently after the provider-exit/pane-kill race, and preserves unknown outcomes; the fix and current portable validation are documented in [PORTABILITY.md](PORTABILITY.md). Linux activation rollback and reactivation passed on the actual host.
 
 ## Maintenance
 Treat tagged releases as immutable. Change the kit, validate in an isolated fixture, create a new version/tag, then install while sessions are closed.
 `vendor/omc-source-5.4.0.tar.gz` preserves source and dependency-lock/build files for maintenance; runtime archives preserve the exact deployed code. Upstream OMC license: `vendor/OMC-LICENSE`.
-Private source: https://github.com/Skidudeaa/omc-runtime-kit (`main` tracks `origin/main`); published tags: `v1.0.0`, `v1.0.1`. The v1.1.0 Linux port is not tagged or pushed.
-DigitalOcean installation: `/root/jan25/omc-runtime-kit`; run `omc-check` then `omc` from your target Git repository. Existing provider logins are reused on that host; no Mac credentials or active session state are transferred.
+Private source: https://github.com/Skidudeaa/omc-runtime-kit (`main` tracks `origin/main`); published tags: `v1.0.0`, `v1.0.1`. The consolidated source is published on main; v1.1.0 is not tagged.
+DigitalOcean installation: `/root/jan25/omc`; run `omc-check` then `omc` from your target Git repository. Existing provider logins are reused on that host; no Mac credentials or active session state are transferred.
 The prior droplet baseline already had CLI bundle hash drift and a stale Claude version pin. Backups retain it exactly, but restoring a healthy prior runtime is not certified; do not assume an automatic rollback to that baseline will pass its old checker.
 
 ## Ordinary sessions and OMC entry

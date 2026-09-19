@@ -173,6 +173,14 @@ class KitTests(unittest.TestCase):
                 entry.write_text("changed launcher")
                 with self.assertRaisesRegex(ValueError, "Linux OMC launcher differs"):
                     kit.context()
+                # After promotion, PATH selects the new supervised wrapper;
+                # repeated activation must validate the saved native fallback.
+                saved = root / ".local/bin/omc-legacy"
+                saved.parent.mkdir(parents=True)
+                saved.write_text("reviewed Linux launcher")
+                with mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.154.0",
+                     "codex-cli 0.154.0", "tmux 3.4", "5.4.0"]):
+                    self.assertEqual(kit.context()["legacyEntry"], str(saved))
 
     def test_worker_path_shim_is_mac_only(self) -> None:
         env = {"PATH": "/usr/local/bin:/usr/bin"}

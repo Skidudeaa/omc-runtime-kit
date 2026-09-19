@@ -174,7 +174,8 @@ def context() -> dict[str, Any]:
         pinned["integrity"].pop("codex_worker_sha256", None)
         pinned["integrity"].pop("codex_worker_companions_sha256", None)
         binary = layout.npm.parent / "@openai/codex/bin/codex.js"
-        entry = shutil.which("omc")
+        saved_legacy = layout.home / ".local/bin/omc-legacy"
+        entry = str(saved_legacy) if saved_legacy.exists() else shutil.which("omc")
         if not entry or release.sha256(Path(entry).read_bytes()) != linux["omc_entry_sha256"]:
             raise ValueError("Linux OMC launcher differs from the reviewed root-compatible launcher")
     if sys.platform == "darwin":
@@ -216,6 +217,7 @@ def context() -> dict[str, Any]:
     if sys.platform == "darwin" and ps_python is None:
         raise ValueError("A Python interpreter with psutil is required for sandboxed process identity")
     return {"layout": layout, "pinned": pinned, "node": str(Path(node).resolve()),
+            "legacyEntry": entry if sys.platform == "linux" else None,
             "python": str(Path(sys.executable).resolve()), "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
 
 
@@ -298,8 +300,10 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     codex_instructions = layout.home / ".codex/AGENTS.md"
     add("AGENTS.md", "codex-instructions", merge_instructions(codex_instructions.read_text() if codex_instructions.exists() else "", (ROOT / "config/codex-boundary.md").read_text()).encode(), 0o644)
     launcher = None
-    if sys.platform == "darwin" and (ROOT / "workflow/launcher.py").is_file():
+    if (ROOT / "workflow/launcher.py").is_file():
         command = "#!/bin/sh\nexec " + shlex.join([ctx["python"], str(ROOT / "workflow/launcher.py")]) + ' "$@"\n'
+        if sys.platform == "linux":
+            add("omc-legacy", "omc-legacy-launcher", Path(ctx["legacyEntry"]).read_bytes(), 0o755)
         launcher = add("omc", "omc-launcher", command.encode(), 0o755)
         add("omc-pair", "omc-pair-alias", command.encode(), 0o755)
     profiles = {}
@@ -314,6 +318,8 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
                           "worker_wrapper": str(layout.home / ".local/bin/codex"), "codex_worker": ctx["binary"]}}
     if launcher is not None:
         expected["integrity"]["omc_entry_sha256"] = release.sha256(launcher.read_bytes())
+        if sys.platform == "linux":
+            expected["integrity"]["legacy_omc_entry_sha256"] = release.sha256(Path(ctx["legacyEntry"]).read_bytes())
     expected["integrity"]["entry_policy_sha256"] = release.sha256(entry_content)
     expected["integrity"].update(worker_wrapper_sha256=release.sha256(wrapper.read_bytes()),
         worker_profile_helper_sha256=release.sha256(content), worker_profiles_sha256=profiles)

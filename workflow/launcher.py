@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import uuid
+from host_runtime import executable, legacy_entry, lead_permissions, process_cwd
 from collections.abc import Iterator
 
 # The kit's release_manager supplies runtime inspection (processes, tmux panes,
@@ -24,13 +25,13 @@ sys.path.insert(0, str(KIT / "runtime"))
 import release_manager as release  # noqa: E402
 import worker_profiles as profiles  # noqa: E402
 
-profiles.NODE_BINARY = Path("/opt/homebrew/bin/node")
+profiles.NODE_BINARY = Path(executable("node"))
 
 HOME = Path.home()
 STATE = HOME / ".local/share/omc-pair"
 MANIFEST = STATE / "candidate.json"
-BASELINE = Path("/opt/homebrew/bin/omc")
-CLAUDE = HOME / ".local/bin/claude"
+BASELINE = legacy_entry()
+CLAUDE = Path(executable("claude"))
 SUBCOMMANDS = {
     "ask", "config", "config-stop-callback", "config-notify-profile", "info",
     "test-prompt", "update", "update-reconcile", "version", "install", "wait",
@@ -128,16 +129,14 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
         if executable not in {"claude", "codex"} and not any(part in process.command for part in (
             "/bridge/runtime-cli.cjs", "/bridge/cli.cjs", "/bridge/team", "/claude/versions/", "/@anthropic-ai/claude-code/")):
             continue
-        result = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(process.pid), "-d", "cwd", "-Fn"],
-                                capture_output=True, text=True, timeout=10)
-        paths = [line[1:] for line in result.stdout.splitlines() if line.startswith("n/")]
-        if not paths:
+        cwd = process_cwd(process.pid)
+        if not cwd:
             try:
                 os.kill(process.pid, 0)
             except ProcessLookupError:
                 continue
             raise ValueError(f"Cannot establish project ownership for live runtime pid {process.pid}")
-        if belongs(paths[0]):
+        if belongs(cwd):
             owned_pids.add(process.pid)
     return release.RuntimeSnapshot(tuple(p for p in snapshot.processes if p.pid in owned_pids), tuple(panes))
 
@@ -299,7 +298,8 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "env", "OMC_PAIR_ACTIVE=1", "SHELL=/bin/bash", "OMC_TEAM_NO_RC=1",
         "OMC_CODEX_WORKER_PROFILE=" + worker_profile,
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
-        str(CLAUDE), "--model", "claude-fable-5-1[1m]", "--effort", "high",
+        *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
+        str(CLAUDE), *lead_permissions(), "--model", "claude-fable-5-1[1m]", "--effort", "high",
         "--append-system-prompt", instructions, *([" ".join(args)] if args else []),
     ])
     result = subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", str(Path.cwd()),
@@ -309,7 +309,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     subprocess.run(["tmux", "set-option", "-t", name, "mouse", "on"], check=True)
     # External check-in timer: a detached window in the same session so it dies with B.
     throttle = shlex.join([
-        "/opt/homebrew/bin/python3", str(root / "throttle.py"),
+        sys.executable, str(root / "throttle.py"),
         "--session", name, "--project", str(Path.cwd()),
         "--runtime", str(root / "bin/omc-pair-runtime"),
         "--log", str(STATE / "throttle" / f"{name}.jsonl"),

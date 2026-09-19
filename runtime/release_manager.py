@@ -150,6 +150,7 @@ class Layout:
             fixed = {
                 "codex-wrapper": self.home / ".local/bin/codex", "omc-check": self.checker,
                 "omc-launcher": self.home / ".local/bin/omc",
+                "omc-legacy-launcher": self.home / ".local/bin/omc-legacy",
                 "omc-pair-alias": self.home / ".local/bin/omc-pair",
                 "runtime-lock": self.lock, "hud-config": self.home / ".claude/.omc/hud-config.json",
                 "claude-instructions": self.home / ".claude/CLAUDE.md",

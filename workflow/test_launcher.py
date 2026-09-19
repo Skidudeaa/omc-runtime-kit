@@ -49,6 +49,9 @@ class LauncherTests(unittest.TestCase):
             root = Path(directory).resolve()
             candidate = root / "candidate"
             candidate.mkdir()
+            # This smoke test isolates launcher/session ownership. The real
+            # observer lifecycle and PID mapping have their own tests.
+            (candidate / "process_observer.py").write_text("import subprocess,sys\nraise SystemExit(subprocess.call(sys.argv[1:]))\n")
             prompt = Path(launcher.__file__).with_name("coordinator.txt").read_bytes()
             (candidate / "coordinator.txt").write_bytes(prompt)
             manifest = root / "candidate.json"
@@ -105,6 +108,8 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(record["effective_effort"], "medium")
                     environment = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first, "#{pane_start_command}"], capture_output=True, text=True, check=True).stdout
                     self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-pair", environment)
+                    lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
+                    self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
                     self.assertEqual(launcher.launch_b(["fixture two"], "high-first"), 0)
                     second = attached[-1]
@@ -139,7 +144,12 @@ class LauncherTests(unittest.TestCase):
                     path = base / "skill-bodies" / name / "SKILL.md"
                     path.parent.mkdir(parents=True)
                     path.write_text("---\nname: fixture\n---\nORIGINAL BODY")
+            wrapper = candidate / "bin/omc-pair-runtime"
+            wrapper.parent.mkdir()
+            wrapper.write_text('#!/bin/sh\nexec __OMC_PAIR_PYTHON__ "$@"\n')
             build_candidate.finalize_candidate(candidate, baseline)
+            self.assertNotIn("__OMC_PAIR_PYTHON__", wrapper.read_text())
+            self.assertIn(str(Path(build_candidate.sys.executable).resolve()), wrapper.read_text())
             self.assertIn(str(candidate / "bin/omc-pair-runtime"), source.read_text())
             self.assertNotIn("__OMC_PAIR_RUNTIME__", source.read_text())
             for name in ("team", "autopilot"):
@@ -235,14 +245,14 @@ class LauncherTests(unittest.TestCase):
     def test_orphan_runtime_is_scoped_by_actual_cwd(self):
         process = launcher.release.Process(123, 1, "node /candidate/bridge/runtime-cli.cjs")
         snapshot = launcher.release.RuntimeSnapshot((process,), ())
-        with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(stdout="p123\nn/other\n")), \
+        with mock.patch.object(launcher, "process_cwd", return_value="/other"), \
              mock.patch.object(launcher, "project_scope", return_value=("other", "other-state")):
             self.assertFalse(launcher.scoped_snapshot(snapshot, ("here", "here-state")).processes)
             self.assertEqual(launcher.scoped_snapshot(snapshot, ("other", "other-state")).processes, (process,))
 
     def test_unidentifiable_live_runtime_blocks_launch(self):
         process = launcher.release.Process(123, 1, "claude")
-        with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(stdout="")), \
+        with mock.patch.object(launcher, "process_cwd", return_value=None), \
              mock.patch.object(launcher.os, "kill"), self.assertRaisesRegex(ValueError, "Cannot establish project"):
             launcher.scoped_snapshot(launcher.release.RuntimeSnapshot((process,), ()), ("here", "state"))
 

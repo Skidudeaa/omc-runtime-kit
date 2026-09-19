@@ -1,6 +1,6 @@
 # OMC
 
-One installation for supervised Fable–Astra collaboration. The former runtime-kit and pair repositories are now together in `~/jan25/omc`.
+One installation for supervised Fable–Astra collaboration on Apple Silicon macOS and Ubuntu x86_64. The former runtime-kit and pair repositories are now together in `~/jan25/omc`.
 
 From the project you want to work on:
 
@@ -22,7 +22,7 @@ Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing
 - `kit.py`, `runtime/`, `config/`, `vendor/`: shared runtime, installation and reversible activation.
 - `workflow/`: supervised launcher, durable attempt/acceptance protocol, supervisor and evaluations.
 - `tests/`: shared runtime tests; workflow tests are alongside its source.
-- [Workflow details](workflow/README.md), [live evaluation](workflow/LIVE_EVALUATION.md), [runtime details](RUNTIME.md), [migration record](MIGRATION.md).
+- [Workflow details](workflow/README.md), [live evaluation](workflow/LIVE_EVALUATION.md), [runtime details](RUNTIME.md), [migration record](MIGRATION.md), [cross-platform validation](PORTABILITY.md).
 
 ## Maintenance
 

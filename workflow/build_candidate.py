@@ -32,13 +32,15 @@ PINNED = [
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
     "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
-    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "STEP_PROTOCOL.md",
+    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "STEP_PROTOCOL.md",
+    "src/team/__tests__/runtime-v2.shutdown.test.ts",
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
 ]
 BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p]
 VITEST = [
+    "src/team/__tests__/runtime-v2.shutdown.test.ts",
     "src/team/__tests__/pair-startup.test.ts",
     "src/team/__tests__/tmux-session.test.ts",
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/team-cleanup-archive.test.ts",
@@ -93,6 +95,11 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
     if text.count(marker) != 1:
         raise ValueError("Candidate CLI rendering patch lacks its unique build parameter")
     source.write_text(text.replace(marker, json.dumps(shlex.quote(str(candidate / "bin/omc-pair-runtime")))))
+    wrapper = candidate / "bin/omc-pair-runtime"
+    text = wrapper.read_text()
+    if text.count("__OMC_PAIR_PYTHON__") != 1:
+        raise ValueError("Candidate wrapper lacks its Python build parameter")
+    wrapper.write_text(text.replace("__OMC_PAIR_PYTHON__", shlex.quote(str(Path(sys.executable).resolve()))))
     prompt = (candidate / "coordinator.txt").read_text()
     for name in ("team", "autopilot"):
         relative = Path("skill-bodies") / name / "SKILL.md"
@@ -115,7 +122,7 @@ def main() -> int:
         (stage / name / "node_modules").symlink_to(PLUGIN / "node_modules", target_is_directory=True)
     candidate = stage / "candidate"
     restore_kit_source(candidate)
-    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "STEP_PROTOCOL.md"):
+    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "STEP_PROTOCOL.md"):
         shutil.copyfile(HERE / name, candidate / name)
     run(["git", "apply", "--check", str(HERE / "runtime.patch")], candidate)
     run(["git", "apply", str(HERE / "runtime.patch")], candidate)

@@ -1,0 +1,71 @@
+{
+  "date": "2026-09-18",
+  "scope": "supervised OMC portability; not an effort-efficiency comparison or clean-machine certification",
+  "platforms": {
+    "macOS": {
+      "source": "/Users/thomasamosson/jan25/omc",
+      "shared_tests": 53,
+      "workflow_tests_passed": 61,
+      "workflow_linux_only_skips": 2,
+      "native_tests": 131,
+      "native_test_files": 9,
+      "installed_checks": "passed",
+      "activation": "ece97fc267b54dbeb5ae1ad0d0222ac7",
+      "new_paid_trial": false
+    },
+    "Linux": {
+      "host": "digitalocean",
+      "source": "/root/jan25/omc",
+      "shared_tests": 53,
+      "workflow_tests_passed": 63,
+      "native_tests": 131,
+      "native_test_files": 9,
+      "installed_checks": "passed",
+      "activation": "f664f08cf0834b0cb8a3e66d4ea08270",
+      "rollback_reactivation": "passed"
+    }
+  },
+  "sandbox_probe": {
+    "namespace_pid": 2,
+    "host_pid": 1336540,
+    "host_start_ticks": "217004837",
+    "caller_identity_resolved": true,
+    "network_access_added": false,
+    "additional_write_roots_added": false,
+    "transport": "metadata file mailbox within existing pair-ledger write grant"
+  },
+  "live_linux": {
+    "evidence": "/root/.local/share/omc-pair/evaluations/linux-port-verified-20260918-230738/events-omc-pair",
+    "fixture": "events",
+    "accepted": true,
+    "withheld_review_passed": true,
+    "attempts": 1,
+    "effort": "medium",
+    "service_tier": "default",
+    "fast_mode": false,
+    "sandbox": "workspace-write",
+    "lead_seconds": 273.7557626180351,
+    "launch_through_review_seconds": 287.7696199417114,
+    "total_tokens_including_cached_input": 2046480,
+    "worker_pid": 1338809,
+    "supervisor_pid": 1338779,
+    "worker_and_supervisor_gone": true,
+    "cleanup_verified": true,
+    "child_reaped": true,
+    "evaluation_session_gone": true,
+    "observer_record_removed": true,
+    "shutdown_outcome": "worktrees_preserved: uncommitted solution retained",
+    "unrelated_blink_sessions_preserved": 5
+  },
+  "diagnostics_retained": [
+    "linux-port-20260918-225200",
+    "linux-port-final-20260918-225814"
+  ],
+  "limitations": [
+    "One bounded single-worker Linux task; no general flawless-operation claim.",
+    "Mac regression and build checks, not a new paid Mac workflow trial.",
+    "Two stopped pre-fix diagnostics are excluded from performance comparison; raw evidence retained.",
+    "Final build additionally canonicalizes Python interpreter path; live trial used same gate/observer code before that path-only build change.",
+    "Metadata observer and workflow gate assume cooperative same-user agents, not a malicious-agent security boundary."
+  ]
+}

@@ -230,6 +230,8 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     check(any(row.split()[0:1] == ["fast_mode"] and row.split()[-1:] == ["false"] for row in feature_rows),
           "Worker Fast mode is not disabled in effective Codex features", failures)
     integrity: dict[str, Any] = {"worker_wrapper_sha256": digest(wrapper), "omc_entry_sha256": digest(Path(clis["omc"]))}
+    if sys.platform == "linux" and (Path.home() / ".local/bin/omc-legacy").is_file():
+        integrity["legacy_omc_entry_sha256"] = digest(Path.home() / ".local/bin/omc-legacy")
     if sys.platform == "darwin":
         integrity["codex_worker_sha256"] = digest(worker_target)
         companion = worker_target.with_name("codex-code-mode-host")

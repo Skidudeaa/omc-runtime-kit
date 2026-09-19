@@ -69,3 +69,7 @@ The installed plugin's TypeScript source can lag its patched compiled runtime. R
 Experimental. First live run (2026-09-18, team inc37) confirmed the consult/decision loop; the lead,
 not the worker, was the runaway risk, which motivated the throttle and two-strike cap. Whether the lead
 obeys `throttle_checkin` under real hyper-focus is not yet observed. Not a release; A is unchanged.
+
+## Host portability
+
+Node and Claude are resolved from the configured host PATH. The builder pins the resolved Python interpreter into the frozen gate wrapper; the supervisor uses the launch interpreter. Linux process ownership uses `/proc`; a session-owned read-only observer carries identity queries across worker PID namespaces through the existing journal write grant. Mac uses `lsof` and its existing sandbox process helper. Root Linux leads use `acceptEdits`, preserving the prior root-compatible policy. The fallback never resolves `omc` through PATH, preventing recursion into the supervised launcher. See [validation](../PORTABILITY.md).

@@ -7,6 +7,7 @@ Node calls and arbitrary edits bypass it. All B lifecycle commands use this gate
 from __future__ import annotations
 
 import argparse
+import process_observer
 import hashlib
 import json
 import os
@@ -18,11 +19,12 @@ import subprocess
 import sys
 import time
 import uuid
+from host_runtime import executable, linux_descendants
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 HERE = Path(__file__).resolve().parent
-NODE = "/opt/homebrew/bin/node"
+NODE = executable("node")
 PROFILES = {"omc-pair": "medium", "omc-routine": "high"}
 CLASSES = {"ambiguity", "context", "environment", "reasoning"}
 
@@ -69,12 +71,25 @@ def file_hash(root, relative):
 
 
 def process_identity(pid):
+    observed = process_observer.request("identity", pid=pid)
+    if observed is not None:
+        return observed["data"]
+    if sys.platform == "linux":
+        return process_observer.identity(pid)
     result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True)
     require(result.returncode in (0, 1), "process identity unavailable")
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def caller_identity():
+    observed = process_observer.request("caller")
+    return observed["data"] if observed is not None else {"pid": os.getpid(), "started": process_identity(os.getpid())}
+
+
 def descendant(pid, ancestor):
+    observed = process_observer.request("descendant", pid=pid, root=ancestor)
+    if observed is not None:
+        return observed["data"]
     for _ in range(64):
         if pid == ancestor:
             return True
@@ -186,15 +201,9 @@ class Native:
                           if os.environ.get("OMC_TEAM_WORKER") else [str(helper), "--omc-descendants", str(root)])
             processes = json.loads(run(inspection, self.leader, text=True).stdout)
         else:
-            lines = run(["ps", "-axo", "pid=,ppid=,args="], self.leader, text=True).stdout.splitlines()
-            rows = [line.strip().split(None, 2) for line in lines]
-            owned = {root}
-            for _ in range(64):
-                found = {int(row[0]) for row in rows if len(row) == 3 and int(row[1]) in owned}
-                if found <= owned: break
-                owned |= found
-            processes = [{"pid": int(row[0]), "argv": row[2].split(), "started": process_identity(int(row[0]))}
-                         for row in rows if len(row) == 3 and int(row[0]) in owned]
+            observed = process_observer.request("descendants", root=root)
+            processes = observed["data"] if observed is not None else [{**row, "started": process_identity(row["pid"])}
+                         for row in linux_descendants(root)]
         matches = []
         for process in processes:
             argv = process["argv"]
@@ -209,8 +218,7 @@ class Native:
                 "supervisor_pid": root, "effort": PROFILES[binding["profile"]]}
 
     def stopped(self, process):
-        result = subprocess.run(["ps", "-p", str(process["pid"]), "-o", "lstart="], capture_output=True, text=True)
-        return result.returncode == 1 or (result.returncode == 0 and result.stdout.strip() != process["started"])
+        return process_identity(process["pid"]) != process["started"]
 
 
 class Ledger:
@@ -433,6 +441,9 @@ class Ledger:
                     s["activity"] = None
                     if args.get("command_pid"):
                         pid = int(args["command_pid"])
+                        resolved = process_observer.request("resolve", pid=pid)
+                        if resolved is not None:
+                            pid = resolved["data"]
                         seconds = int(args.get("expected_seconds", 300))
                         require(1 <= seconds <= 900 and descendant(pid, s["process"]["pid"]), "command must belong to the bound worker and have a bounded duration")
                         identity = process_identity(pid)
@@ -496,7 +507,7 @@ class Ledger:
                 else:
                     raise GateError(f"unknown step operation: {op}")
             if native_intent:
-                s["pending"] = {**native_intent, "id": uuid.uuid4().hex, "pid": os.getpid(), "started": process_identity(os.getpid()), "before": self.native.task(s["binding"])}
+                s["pending"] = {**native_intent, "id": uuid.uuid4().hex, **caller_identity(), "before": self.native.task(s["binding"])}
             self.save(s, op + ("-intent" if native_intent or check else ""))
         if native_intent:
             # Intent is durable before dispatch. A crash/error leaves it pending.
@@ -592,7 +603,7 @@ def main():
         result = ledger.gate_native(parsed.operation, args) if critical else ledger.execute(parsed.operation, args)
         print(json.dumps({"ok": True, "data": result}))
         return 0
-    except (GateError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+    except (GateError, KeyError, OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(json.dumps({"ok": False, "error": str(error)}))
         return 1
 

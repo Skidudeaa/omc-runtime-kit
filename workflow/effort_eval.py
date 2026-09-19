@@ -15,6 +15,8 @@ import sys
 import time
 import tomllib
 import uuid
+from host_runtime import executable, lead_permissions
+from process_observer import observe
 
 HOME = Path.home()
 STATE = HOME / '.local/share/omc-pair'
@@ -102,13 +104,13 @@ First orient with the worker, issue continue and require ack. Then supervise it 
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', OMC_PAIR_ACTIVE='1', OMC_CODEX_WORKER_PROFILE=spec['profile'], OMC_TEAM_NO_RC='1',
                SHELL='/bin/bash', PATH=str(HOME / '.local/bin') + os.pathsep + os.environ['PATH'])
     env.pop('CLAUDECODE', None)
-    argv = [str(HOME / '.local/bin/claude'), '-p', '--model', 'claude-fable-5-1[1m]', '--effort', 'high',
+    argv = [executable('claude'), *lead_permissions(), '-p', '--model', 'claude-fable-5-1[1m]', '--effort', 'high',
             '--output-format', 'stream-json', '--verbose', '--max-turns', '70',
             '--append-system-prompt', (candidate / 'coordinator.txt').read_text(),
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
             '--tools', 'Bash,Read,Write,Edit', '--allowedTools', 'Bash,Read,Write,Edit']
     start = time.monotonic()
-    with (folder / 'lead.jsonl').open('w') as out, (folder / 'lead.stderr').open('w') as err:
+    with observe(spec['workspace'], candidate), (folder / 'lead.jsonl').open('w') as out, (folder / 'lead.stderr').open('w') as err:
         process = subprocess.Popen(argv, cwd=spec['workspace'], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True)
         session = command(['tmux','display-message','-p','-t',os.environ['TMUX_PANE'],'#{session_name}']).stdout.strip()
         payload = prompt
@@ -181,7 +183,7 @@ def launch(folder):
     folder = Path(folder).resolve()
     spec = json.loads((folder / 'spec.json').read_text())
     name = 'omc-pair-eval-' + spec['fixture'] + '-' + ('medium' if spec['profile'] == 'omc-pair' else 'high') + '-' + uuid.uuid4().hex[:6]
-    argv = ['/opt/homebrew/bin/python3', str(Path(__file__).resolve()), '_lead', str(folder / 'spec.json')]
+    argv = [sys.executable, str(Path(__file__).resolve()), '_lead', str(folder / 'spec.json')]
     command(['tmux','new-session','-d','-s',name,'-c',spec['workspace'],shlex.join(argv)])
     (folder / 'launch.json').write_text(json.dumps({'session':name,'started_epoch':time.time()}))
     print(name)

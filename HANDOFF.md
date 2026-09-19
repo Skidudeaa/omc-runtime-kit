@@ -1,3 +1,16 @@
+# Portable supervised OMC — active Mac and DigitalOcean installations, 2026-09-18
+
+- Source: `/Users/thomasamosson/jan25/omc` on Mac; `/root/jan25/omc` on DigitalOcean. Same source, separate host pins and credentials.
+- `omc` starts/reattaches supervised work on both hosts; `omc-pair` remains an alias. `omc --legacy` preserves the reviewed fallback. Linux root leads use `acceptEdits`; Mac permission behavior is unchanged.
+- Mac activation: `ece97fc267b54dbeb5ae1ad0d0222ac7`, plan digest `8575cec777b1142b91181a5d78692ec1a671acb21f7a0bf743ccc7e9bc54271b`.
+- Linux activation after verified rollback/reactivation: `f664f08cf0834b0cb8a3e66d4ea08270`, plan digest `333716e41e675fa767b44241c7a487c62e8a82bb01a82fde539671aa347374db`.
+- Transaction folders remain under each host's `~/.local/share/omc-runtime-kit/transactions/`. Workflow candidates are rebuilt and integrity-pinned separately under `~/.local/share/omc-pair/`.
+- Validation and live trial limitations: [PORTABILITY.md](PORTABILITY.md). Shared runtime: 53 tests on each host. Workflow: 61 Mac tests plus 2 Linux-only skips; all 63 pass on Linux. Native candidate: 131 tests on each host.
+- Linux PID namespaces require the session-owned read-only observer; invoke the supervised launcher rather than manually constructing a worker environment. No additional sandbox write roots or network access are granted.
+- Worker efforts remain medium for supervised implementation, high for the lead/justified exceptions, and xhigh for explicit independent review. Fast mode stays disabled with default service tier.
+
+## Historical consolidation handoff (superseded above)
+
 # Consolidated OMC — active Mac installation, 2026-09-18
 
 - One source checkout: `/Users/thomasamosson/jan25/omc`. Shared runtime at root; supervised source under `workflow/`.

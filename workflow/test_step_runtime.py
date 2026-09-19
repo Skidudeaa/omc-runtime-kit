@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from pair_runtime import GateError, Ledger, Native, process_identity
+from process_observer import observe
 
 
 class FakeNative:
@@ -65,11 +66,14 @@ class StepTests(unittest.TestCase):
         subprocess.run(['git', '-C', self.repo, 'add', '.'], check=True)
         subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
                         '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture'], check=True)
-        self.env = mock.patch.dict(os.environ, {'OMC_TEAM_WORKER': ''})
+        self.env = mock.patch.dict(os.environ, {'OMC_TEAM_WORKER': '', 'OMC_TEAM_LEADER_CWD': str(self.repo)})
         self.env.start()
+        self.observer = observe(self.repo, journal=self.root / 'observer-journal')
+        self.observer.__enter__()
         self.register()
 
     def tearDown(self):
+        self.observer.__exit__(None, None, None)
         self.env.stop()
         self.ledger.db.close()
         self.temp.cleanup()
