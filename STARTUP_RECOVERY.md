@@ -20,4 +20,6 @@ The first attempt's deleted native evidence cannot be honestly recreated by this
 
 ## Validation and activation
 
-See the current HANDOFF entry for candidate paths and validation results. The repair is staged while the original Mac session remains active; its frozen runtime has not been replaced. No paid model evaluation is launched by these admission tests, and no application source or security settings are edited.
+See the current HANDOFF entry for active candidate paths and validation results. After the user terminated the unwanted Theater6 session, normal guarded builds activated the repair on both Mac and DigitalOcean. Each build passed 214 native tests; installed runtime/profile checks passed on both hosts. No-model probes against each active CLI rejected untrusted scratch repositories before worker state existed and accepted exact trust in an isolated fixture config.
+
+No paid model evaluation was launched by these admission tests, and no application source, user security settings, or incident ledgers were edited. Real interrupted-start recovery and a new end-to-end Mac task remain unverified.

@@ -1,14 +1,15 @@
-# Startup admission/recovery repair — 2026-09-19 — staged, not activated
+# Startup admission/recovery repair — active on Mac and DigitalOcean, 2026-09-19
 
 - Incident and repair details: [STARTUP_RECOVERY.md](STARTUP_RECOVERY.md). The previous trusted-fixture evaluation missed a fresh scratch clone's interactive trust prompt; startup rollback then erased evidence needed to retire its bound step.
 - Added read-only `step preflight`, checks before register/team launch, conservative canonical trust resolution, retained supervised startup state/worktrees, and explicit instructions against resetting a stuck journal or accepting broad temporary-directory trust.
 - Mac validation: 70 workflow tests pass, 2 Linux-only skips; Linux: all 72 pass. Native candidate: 214 tests across 10 files pass on each host, including legacy rollback and supervised clean-worktree preservation. A real no-model CLI probe rejects untrusted temporary baselines before OMC state or workers exist; exact fixture trust passes.
-- Ready Mac stage: `/Users/thomasamosson/.local/share/omc-pair/staged-20260919-000742/candidate.json`. Linux stage: `/root/.local/share/omc-pair/staged-20260919-000818/candidate.json`. Candidate integrity passed on Mac. Both builds used `--stage-only`; active manifests remain the September 18 candidates recorded below.
-- Activation is pending coordination with the user: the Theater6 OMC session `omc-pair-2f83be0ea7-20260918-234351-801aa6` was still live, and the normal builder correctly refused activation. A pause/stop question was sent; no stop authorization was received during this repair. Do not silently kill that session or rewrite its state.
+- Active Mac candidate: `/Users/thomasamosson/.local/share/omc-pair/staged-20260919-001222/candidate`. Active Linux candidate: `/root/.local/share/omc-pair/staged-20260919-001224/candidate`. Both were rebuilt from published repair `171e4e8` through normal guarded activation; 214 native tests passed again on each host.
+- The user terminated the unwanted Theater6 session. Before activation, Mac tmux reported no server running, including no leftover throttle pane. No session was killed by this activation. Installed `omc --check` passed on both hosts, verifying candidate integrity and shared worker profiles; medium effort and Fast disabled remain in force.
 - The active lead independently renamed its stuck journal and launched a replacement. Preserve both `pair-ledger` and `pair-ledger.stuck-attempt1-20260919T0503Z` under `/private/tmp/theater6-omc-baseline/.omc/state/`. The original failed launch must count; the replacement's local attempt counter alone is incomplete. Private incident snapshots and the admission probe are under `~/.local/share/omc-pair/incidents/20260919-000431-theater6-startup/`.
-- Once affected supervised sessions are closed, run `python3 workflow/build_candidate.py` from the published source on each host, then `omc --check`. This rebuilds from final source and activates through the existing guard; no shared runtime re-lock is needed. Restart the lead with the new frozen coordinator. The old attempt's deleted native proof cannot be reconstructed honestly by this patch.
+- No-model CLI probes against both active candidates rejected untrusted scratch baselines at `step preflight` and raw `team` launch before creating `.omc` state. Exact trust in an isolated fixture config passed. No user trust settings, application source, or old ledgers were modified. The old attempt's deleted native proof cannot be reconstructed honestly by this patch.
+- New launches use the repaired frozen coordinator. No shared runtime re-lock or reinstall was needed. The next paid end-to-end Mac workflow and interrupted-start recovery remain validation work; the deterministic checks do not establish flawless operation.
 
-## Previously active deployment (unchanged by this staged repair)
+## Previous portable deployment (shared installation remains active; candidate paths superseded above)
 
 # Portable supervised OMC — active Mac and DigitalOcean installations, 2026-09-18
 
