@@ -1,0 +1,56 @@
+# Durable B step protocol
+
+The supplied `bin/omc-pair-runtime` path is `R` below. `R step OP --input '<JSON>' --json` returns `{ok,data}`. Read `data.revision`; include that exact revision and `work_id` in every mutation after registration. A stale revision requires reading `step status`, understanding the intervening event, and deciding again. Never blindly repeat a rejected mutation.
+
+`step status --input '{}'` lists steps. `step status --input '{"work_id":"fix-import"}'` returns one. Native task versions and step revisions are different counters. Every claim/reclaim invalidates previous decisions. A mailbox notification never advances the ledger.
+
+## Lead setup
+
+Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. This gate supports **repository-only, mechanically checkable changes**; external effects require a separate workflow. It does not silently waive eligibility for a high profile. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
+
+Register before workers edit:
+
+```json
+{"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[]}
+```
+
+Start native launch asynchronously and read team/task state while it runs; do not wait for the launch command to finish before binding. Native startup waits for worker status or claim evidence. The worker must immediately publish its truthful blocked/awaiting_step_binding status with current_task_id and exact launch_attempt_id before waiting.
+
+For implementation use the explicit executor role: `team 1:codex:executor --no-decompose "<bounded brief>"` with the selected profile. The brief supplies the work_id and says to wait for binding. Use the actual worker cwd from native read-config, including named worktrees. OMC-generated root AGENTS.md is admitted only when it matches native backup metadata; its exact contents are then pinned for the attempt. Once native task/worker IDs exist, lead calls `step bind`:
+
+```json
+{"work_id":"fix-import","revision":1,"team":"team-name","task":"1","worker":"worker-1","workspace":"/absolute/worker/worktree","profile":"omc-pair"}
+```
+
+The workspace must share the registered Git repository and baseline. Use `omc-routine` plus `exception_reason` for high. A team has one effort profile. The ordinary first implementation attempt starts at binding. A new work_id cannot overlap unfinished scope to evade its attempt budget. After binding notify the worker using native send-message, including the work_id and current revision.
+
+For notifications the native send-message schema is `{"team_name":"team-name","from_worker":"leader-fixed","to_worker":"worker-1","body":"Durable decision available: work_id ..., decision_id ..."}`. Workers send from their worker name to leader-fixed. Always inspect notification_outcome separately from persistence.
+
+## Worker/lead loop
+
+1. Worker reads native `team api read-task` and `step status`, then calls `step claim` with `work_id`, `revision`, and native `expected_version`. The gate observes the actual Codex process argv through native launch metadata and rejects missing/wrong effort. It then uses native claim-task and verifies readback. Keep OMC_TEAM_WORKER and OMC_TEAM_LEADER_CWD intact.
+2. Worker does a short read-only orientation, calls `step request` with `kind:"consult"` and concrete `evidence`, and notifies leader-fixed via native send-message. The returned `request.id` is authoritative. It checkpoints tracked diffs and nonignored untracked files outside the team directory. Worker pauses and polls status/mailbox at safe boundaries.
+3. Lead calls `step decide` with `request_id`, `decision` (continue, revise, hold, finish), `reason`, `next_action`, and `expected_proof`. Lead then notifies the worker with the work_id and decision id. Decision text is durable before delivery; do not resend uncertain notifications blindly.
+4. Worker reads the durable decision and calls `step ack` with `decision_id`. Only its success permits the approved action. Duplicate/stale acknowledgements fail. `continue` permits the original attempt; `revise` consumes the next attempt and additionally requires `failure_class` (ambiguity/context/environment/reasoning) and `recovery` evidence. No third attempt is allowed. `hold` pauses. `finish` permits finalization.
+5. When implemented, worker sends `step request` with `kind:"step_ready"` and evidence, then pauses. Lead reads the diff and runs `step check`. This runs the fixed acceptance argv, saves output and duration, rejects changed check files/out-of-scope changes, and fingerprints the entire nonignored source tree before and after. It must not be run by a worker.
+6. On passing proof, lead calls `step decide` with `decision:"finish"`; worker calls `step ack`, then `step complete`. Completion rechecks acceptance hashes, native lease, and the exact source fingerprint. Any intervening source change invalidates acceptance. From accepted state the worker may request step_ready again for a fresh check.
+
+`step progress` records evidence without changing a decision. An optional command_pid with expected_seconds (1..900) records a live descendant of the bound worker; the supervisor distinguishes this observable command from unknown progress and alerts if it exceeds the declared duration. It cannot infer productive thinking from process liveness.
+
+`step fail` requires `failure_class` and `evidence`, records a checkpoint and uses the native failed transition. `step release` checkpoints and uses native release-task-claim; it does not renew the lease or reset attempts. The original worker can reclaim with a new expected_version and must get a new decision. Checkpoints and heartbeats do not renew the 15-minute lease.
+
+## Replacement and recovery
+
+If launch dies before claiming, the lead uses `step startup-failed` with evidence before shutdown. It requires the native task still pending and the recorded provider terminal proof to show cleanup complete and the PID gone. It closes the ledger binding without inventing a native failed claim. A startup binding still consumes its launch attempt budget; report its effective effort as unavailable.
+
+After failure, stop the old team through native shutdown. `step bind` for the replacement requires the old process to be gone, a new unclaimed native task, `recovery` describing rollback or the retained validated changes, and remaining attempt budget. It preserves the contract and prior evidence. Raising effort additionally requires the recorded failure class to be reasoning and an exception_reason. New team/task IDs do not reset the two-attempt budget.
+
+After native authenticated worker recovery/adoption, the lead can use `step adopt` with work_id/revision, worker, profile, failure_class and recovery. This validates native adoption metadata and the replacement process launch, invalidates decisions and consumes the next attempt. If that proof is unavailable, hold rather than rewriting native state.
+
+A lost native response leaves a durable pending intent. When its dispatcher has exited, lead uses `step reconcile`; native readback either confirms the single intended generation/transition, confirms no change, or leaves the ambiguity blocked. It never repeats the native mutation. An interrupted acceptance uses `step cancel-check` after both runner and recorded command have exited, then a new check. A live runner cannot be cancelled through this API.
+
+## Boundary and evidence
+
+The journal is SQLite with an append-only event history under the **native state directory's `pair-ledger/`**, alongside `team/`, outside team cleanup. Native leases remain authoritative. Use `step status` to resume; do not edit the database or lifecycle files.
+
+This is a workflow gate, not a per-tool gate or protection against a malicious agent. Arbitrary edits/direct Node invocations can bypass it. Role checking uses the normal OMC process environment. Repository-only eligibility and clean-baseline requirements are explicit limits. Independent final review and integration remain separate. A passing check proves only the tested behavior, not absence of all defects. Retain post-acceptance failures in the evaluation.

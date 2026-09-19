@@ -72,10 +72,21 @@
     },
     "worker_effort_default": "high",
     "worker_model": "gpt-6-astra",
+    "worker_profile_efforts": {
+      "omc-pair": "medium",
+      "omc-review": "xhigh",
+      "omc-routine": "high",
+      "omc-worker": "high"
+    },
     "worker_provider": "codex",
     "worktree_mode": "branch"
   },
   "integrity": {
+    "codex_worker_companions_sha256": {
+      "codex-code-mode-host": "5cdad3ab0191f404ac8e6313b2c173d8068f946806d3c798707674469563a81a"
+    },
+    "codex_worker_sha256": "9280c0754e8f1f6b72f495d30c8c82a006dbc4995bf0492916fa0901f6bfd1f9",
+    "entry_policy_sha256": "00909f47bb0e96308a50c35a430ce0a1ec53dda879a2ec2b245af809acec4270",
     "omc_entry_sha256": "982db9c3eaa3c9aaaeae1f5a04de9b62c5835222b47768913a0c0cd0eafaedd5",
     "omc_prompt_sha256": {
       "npm/skills/autopilot/SKILL.md": "442826d073ba2c04504c73edfaa2b8b7150b16924bae3881a95834bd5bb74df0",
@@ -84,56 +95,69 @@
       "plugin/skill-bodies/team/SKILL.md": "19cc85be891e61b3e453b610bc57e5644f5dbfbbd41ea82f87622bce24174532"
     },
     "omc_runtime_sha256": {
-      "npm/bridge/cli.cjs": "4d61ac331a4f938ca842633314944971b33f14d6c824ef313b6e7f5c305aef97",
-      "npm/bridge/mcp-server.cjs": "440298d95847ac3c853eed4d0980ea4de1c1a349e96b0c5fdf338b293b0348fd",
-      "npm/bridge/runtime-cli.cjs": "72cdd7a1469453dea087b2ba77a6922571de1ef928a077597ff6c4543f47b77a",
-      "npm/bridge/team-bridge.cjs": "6dc148e05834f75f81d0616a34e22a75df6c4ef343018f2d2f4d07e7b02ca6e6",
-      "npm/bridge/team-mcp.cjs": "28d0ab000b36598d355f3d37993d501aab1c6e3b1d04a0cc4bb2f8b411bbdaa7",
-      "npm/bridge/team.js": "903cb153f9d4a6121eca2dedcde0d81f5318675b299597051b9d1bc8a7bd440a",
+      "npm/bridge/cli.cjs": "d256cd2d05d1c7726cdc3e9b5c6c50373feb144f38518da6c0ac59cf8b783e04",
+      "npm/bridge/mcp-server.cjs": "cfa1629abe8a5a3e65f9994d061429451dd5136afc41b95c7e3502fc24166f38",
+      "npm/bridge/runtime-cli.cjs": "617f13e87c2f0a19dc85e667f2b9988a78f267984dc5756299135cf462807add",
+      "npm/bridge/team-bridge.cjs": "a6b8e9779069d84df2d044fc3295e468906b9e917ac4be55c8cdab0e0397f28e",
+      "npm/bridge/team-mcp.cjs": "992fab875e319e77b2b237434837a3619efeb05bfbeaf3cfa0d091dc51e9154b",
+      "npm/bridge/team.js": "1dddfaa1af9c8a63dfb63314cf0035755a3179811edb27c0919ae634b90bfaec",
       "npm/dist/cli/commands/team.js": "805a02912e6c87d47e6adaf66c2958b0209e0fa5a854520cbd90d83c104980be",
       "npm/dist/cli/index.js": "0f3e44523bb286533ce689b7cb5e73242c444809e969e008886529846e97e60f",
       "npm/dist/cli/launch.js": "3fe46fecb682fc4b30009e4d16b557c451543b1dc531bb76d51eb519e25e3d33",
       "npm/dist/hud/mission-board.js": "6437701d8f737c4d8aeb992868c92b606bf3b129040b71ebfa5f7ea1880f71a8",
-      "npm/dist/lib/worktree-paths.js": "78a155c66bb5a7bb418141c5e93097ec41fc5c3ae8af0120ad92d5e1501ded5d",
+      "npm/dist/lib/worktree-paths.js": "ea6fa6eff98486d1d6bab2e1e6a144d625060d5baba778a53adb6e74d40862fe",
       "npm/dist/team/codex-queue.js": "b3e7861b1857749c8da120ef9a218eda7e2170ee777aac0755ab25103fa25db7",
       "npm/dist/team/model-contract.js": "af780f6bceeec0c281f65335350590868db8aaa936ebabe4f11317e88f5eacbc",
       "npm/dist/team/state-paths.js": "43beb94d9f22c7cb9399fe973fe8207627abcf732c683b638e1a78dffe4f0e43",
+      "npm/dist/team/tmux-session.js": "403ec08c245ba3b816c4965ebcab88460d6ea5236d3f557eb726b473074c7acd",
       "npm/dist/team/verification-receipts.js": "0f425068d6c07d8124bb89425adaf42bb16b208182b627b338f235ab8e4bb58c",
       "npm/dist/team/worker-bootstrap.js": "17e4f2d77dcd7608789c0130111c5f20bf18edae718c4401ab40906a16cb3ae3",
       "npm/dist/utils/config-dir.js": "8733a708c33f0094cc7eeba2715bf5bba395f50b2d0eabd2d0a2218103128f60",
       "npm/dist/utils/encode-project-path.js": "64f98faf7c006ba6b00d38b8622c2fac371793ae6b6bd70a67f40c5fabc219a2",
-      "plugin/bridge/cli.cjs": "4d61ac331a4f938ca842633314944971b33f14d6c824ef313b6e7f5c305aef97",
-      "plugin/bridge/mcp-server.cjs": "440298d95847ac3c853eed4d0980ea4de1c1a349e96b0c5fdf338b293b0348fd",
-      "plugin/bridge/runtime-cli.cjs": "72cdd7a1469453dea087b2ba77a6922571de1ef928a077597ff6c4543f47b77a",
-      "plugin/bridge/team-bridge.cjs": "6dc148e05834f75f81d0616a34e22a75df6c4ef343018f2d2f4d07e7b02ca6e6",
-      "plugin/bridge/team-mcp.cjs": "28d0ab000b36598d355f3d37993d501aab1c6e3b1d04a0cc4bb2f8b411bbdaa7",
-      "plugin/bridge/team.js": "903cb153f9d4a6121eca2dedcde0d81f5318675b299597051b9d1bc8a7bd440a",
+      "plugin/bridge/cli.cjs": "d256cd2d05d1c7726cdc3e9b5c6c50373feb144f38518da6c0ac59cf8b783e04",
+      "plugin/bridge/mcp-server.cjs": "cfa1629abe8a5a3e65f9994d061429451dd5136afc41b95c7e3502fc24166f38",
+      "plugin/bridge/runtime-cli.cjs": "617f13e87c2f0a19dc85e667f2b9988a78f267984dc5756299135cf462807add",
+      "plugin/bridge/team-bridge.cjs": "a6b8e9779069d84df2d044fc3295e468906b9e917ac4be55c8cdab0e0397f28e",
+      "plugin/bridge/team-mcp.cjs": "992fab875e319e77b2b237434837a3619efeb05bfbeaf3cfa0d091dc51e9154b",
+      "plugin/bridge/team.js": "1dddfaa1af9c8a63dfb63314cf0035755a3179811edb27c0919ae634b90bfaec",
       "plugin/dist/cli/commands/team.js": "805a02912e6c87d47e6adaf66c2958b0209e0fa5a854520cbd90d83c104980be",
       "plugin/dist/cli/index.js": "0f3e44523bb286533ce689b7cb5e73242c444809e969e008886529846e97e60f",
       "plugin/dist/cli/launch.js": "3fe46fecb682fc4b30009e4d16b557c451543b1dc531bb76d51eb519e25e3d33",
       "plugin/dist/hud/mission-board.js": "6437701d8f737c4d8aeb992868c92b606bf3b129040b71ebfa5f7ea1880f71a8",
-      "plugin/dist/lib/worktree-paths.js": "78a155c66bb5a7bb418141c5e93097ec41fc5c3ae8af0120ad92d5e1501ded5d",
+      "plugin/dist/lib/worktree-paths.js": "ea6fa6eff98486d1d6bab2e1e6a144d625060d5baba778a53adb6e74d40862fe",
       "plugin/dist/team/codex-queue.js": "b3e7861b1857749c8da120ef9a218eda7e2170ee777aac0755ab25103fa25db7",
       "plugin/dist/team/model-contract.js": "af780f6bceeec0c281f65335350590868db8aaa936ebabe4f11317e88f5eacbc",
       "plugin/dist/team/state-paths.js": "43beb94d9f22c7cb9399fe973fe8207627abcf732c683b638e1a78dffe4f0e43",
+      "plugin/dist/team/tmux-session.js": "403ec08c245ba3b816c4965ebcab88460d6ea5236d3f557eb726b473074c7acd",
       "plugin/dist/team/verification-receipts.js": "0f425068d6c07d8124bb89425adaf42bb16b208182b627b338f235ab8e4bb58c",
       "plugin/dist/team/worker-bootstrap.js": "17e4f2d77dcd7608789c0130111c5f20bf18edae718c4401ab40906a16cb3ae3",
       "plugin/dist/utils/config-dir.js": "8733a708c33f0094cc7eeba2715bf5bba395f50b2d0eabd2d0a2218103128f60",
       "plugin/dist/utils/encode-project-path.js": "64f98faf7c006ba6b00d38b8622c2fac371793ae6b6bd70a67f40c5fabc219a2"
     },
     "process_helper_sha256": "bf520a9e701acef44c1a485e5aad7a21e28d5452ed8bead86d3e7ca3a9cd659d",
-    "worker_profile_helper_sha256": "8ee5cdf3374ea0723a3af66a908931e5b794a2bdc376bcf372e3d3720f0a90f8",
+    "worker_profile_helper_sha256": "247bcc4ec326a9c465f60f374bc4170039825861741c1295e6d96cbbd96dcfb2",
     "worker_profiles_sha256": {
-      "omc-review": "5a31ae5c07aaadcd0ebc196673940824c0af82bb5bab138a0d6c754490cffdc5",
-      "omc-routine": "c66ef500ba6d450074f7a27a6afd9ad2b2599c5fcbed622373297192c63ae32f",
-      "omc-worker": "c66ef500ba6d450074f7a27a6afd9ad2b2599c5fcbed622373297192c63ae32f"
+      "omc-pair": "ac184b90ecc3e60b18b20439b0678a2d8cec2b9ca9e310df950a263d11e7e748",
+      "omc-review": "f79b3886e2ab1fb88dacdb740809e703aa8bf21f35600868eda6509f25ea7a00",
+      "omc-routine": "726c3b143a713cf68316913a67879b83d6452372b9c24edc08cbbfb1bea10602",
+      "omc-worker": "726c3b143a713cf68316913a67879b83d6452372b9c24edc08cbbfb1bea10602"
     },
     "worker_wrapper_sha256": "323b854c0afd2b00e618c3172b8c1cb7ac187fdc9e96ec8af73cecfd695f016c"
   },
   "omcVersion": "5.4.0",
+  "platforms": {
+    "linux-x86_64": {
+      "omc_entry_sha256": "841b261a67e87825bad5c7862553663565052f7912bf1a0be15c2a668f4d09b3",
+      "versions": {
+        "codex_npm": "codex-cli 0.154.0",
+        "codex_worker": "codex-cli 0.154.0",
+        "tmux": "tmux 3.4"
+      }
+    }
+  },
   "versions": {
     "codex_npm": "codex-cli 0.155.0",
-    "codex_worker": "codex-cli 0.155.0-alpha.9",
+    "codex_worker": "codex-cli 0.155.0-alpha.9.2",
     "omc_cli": "5.4.0",
     "omc_package": "5.4.0",
     "omc_plugin_manifest": "5.4.0",

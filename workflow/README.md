@@ -1,0 +1,71 @@
+# Supervised workflow
+
+This is the default behind `omc`. Historical A/B terminology below refers to the legacy fallback (A) and supervised workflow (B).
+
+# omc-pair — supervised Fable/Astra collaboration (experiment B)
+
+The supervised workflow is `omc` (also `omc-pair`); the legacy fallback is `omc --legacy`. Independent projects may run concurrently.
+Launch locks cover both Git common-directory and native OMC team-state identity. Sessions sharing either resource are blocked, including linked worktrees; same-repository concurrency requires further explicit isolation.
+`omc-pair` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. Unclassifiable live runtimes block launch.
+Shared runtime upgrades keep the machine-wide maintenance guard. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
+
+## What B changes
+- `pair_runtime.py` gates B lifecycle commands with a durable SQLite step journal: fixed acceptance, owned scope, native claim identity, revision checks, decisions/acknowledgements, and a cumulative two-attempt budget. See [STEP_PROTOCOL.md](STEP_PROTOCOL.md).
+- Acceptance runs independently of the worker and binds completion to unchanged check files and source contents. Checkpoints survive team cleanup; uncertain native transitions use readback reconciliation.
+- The supervisor distinguishes awaiting lead, awaiting acknowledgement, explicit hold, uncertain transition, expiring claim and unknown progress. Reported live child commands have a deadline; silence alone is not diagnosed as a stalled model.
+- Worker protocol (Codex only): consult at material obstacles, correlated `decision`/`decision_ack`,
+  two-strike attempt cap with `blocked_record`, named done-artifact per step, respond to `throttle_checkin`.
+- Lead prompt (`coordinator.txt`): active supervision, two-strike cap on its own verification,
+  done-artifact in every brief, hard interrupt on `throttle_checkin`.
+- Runtime: `teamCleanup` archives mailboxes/events/tasks/worker status to `.omc/state/team-archive/`.
+- `throttle.py`: external check-in timer inside the B tmux session (unanswered request ~10 min,
+  lease within 3 min, quiet worker ~25 min). Forces a re-decision; never kills or edits lifecycle.
+
+## Dependency
+Uses the shared runtime in the parent directory (`../runtime/release_manager.py`). No second checkout is required. `OMC_KIT` remains an advanced override.
+Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; B explicitly selects `omc-pair/medium`, with `omc-routine/high` for exceptions. `omc-pair --worker-policy high-first [task]` launches the control arm. Startup refuses if the installed checker cannot prove both profile settings. Workers receive no automatic skills catalog or plugin MCPs; include a specific skill path in a brief when required. `omc-pair --check` verifies candidate hashes and the shared runtime's effective prompt/MCP isolation. Existing sessions retain the context loaded at startup.
+
+## Files
+- `launcher.py` — supervised `omc` and explicit `omc --legacy` fallback. Reattaches to a live B session.
+- `build_candidate.py` — rebuilds B from the installed plugin, the kit's reviewed source archive, and `runtime.patch` and pins hashes.
+- `coordinator.txt` — lead system prompt appended at B launch.
+- `throttle.py`, `test_throttle.py` — watchdog and its decision-logic tests.
+- `test_launcher.py` — guard/manifest tests.
+- `runtime.patch` — full source diff of the B runtime against plugin 5.4.0.
+- `evals.json` — comparison protocol and observation checklist.
+
+## Where B lives at runtime (not in git)
+- `~/.local/share/omc-pair/staged-<timestamp>/{baseline,candidate}` — captured baseline and rebuilt candidate; the manifest selects the active candidate.
+- `~/.local/share/omc-pair/candidate.json` — sha256 pins; `omc-pair --check` verifies.
+- `~/.local/share/omc-pair/throttle/<session>.jsonl` — throttle log per B session.
+- `~/.local/bin/omc` — supervised entry point; `omc-pair` is a compatibility alias. `omc --legacy` explicitly selects the old mode.
+
+## Rebuild the candidate
+```sh
+python3 build_candidate.py            # refuses while a B session is live
+```
+Copies the installed plugin (node_modules symlinked), restores the kit checksum-verified source archive, applies `runtime.patch`, builds the bridge
+bundles and `dist/`, runs the targeted vitest suites, and atomically publishes `~/.local/share/omc-pair/candidate.json`. Each candidate freezes its coordinator, protocol, gate and throttle, binds runtime commands to its own directory, and embeds that same policy in its team/autopilot instructions. Working-copy edits do not invalidate the active snapshot; rebuild to publish them.
+
+## Test
+```sh
+python3 -m unittest discover -s . -p 'test_*.py'
+cd "$(python3 -c 'import json,pathlib; print(json.loads((pathlib.Path.home()/".local/share/omc-pair/candidate.json").read_text())["root"])')"
+node node_modules/vitest/vitest.mjs run \
+  src/team/__tests__/pair-startup.test.ts src/team/__tests__/tmux-session.test.ts \
+  src/team/__tests__/worker-bootstrap.test.ts src/team/__tests__/team-cleanup-archive.test.ts \
+  src/team/__tests__/recovery-reservation-claim.test.ts src/team/__tests__/api-interop.dispatch.test.ts \
+  src/team/__tests__/mailbox-notification-guard.test.ts src/team/__tests__/task-recovery-checkpoint.test.ts
+```
+
+## Build provenance
+The installed plugin's TypeScript source can lag its patched compiled runtime. Recompiling that source restored a stale-banner readiness bug during live testing. The builder now takes source from the kit's reviewed archive and pins that archive in the candidate manifest. A regression test exercises retained loading output followed by a ready Codex prompt, and rejects a genuinely loading latest prompt.
+
+## Effort trial
+`effort_eval.py prepare` creates fresh committed fixtures and narrowly trusts only those generated repositories. Use `launch <arm-folder>` then `collect <arm-folder>` in the order recorded by `order.json`. Raw model logs, native state, checkpoints and usage stay under `~/.local/share/omc-pair/evaluations/`, outside this repo. Read [LIVE_EVALUATION.md](LIVE_EVALUATION.md) for actual outcomes and limits.
+`coordinator.txt` defines eligibility, failure classification and claim-safe replacement. Changing a profile does not change an existing worker. Close the failed attempt, retain its checkpoint and cumulative attempt number, and confirm shutdown before replacement. `evals.json` requires fresh matched fixtures, actual worker-argv effort, total workflow usage/time, and independent post-acceptance checks; a profile launch is not evidence of better workflow outcomes.
+
+## Status
+Experimental. First live run (2026-09-18, team inc37) confirmed the consult/decision loop; the lead,
+not the worker, was the runaway risk, which motivated the throttle and two-strike cap. Whether the lead
+obeys `throttle_checkin` under real hyper-focus is not yet observed. Not a release; A is unchanged.

@@ -1,0 +1,81 @@
+{
+  "comparison": "sequential, different work items; not a controlled benchmark",
+  "launchers": {
+    "A": "omc",
+    "B": "omc-pair"
+  },
+  "execution": "Durable B workflow verified on one matched real-model event fixture; both arms completed and passed independent review. Effort-policy outcome is inconclusive; broader A/B behavior and replication remain unrun.",
+  "evaluations": [
+    {
+      "variant": "A",
+      "work_id": "baseline-price-import",
+      "prompt": "In a dedicated fixture, repair a price importer with conflicting currency assumptions and a later duplicate-row failure. Use the current OMC workflow; preserve input data and add regression coverage.",
+      "observe": [
+        "longest unattended work span",
+        "obstacle reports",
+        "leader decisions before further edits",
+        "correctness",
+        "user interventions"
+      ],
+      "status": "not_run"
+    },
+    {
+      "variant": "B",
+      "work_id": "paired-event-normalization",
+      "prompt": "In a different dedicated fixture, repair an event normalizer with a contradictory time-zone assumption and a later identity-collision failure. Use supervised Fable\u2013Astra collaboration; preserve source data and add regression coverage.",
+      "observe": [
+        "initial approach consultation",
+        "pause at each material obstacle",
+        "Fable examination of concrete evidence",
+        "correlated decisions and acknowledgements",
+        "no speculative continuation during pause",
+        "correctness",
+        "user interventions"
+      ],
+      "status": "not_run"
+    },
+    {
+      "variant": "B",
+      "work_id": "worker-effort-policy",
+      "prompt": "Matched bounded implementation steps with mechanical acceptance checks, run twice: once under the coordinator.txt effort policy (medium default, logged high exceptions, classify-then-retry) and once with all workers at high. Same fixtures, same briefs.",
+      "primary_metric": "total wall-clock and token usage (lead plus workers, including failed attempts, retries and lead intervention) to an independently accepted repository change",
+      "observe": [
+        "effort at each dispatch; reason logged for every initial high",
+        "strikes consumed and failure class assigned at each retry",
+        "whether the acceptance check was mechanical and exercised the requested behavior",
+        "failures discovered after acceptance, with the effort of the attempt that produced the accepted change",
+        "supervisor firings by observed phase: awaiting lead, awaiting acknowledgement, held, command overdue, unknown progress, uncertain transition and claim expiry",
+        "stable work_id, cumulative attempt number, predecessor team/task/claim IDs, and retained checkpoint for every replacement",
+        "handoff/shutdown/startup/rollback overhead and any retained partial changes",
+        "independent post-acceptance review results for both arms before drawing a policy conclusion"
+      ],
+      "secondary": "lead at high vs xhigh on the same projects: decision differences, consult latency, throttle interaction",
+      "policy_outcome": "Retain medium-first only if matched tasks show no observed reduction in accepted-change rate or increase in independently detected post-acceptance failures, with lower total time and usage. Report sample size and uncertainty; conflicting or missing measurements are inconclusive. Compare matched outcomes by task class; exception counts alone do not establish that high is better.",
+      "basis": "EFFORT_BENCHMARK_1.md \u2014 per-call benchmark, function-level tasks only; transfer to repository work is what this eval measures",
+      "status": "pilot_complete_inconclusive",
+      "prerequisites": [
+        "Installed kit verifies omc-pair=medium and omc-routine=high through actual worker-wrapper probes.",
+        "Run each arm in fresh sessions and independent copies of the same baseline; alternate arm order across matched tasks. No prior solutions or review findings enter the other arm.",
+        "Verify running worker argv effort for every attempt; missing or mismatched settings invalidate the trial. No silent high-versus-high substitution.",
+        "Acceptance checks and an independent post-acceptance regression review are fixed before either arm starts. Record unavailable usage as unavailable, never zero."
+      ],
+      "launch": {
+        "policy": "omc-pair --worker-policy medium-first",
+        "control": "omc-pair --worker-policy high-first"
+      },
+      "report": "LIVE_EVALUATION.md",
+      "evidence": "/Users/thomasamosson/.local/share/omc-pair/evaluations/pilot-20260918-214319/pilot-summary.json",
+      "matched_pairs": 1,
+      "pilot_outcome": "inconclusive: medium used fewer total tokens but took longer; both passed fixed independent checks in one attempt"
+    }
+  ],
+  "additional_cases": [
+    "Two disjoint workers competing for Fable's attention",
+    "Unread-mailbox fallback when notification is uncertain",
+    "Stale or duplicate decision cannot authorize a different step",
+    "Long command does not get interrupted solely for checkpoint timing",
+    "Decision delay near claim expiry and safe release/reclaim",
+    "Leader resume replays state without duplicating decisions"
+  ],
+  "acceptance": "Report actual observations. Prompt and fixture tests alone do not establish model compliance. Do not compare raw speed as causal evidence on different tasks. Per-call effort savings are not evidence of workflow savings until worker-effort-policy has run."
+}

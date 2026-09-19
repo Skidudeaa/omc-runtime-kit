@@ -3,17 +3,17 @@
     "npm": {
       "file": "vendor/omc-npm-5.4.0.tar.gz",
       "files": 5356,
-      "sha256": "c8816469366f1800209530f59ed9e61b31b61131191dda00be43514ee417dfaa"
+      "sha256": "f8a94ef9ec4024866bf3409d58503b87d797b5be98e3bd1dbe92b00798d212a1"
     },
     "plugin": {
       "file": "vendor/omc-plugin-5.4.0.tar.gz",
       "files": 5438,
-      "sha256": "e187f604be3633eb6f5e3e62a2e601222584a0105ddb7f84302c627c9cba7a33"
+      "sha256": "0fa0c8d714009ba97076e722d3dccd9fa7fbc17dfcbbb95db67c959b2d726bca"
     },
     "source": {
       "file": "vendor/omc-source-5.4.0.tar.gz",
       "files": 1461,
-      "sha256": "bee80bcbe6d49b3a336509fe22963229adb0040baded633419433603568b7b76"
+      "sha256": "95e510de968fd0515e56669a9651106bc02bcaf4b0e566139eb822984fb972ca"
     }
   },
   "baseline": "startup-profile-20260917",
@@ -22,19 +22,23 @@
     "lead": "claude-fable-5-1[1m]",
     "worker": "gpt-6-astra"
   },
-  "workerPolicy": {
-    "preferredConcurrentWorkers": 2,
-    "maxConcurrentWorkersWithoutExplicitRequest": 2,
-    "enforcement": "coordinator-instructions",
-    "singleWorkerWhen": "Assignments overlap in files or shared resources, or no second useful independent assignment exists."
-  },
   "knownIssues": [
-    "Worker isolation passes no-model prompt/MCP probes; a complete task using the revised worker profile is not yet certified.",
-    "Worker-to-leader wake notification reported mailbox_membership_unresolvable; durable task claim and completion succeeded."
+    "Native single-worker Linux task and leader integration passed; full two-worker Mac certification remains pending.",
+    "Worker-to-leader wake notification reported mailbox_membership_unresolvable; durable task claim and completion succeeded.",
+    "Native Linux shutdown removed its worker pane but reported worker_pane_liveness_unknown; unattended cleanup is not certified."
   ],
   "name": "amo-omc-runtime-kit",
   "omcVersion": "5.4.0",
-  "platform": "darwin-arm64",
+  "platforms": [
+    "darwin-arm64",
+    "linux-x86_64"
+  ],
   "schemaVersion": 1,
-  "version": "1.0.2"
+  "version": "1.1.0",
+  "workerPolicy": {
+    "enforcement": "coordinator-instructions",
+    "maxConcurrentWorkersWithoutExplicitRequest": 2,
+    "preferredConcurrentWorkers": 2,
+    "singleWorkerWhen": "Assignments overlap in files or shared resources, or no second useful independent assignment exists."
+  }
 }

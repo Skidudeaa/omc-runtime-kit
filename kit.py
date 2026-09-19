@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify, plan, restore, and roll back a pinned OMC installation on macOS."""
+"""Verify, plan, restore, and roll back a pinned OMC installation on macOS or Linux."""
 from __future__ import annotations
 
 import argparse
@@ -45,7 +45,7 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
 def merge_settings(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     result = deep_merge(base, {k: v for k, v in patch.items() if k != "hooks"})
     hooks = copy.deepcopy(base.get("hooks", {}))
-    markers = ("# omc-native-session", "# omc-runtime-lock-gate")
+    markers = ("# omc-native-session", "# omc-runtime-lock-gate", "# omc-entry-policy")
     for event, additions in patch.get("hooks", {}).items():
         retained = []
         for group in hooks.get(event, []):
@@ -123,13 +123,64 @@ def run(argv: list[str], cwd: Path | None = None) -> str:
     return result.stdout.strip()
 
 
+def mac_worker(home: Path, pinned: dict[str, Any], *, capture: bool = False,
+               source: Path = Path("/Applications/ChatGPT.app/Contents/Resources/codex")) -> Path:
+    """Resolve or capture the reviewed Mac worker; reject changed bytes, including same-version updates."""
+    expected = pinned["integrity"]["codex_worker_sha256"]
+    companions = pinned["integrity"]["codex_worker_companions_sha256"]
+    if not isinstance(expected, str) or not release.SHA256.fullmatch(expected):
+        raise ValueError("Invalid Mac worker SHA256 pin")
+    if set(companions) != {"codex-code-mode-host"}:
+        raise ValueError("Mac worker requires its reviewed code-mode host")
+    target = home / ".local/share/omc-runtime-kit/workers" / expected / "codex"
+    pending = []
+    for name, checksum in {"codex": expected, **companions}.items():
+        if not isinstance(checksum, str) or not release.SHA256.fullmatch(checksum):
+            raise ValueError("Invalid Mac worker companion SHA256 pin")
+        destination = target.with_name(name)
+        release.no_symlinks(destination)
+        candidate = destination if destination.exists() else (source if name == "codex" else source.with_name(name))
+        release.no_symlinks(candidate)
+        data = candidate.read_bytes()
+        if release.sha256(data) != checksum:
+            raise ValueError(f"Mac worker bytes differ from the reviewed pin: {candidate}")
+        if not os.access(candidate, os.X_OK):
+            raise ValueError(f"Mac worker is not executable: {candidate}")
+        pending.append((destination, candidate, data))
+    # Validate the whole bundle before writing any file. Distinct inodes survive
+    # app replacement, and exact pins prevent mixing an updated host with Codex.
+    if capture:
+        for destination, candidate, data in pending:
+            if candidate != destination:
+                release.atomic_file(destination, data, 0o555)
+        return target
+    return pending[0][1]
+
+
 def context() -> dict[str, Any]:
     """Require the already-installed, pinned base stack; never install clients or change authentication."""
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        raise ValueError("This v1 recovery kit supports Apple Silicon macOS only")
+    target = f"{sys.platform}-{platform.machine()}"
+    if target not in ("darwin-arm64", "linux-x86_64"):
+        raise ValueError(f"Unsupported runtime platform: {target}")
     layout = release.production_layout()
     pinned = read_json(ROOT / "config/pinned-runtime.json")
-    binary = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
+    direct_binary = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
+    binary = direct_binary
+    if sys.platform == "linux":
+        linux = pinned.pop("platforms")[target]
+        pinned["versions"].update(linux["versions"])
+        pinned["integrity"]["omc_entry_sha256"] = linux["omc_entry_sha256"]
+        pinned["integrity"].pop("process_helper_sha256", None)
+        pinned["integrity"].pop("codex_worker_sha256", None)
+        pinned["integrity"].pop("codex_worker_companions_sha256", None)
+        binary = layout.npm.parent / "@openai/codex/bin/codex.js"
+        entry = shutil.which("omc")
+        if not entry or release.sha256(Path(entry).read_bytes()) != linux["omc_entry_sha256"]:
+            raise ValueError("Linux OMC launcher differs from the reviewed root-compatible launcher")
+    if sys.platform == "darwin":
+        binary = mac_worker(layout.home, pinned)
+    else:
+        direct_binary = binary
     node = shutil.which("node")
     if not node:
         raise ValueError("Node.js is required")
@@ -149,27 +200,29 @@ def context() -> dict[str, Any]:
     shim = layout.home / ".local/omc-worker-bin/ps"
     if shim.is_file():
         for line in shim.read_text().splitlines():
+            if line.startswith("#!") and Path(line[2:]).is_absolute() and "python" in Path(line[2:]).name:
+                candidates.append(line[2:])
             words = shlex.split(line) if line.strip().startswith("exec ") else []
             if len(words) > 1 and Path(words[1]).is_absolute() and "python" in Path(words[1]).name:
                 candidates.append(words[1])
     ps_python = None
-    for candidate in dict.fromkeys(candidates):
+    for candidate in dict.fromkeys(candidates) if sys.platform == "darwin" else ():
         if not candidate:
             continue
         probe = subprocess.run([candidate, "-c", "import psutil; print(psutil.__version__)"], capture_output=True, text=True, timeout=10)
         if probe.returncode == 0:
             ps_python = candidate
             break
-    if ps_python is None:
+    if sys.platform == "darwin" and ps_python is None:
         raise ValueError("A Python interpreter with psutil is required for sandboxed process identity")
     return {"layout": layout, "pinned": pinned, "node": str(Path(node).resolve()),
-            "python": str(Path(sys.executable).resolve()), "psPython": ps_python, "binary": str(binary)}
+            "python": str(Path(sys.executable).resolve()), "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
 
 
 def render(name: str, ctx: dict[str, Any], helper: Path) -> bytes:
     text = (ROOT / "runtime" / name).read_text()
-    values = {"PYTHON": ctx["python"], "NODE": ctx["node"], "PS_PYTHON": ctx["psPython"],
-              "CODEX_BINARY": ctx["binary"], "WORKER_HELPER": str(helper)}
+    values = {"PYTHON": ctx["python"], "NODE": ctx["node"], "PS_PYTHON": ctx["psPython"] or ctx["python"],
+              "CODEX_BINARY": ctx["binary"], "DIRECT_CODEX_BINARY": ctx["directBinary"], "WORKER_HELPER": str(helper)}
     if name.endswith(".sh"):
         for key, value in values.items():
             text = text.replace(f"@@{key}@@", shlex.quote(value))
@@ -186,6 +239,8 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     verified = verify()
     ctx = context()
     layout = ctx["layout"]
+    if sys.platform == "darwin":
+        ctx["binary"] = str(mac_worker(layout.home, ctx["pinned"], capture=True))
     manifest = read_json(ROOT / "manifest.json")
     base = layout.home / ".local/share/omc-runtime-kit"
     cache = base / "releases" / f"{manifest['version']}-{verified['contentDigest'][:16]}"
@@ -197,6 +252,12 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         raise ValueError("Immutable runtime cache differs; refusing to overwrite it")
     if not helper.exists():
         release.atomic_file(helper, content, 0o600)
+    entry_policy = cache / "entry_policy.py"
+    entry_content = (ROOT / "runtime/entry_policy.py").read_bytes()
+    if entry_policy.exists() and entry_policy.read_bytes() != entry_content:
+        raise ValueError("Immutable entry policy cache differs")
+    if not entry_policy.exists():
+        release.atomic_file(entry_policy, entry_content, 0o600)
     stage = base / "transactions" / uuid4().hex
     stage.mkdir(parents=True, mode=0o700)
     payload = stage / "payload"
@@ -218,8 +279,13 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
 
     wrapper = add("codex", "codex-wrapper", render("codex.sh", ctx, helper), 0o755)
     add("omc-check", "omc-check", render("omc-check.py", ctx, helper), 0o755)
-    ps = add("ps", "process-helper", render("ps.sh", ctx, helper), 0o755)
-    settings = merge_settings(read_json(layout.home / ".claude/settings.json", {}), read_json(ROOT / "config/claude-settings.json"))
+    ps = add("ps", "process-helper", render("ps.sh", ctx, helper), 0o755) if sys.platform == "darwin" else None
+    settings_patch = read_json(ROOT / "config/claude-settings.json")
+    for groups in settings_patch["hooks"].values():
+        for group in groups:
+            for hook in group["hooks"]:
+                hook["command"] = hook["command"].replace("@@ENTRY_POLICY_COMMAND@@", shlex.join([ctx["python"], str(entry_policy)]))
+    settings = merge_settings(read_json(layout.home / ".claude/settings.json", {}), settings_patch)
     add("settings.json", "claude-settings", release.encoded(settings), 0o600)
     config_path = layout.home / ".config/claude-omc/config.jsonc"
     parser = "const fs=require('fs'),{parse}=require('jsonc-parser');const errors=[];const value=parse(fs.readFileSync(process.argv[1],'utf8'),errors);if(errors.length)process.exit(2);console.log(JSON.stringify(value));"
@@ -229,19 +295,30 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     add("routing.jsonc", "routing-config", release.encoded(deep_merge(routing, read_json(ROOT / "config/omc-routing.json"))), 0o600)
     instructions = layout.home / ".claude/CLAUDE.md"
     add("CLAUDE.md", "claude-instructions", merge_instructions(instructions.read_text() if instructions.exists() else "", (ROOT / "config/coordinator.md").read_text()).encode(), 0o644)
+    codex_instructions = layout.home / ".codex/AGENTS.md"
+    add("AGENTS.md", "codex-instructions", merge_instructions(codex_instructions.read_text() if codex_instructions.exists() else "", (ROOT / "config/codex-boundary.md").read_text()).encode(), 0o644)
+    launcher = None
+    if sys.platform == "darwin" and (ROOT / "workflow/launcher.py").is_file():
+        command = "#!/bin/sh\nexec " + shlex.join([ctx["python"], str(ROOT / "workflow/launcher.py")]) + ' "$@"\n'
+        launcher = add("omc", "omc-launcher", command.encode(), 0o755)
+        add("omc-pair", "omc-pair-alias", command.encode(), 0o755)
     profiles = {}
     for name in release.PROFILE_NAMES:
         path = add(name + ".config.toml", "profile:" + name, (ROOT / "config" / (name + ".config.toml")).read_bytes(), 0o600)
         profiles[name] = release.sha256(path.read_bytes())
-    expected = {"schema_version": 2, "platform": "darwin", "versions": ctx["pinned"]["versions"],
+    expected = {"schema_version": 2, "platform": sys.platform, "versions": ctx["pinned"]["versions"],
                 "config": ctx["pinned"]["config"], "omc_version": manifest["omcVersion"],
                 "integrity": copy.deepcopy(ctx["pinned"]["integrity"]),
                 "paths": {"omc_package": str(layout.npm), "omc_plugin": str(layout.plugin),
                           "codex_npm": str(layout.npm.parent / "@openai/codex/bin/codex.js"),
                           "worker_wrapper": str(layout.home / ".local/bin/codex"), "codex_worker": ctx["binary"]}}
+    if launcher is not None:
+        expected["integrity"]["omc_entry_sha256"] = release.sha256(launcher.read_bytes())
+    expected["integrity"]["entry_policy_sha256"] = release.sha256(entry_content)
     expected["integrity"].update(worker_wrapper_sha256=release.sha256(wrapper.read_bytes()),
-        worker_profile_helper_sha256=release.sha256(content), worker_profiles_sha256=profiles,
-        process_helper_sha256=release.sha256(ps.read_bytes()))
+        worker_profile_helper_sha256=release.sha256(content), worker_profiles_sha256=profiles)
+    if ps is not None:
+        expected["integrity"]["process_helper_sha256"] = release.sha256(ps.read_bytes())
     add("runtime-lock.json", "runtime-lock", release.encoded(expected), 0o600)
     release.atomic_file(payload / "worker_profiles.py", content, 0o600)
     recipe = {"schemaVersion": 1, "releaseId": "amo-omc-kit-" + manifest["version"].replace(".", "_"), "omcVersion": manifest["omcVersion"],

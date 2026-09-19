@@ -1,11 +1,14 @@
 # OMC worker-only overlay; interactive config.toml is unchanged.
 model="gpt-6-astra"
 model_reasoning_effort="high"
+service_tier="default"
 sandbox_mode="workspace-write"
 approval_policy="on-request"
 approvals_reviewer="auto_review"
 disable_paste_burst=true
+check_for_update_on_startup=false
 notify=[]
+features.fast_mode=false
 features.hooks=false
 features.plugin_hooks=false
 features.chronicle=false

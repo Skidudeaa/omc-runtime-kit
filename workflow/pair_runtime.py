@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""B workflow gate. Native OMC owns leases; this journal owns logical steps.
+
+This is a cooperation boundary, not a sandbox against a malicious agent. Direct
+Node calls and arbitrary edits bypass it. All B lifecycle commands use this gate.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+
+HERE = Path(__file__).resolve().parent
+NODE = "/opt/homebrew/bin/node"
+PROFILES = {"omc-pair": "medium", "omc-routine": "high"}
+CLASSES = {"ambiguity", "context", "environment", "reasoning"}
+
+
+class GateError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise GateError(message)
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def run(argv, cwd, **kwargs):
+    return subprocess.run(argv, cwd=cwd, check=True, capture_output=True, **kwargs)
+
+
+def git(cwd, *args):
+    return run(["git", *args], cwd).stdout
+
+
+def safe_paths(paths):
+    require(isinstance(paths, list) and paths, "nonempty relative file list required")
+    require(all(isinstance(p, str) and p and not Path(p).is_absolute()
+                and not {"..", ".git", ".omc"}.intersection(Path(p).parts) for p in paths),
+            "paths must be repository-relative, excluding .git and .omc")
+    require(all(str(Path(p)) != "." for p in paths), "name explicit files or directories")
+    return sorted({str(Path(p)) for p in paths})
+
+
+def file_hash(root, relative):
+    path = root / relative
+    require(path.resolve().is_relative_to(root.resolve()), "file escapes workspace")
+    require(path.is_file() and not path.is_symlink(), f"missing or linked acceptance file: {relative}")
+    return digest(path.read_bytes())
+
+
+def process_identity(pid):
+    result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True)
+    require(result.returncode in (0, 1), "process identity unavailable")
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def descendant(pid, ancestor):
+    for _ in range(64):
+        if pid == ancestor:
+            return True
+        if pid <= 1:
+            return False
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "ppid="], capture_output=True, text=True)
+        if result.returncode:
+            return False
+        pid = int(result.stdout.strip())
+    return False
+
+
+def changed_files(root):
+    values = git(root, "diff", "HEAD", "--name-only", "-z") + git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    return {os.fsdecode(n) for n in values.split(b"\0") if n and Path(os.fsdecode(n)).parts[0] not in {".omc", ".git"}}
+
+
+def tree_hash(root):
+    """Actual contents, HEAD and modes, including nonignored untracked files."""
+    names = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0")
+    hashes = []
+    for name in sorted(set(n for n in names if n)):
+        relative = os.fsdecode(name)
+        if Path(relative).parts[0] in {".omc", ".git"}:
+            continue
+        p = root / relative
+        if p.is_symlink():
+            value = b"link:" + os.fsencode(os.readlink(p))
+        elif p.is_file():
+            value = str(p.stat().st_mode).encode() + b":" + p.read_bytes()
+        elif not p.exists():
+            value = b"deleted"
+        else:
+            raise GateError(f"unsupported acceptance input: {relative}")
+        hashes.append([relative, digest(value)])
+    return digest(git(root, "rev-parse", "HEAD") + json.dumps(hashes).encode())
+
+
+class Native:
+    def __init__(self, leader, candidate=HERE):
+        self.leader = Path(leader).resolve()
+        self.candidate = Path(candidate)
+
+    def team_root(self, team):
+        require(bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,29}", team)), "invalid team name")
+        script = "const {teamStateRoot}=await import(process.argv[1]);process.stdout.write(teamStateRoot(process.argv[2],process.argv[3]));"
+        return Path(run([NODE, "--input-type=module", "-e", script,
+                         (self.candidate / "dist/team/state-paths.js").as_uri(), str(self.leader), team],
+                        self.leader, text=True).stdout).resolve()
+
+    def api(self, op, args):
+        result = run([NODE, str(self.candidate / "bridge/cli.cjs"), "team", "api", op,
+                      "--input", json.dumps(args), "--json"], self.leader, text=True, timeout=45)
+        value = json.loads(result.stdout)
+        require(value.get("ok") is True, f"native {op}: {value.get('error')}")
+        data = value["data"]
+        require(data.get("ok") is not False, f"native {op}: {data}")
+        return data
+
+    def task(self, binding):
+        return self.api("read-task", {"team_name": binding["team"], "task_id": binding["task"]})["task"]
+
+    def startup_failure(self, binding):
+        directory = self.team_root(binding["team"]) / "workers" / binding["worker"] / "launch-attempts"
+        pointer = directory / "current.json"
+        if pointer.is_file():
+            attempt = json.loads(pointer.read_text())["attempt_id"]
+        else:
+            # Native retirement removes current.json before the lead records
+            # the failure. Accept only an unambiguous, retired launch; never
+            # infer the newest attempt from timestamps or fabricate a pointer.
+            attempts = [p for p in directory.iterdir() if p.is_dir()]
+            require(len(attempts) == 1, "retired launch is ambiguous; preserve native evidence")
+            attempt = attempts[0].name
+            retired = json.loads((attempts[0] / "decision.json.retired").read_text())
+            require(retired.get("attempt_id") == attempt and retired.get("team_name") == binding["team"]
+                    and retired.get("worker_name") == binding["worker"], "retired launch identity mismatch")
+        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", attempt)), "invalid launch attempt")
+        started = json.loads((directory / attempt / "provider-started.json").read_text())
+        terminal = json.loads((directory / attempt / "provider-started.json.terminal").read_text())
+        require(terminal.get("cleanup_verified") is True and terminal.get("attempt_id") == attempt
+                and terminal.get("pid") == started.get("pid") and process_identity(int(started["pid"])) is None,
+                "startup process termination is not proven")
+        return {"pid": started["pid"], "started": "terminated-launch:" + attempt, "launch_attempt": attempt, "effort": None, "terminal": terminal}
+
+    def scaffolding(self, binding):
+        backup = self.team_root(binding["team"]) / "workers" / binding["worker"] / "worktree-root-agents.json"
+        if not backup.is_file():
+            return {}
+        data = json.loads(backup.read_text())
+        require(Path(data["worktreePath"]).resolve() == Path(binding["workspace"]), "native worktree overlay belongs to a different workspace")
+        expected = digest(data["installedContent"].encode())
+        require(file_hash(Path(binding["workspace"]), "AGENTS.md") == expected, "native worktree overlay changed")
+        return {"AGENTS.md": expected}
+
+    def process(self, binding):
+        directory = self.team_root(binding["team"]) / "workers" / binding["worker"] / "launch-attempts"
+        current = json.loads((directory / "current.json").read_text())
+        attempt = current["attempt_id"]
+        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", attempt)), "invalid launch attempt")
+        started = json.loads((directory / attempt / "provider-started.json").read_text())
+        root = int(started["pid"])
+        if sys.platform == "darwin":
+            # Native provider-started identifies the containment supervisor,
+            # not necessarily the actual Codex child. The kit shim works in
+            # seatbelt, where setuid /bin/ps is unavailable.
+            helper = Path.home() / ".local/omc-worker-bin/ps"
+            inspection = ([str(helper), "--omc-ancestors", str(os.getpid()), str(root)]
+                          if os.environ.get("OMC_TEAM_WORKER") else [str(helper), "--omc-descendants", str(root)])
+            processes = json.loads(run(inspection, self.leader, text=True).stdout)
+        else:
+            lines = run(["ps", "-axo", "pid=,ppid=,args="], self.leader, text=True).stdout.splitlines()
+            rows = [line.strip().split(None, 2) for line in lines]
+            owned = {root}
+            for _ in range(64):
+                found = {int(row[0]) for row in rows if len(row) == 3 and int(row[1]) in owned}
+                if found <= owned: break
+                owned |= found
+            processes = [{"pid": int(row[0]), "argv": row[2].split(), "started": process_identity(int(row[0]))}
+                         for row in rows if len(row) == 3 and int(row[0]) in owned]
+        matches = []
+        for process in processes:
+            argv = process["argv"]
+            if not argv or Path(argv[0]).name != "codex":
+                continue
+            efforts = re.findall(r'model_reasoning_effort=["\x27]?(medium|high|xhigh|max)\b', " ".join(argv))
+            if efforts == [PROFILES[binding["profile"]]]:
+                matches.append(process)
+        require(len(matches) == 1, "effective worker effort unavailable, ambiguous or mismatched")
+        process = matches[0]
+        return {"pid": process["pid"], "started": process["started"], "launch_attempt": attempt,
+                "supervisor_pid": root, "effort": PROFILES[binding["profile"]]}
+
+    def stopped(self, process):
+        result = subprocess.run(["ps", "-p", str(process["pid"]), "-o", "lstart="], capture_output=True, text=True)
+        return result.returncode == 1 or (result.returncode == 0 and result.stdout.strip() != process["started"])
+
+
+class Ledger:
+    def __init__(self, root, native):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.native = native
+        self.db = sqlite3.connect(self.root / "steps.sqlite3", timeout=10, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS steps (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, work_id TEXT, revision INTEGER, at TEXT, operation TEXT, body TEXT);
+        CREATE TABLE IF NOT EXISTS bindings (team TEXT, task TEXT, work_id TEXT, PRIMARY KEY(team,task));
+        """)
+
+    @contextmanager
+    def transaction(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def read(self, work_id):
+        row = self.db.execute("SELECT body FROM steps WHERE id=?", (work_id,)).fetchone()
+        require(row is not None, "unknown work_id")
+        return json.loads(row[0])
+
+    def all(self):
+        return [json.loads(row[0]) for row in self.db.execute("SELECT body FROM steps ORDER BY id")]
+
+    def save(self, s, op):
+        s["revision"] += 1
+        s["updated_at"] = stamp()
+        body = json.dumps(s, sort_keys=True)
+        self.db.execute("INSERT INTO steps VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,body=excluded.body",
+                        (s["work_id"], s["revision"], body))
+        self.db.execute("INSERT INTO events(work_id,revision,at,operation,body) VALUES(?,?,?,?,?)",
+                        (s["work_id"], s["revision"], s["updated_at"], op, body))
+        return s
+
+    def actor(self, s=None, leader=False):
+        identity = os.environ.get("OMC_TEAM_WORKER", "")
+        if leader:
+            require(not identity, "leader operation cannot be performed by a worker")
+        else:
+            b = s["binding"]
+            require(identity == f'{b["team"]}/{b["worker"]}', "operation requires the bound worker identity")
+
+    def current(self, s):
+        task = self.native.task(s["binding"])
+        claim = task.get("claim") or {}
+        require(task["status"] == "in_progress" and claim.get("owner") == s["binding"]["worker"], "native claim not active")
+        require(digest(claim.get("token", "").encode()) == s.get("claim", {}).get("token_hash"), "stale claim generation; reconcile/reclaim first")
+        require(datetime.fromisoformat(claim["leased_until"].replace("Z", "+00:00")) > datetime.now(timezone.utc), "native claim expired; use recovery")
+        return task
+
+    def workspace(self, s):
+        return Path(s.get("binding", {}).get("workspace", s["contract"]["workspace"]))
+
+    def contract_ok(self, s):
+        root = self.workspace(s)
+        require(all(any(p == scope or p.startswith(scope + "/") for scope in s["contract"]["scope"])
+                    for p in changed_files(root) - set(s.get("scaffolding", {}))), "workspace changes exceed registered scope")
+        require(all(file_hash(root, p) == h for p,h in s.get("scaffolding", {}).items()), "native worktree scaffolding changed")
+        require(all(file_hash(root, p) == h for p, h in s["contract"]["acceptance_hashes"].items()),
+                "fixed acceptance changed; restore it before checking or completing")
+
+    def checkpoint(self, s, label):
+        root = self.workspace(s)
+        folder = self.root / "evidence" / s["work_id"] / uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        (folder / "tracked.patch").write_bytes(git(root, "diff", "HEAD", "--binary"))
+        (folder / "status.txt").write_bytes(git(root, "status", "--porcelain=v1"))
+        # Preserve new source files too; git diff alone drops these.
+        for name in git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
+            if not name:
+                continue
+            p = root / os.fsdecode(name)
+            if Path(os.fsdecode(name)).parts[0] in {".omc", ".git"}:
+                continue
+            require(p.is_file() and not p.is_symlink(), "checkpoint cannot retain nonregular untracked file")
+            dest = folder / "untracked" / os.fsdecode(name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(p.read_bytes())
+        (folder / "record.json").write_text(json.dumps({"label": label, "step": s}, indent=2))
+        return str(folder)
+
+    def register(self, args):
+        self.actor(leader=True)
+        work_id = args["work_id"]
+        require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", work_id)), "invalid work_id")
+        root = Path(args["workspace"]).resolve(strict=True)
+        require(git(root, "rev-parse", "--show-toplevel").decode().strip() == str(root), "workspace must be Git root")
+        scope = safe_paths(args["scope"])
+        files = safe_paths(args["acceptance_files"])
+        argv = args["acceptance_argv"]
+        require(isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv), "acceptance_argv must be a nonempty argv array")
+        require(not changed_files(root), "register from a clean isolated baseline")
+        require(args.get("brief") and args.get("rollback"), "brief and rollback procedure required")
+        require(args.get("external_effects") == [], "this gate supports repository-only reversible steps; external effects require a separate workflow")
+        contract = {k: args[k] for k in ("brief", "rollback", "external_effects", "acceptance_argv")}
+        contract.update(workspace=str(root), scope=scope, baseline=git(root, "rev-parse", "HEAD").decode().strip(),
+                        repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
+                        acceptance_hashes={p: file_hash(root, p) for p in files}, timeout_seconds=int(args.get("timeout_seconds", 300)))
+        require(1 <= contract["timeout_seconds"] <= 900, "acceptance timeout must be 1..900 seconds")
+        with self.transaction():
+            require(not self.db.execute("SELECT 1 FROM steps WHERE id=?", (work_id,)).fetchone(), "work_id already exists; resume its journal")
+            for other in self.all():
+                if other["phase"] == "completed" or other["contract"]["repository"] != contract["repository"]:
+                    continue
+                require(not any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for a in scope for b in other["contract"]["scope"]), "scope overlaps existing logical work; resume that work_id")
+            s = {"work_id": work_id, "revision": 0, "contract": contract, "phase": "registered", "attempt": 0, "history": []}
+            return self.save(s, "register")
+
+    def execute(self, op, args):
+        if op == "register":
+            return self.register(args)
+        if op == "status":
+            return self.read(args["work_id"]) if args.get("work_id") else self.all()
+        native_intent = None
+        check = False
+        with self.transaction():
+            s = self.read(args["work_id"])
+            require(args.get("revision") == s["revision"], f'stale revision; read status (current {s["revision"]})')
+            require(not s.get("pending") or op in {"reconcile", "cancel-check"}, "native transition/check uncertain; reconcile before proceeding")
+            if op == "bind":
+                self.actor(leader=True)
+                require(s["phase"] in {"registered", "failed"}, "step already bound or completed")
+                require(s["attempt"] < 2, "two-attempt budget exhausted")
+                if s["phase"] == "failed":
+                    require(s.get("process") and self.native.stopped(s["process"]), "old worker still live or identity unknown")
+                    require(args.get("recovery"), "rollback or retained-partial-change evidence required")
+                    s["history"].append({k: s.get(k) for k in ("binding", "claim", "process", "failure", "checkpoint", "attempt")})
+                profile = args["profile"]
+                require(profile in PROFILES, "only medium or high implementation profiles are allowed")
+                require(profile != "omc-routine" or args.get("exception_reason"), "high requires a logged reason")
+                if s["attempt"] and profile != s["binding"]["profile"]:
+                    require(profile == "omc-routine" and s["failure"]["class"] == "reasoning", "only reasoning failures justify raising effort")
+                workspace = Path(args["workspace"]).resolve(strict=True)
+                require(git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip() == s["contract"]["repository"], "binding is outside registered repository")
+                require(git(workspace, "rev-parse", "HEAD").decode().strip() == s["contract"]["baseline"], "binding baseline differs from fixed contract")
+                b = {k: args[k] for k in ("team", "task", "worker", "profile")}
+                require(bool(re.fullmatch(r"worker-\d+", b["worker"])), "invalid worker")
+                b.update(workspace=str(workspace), exception_reason=args.get("exception_reason"), recovery=args.get("recovery"))
+                task = self.native.task(b)
+                require(task["status"] == "pending" and not task.get("claim"), "native task is already claimed or terminal")
+                self.db.execute("INSERT INTO bindings VALUES(?,?,?)", (b["team"], b["task"], s["work_id"]))
+                s.update(scaffolding=self.native.scaffolding(b), binding=b, phase="bound", attempt=s["attempt"] + 1, claim=None, proof=None, request=None, decision=None, needs_retry=False)
+                self.contract_ok(s)
+            elif op == "startup-failed":
+                self.actor(leader=True)
+                require(s["phase"] == "bound", "startup retirement requires an unclaimed binding")
+                task = self.native.task(s["binding"])
+                require(task["status"] == "pending" and not task.get("claim"), "native task has already advanced")
+                require(args.get("evidence"), "startup failure evidence required")
+                s["process"] = self.native.startup_failure(s["binding"])
+                s["failure"] = {"class": "environment", "evidence": args["evidence"], "before_claim": True}
+                s["checkpoint"] = self.checkpoint(s, "startup-failed")
+                s["phase"] = "failed"
+            elif op == "adopt":
+                self.actor(leader=True)
+                require(s.get("binding") and s["phase"] != "completed" and s["attempt"] < 2, "no recoverable attempt budget")
+                require(s.get("process") and self.native.stopped(s["process"]), "old worker still live")
+                require(args.get("recovery") and args.get("failure_class") in CLASSES, "recovery evidence and failure classification required")
+                b = dict(s["binding"], worker=args["worker"], profile=args["profile"])
+                require(b["profile"] != "omc-routine" or args.get("exception_reason"), "high recovery requires a logged reason")
+                b["exception_reason"] = args.get("exception_reason")
+                require(b["profile"] in PROFILES, "unsupported recovery profile")
+                if b["profile"] != s["binding"]["profile"]:
+                    require(b["profile"] == "omc-routine" and args["failure_class"] == "reasoning", "only reasoning failures justify raising effort")
+                task = self.native.task(b)
+                claim = task.get("claim") or {}
+                adoption = task.get("recovery_adoption") or {}
+                require(task["status"] == "in_progress" and claim.get("owner") == b["worker"] and adoption.get("replacement_worker") == b["worker"], "native authenticated recovery adoption required")
+                observed = self.native.process(b)
+                require(claim.get("launch_attempt_id") == observed["launch_attempt"], "recovery launch identity differs")
+                s["history"].append({"attempt": s["attempt"], "binding": s["binding"], "claim": s.get("claim"), "checkpoint": s.get("checkpoint"), "recovery": args["recovery"], "failure_class": args["failure_class"]})
+                s.update(binding=b, process=observed, attempt=s["attempt"] + 1, phase="claimed", proof=None, request=None, decision=None, needs_retry=False,
+                         claim={"version": task["version"], "token_hash": digest(claim["token"].encode())})
+                self.current(s)
+                self.contract_ok(s)
+            elif op == "claim":
+                self.actor(s)
+                require(s["phase"] in {"bound", "released"}, "claim already active or step terminal")
+                require(isinstance(args.get("expected_version"), int) and args["expected_version"] >= 1, "expected_version is required")
+                s["process"] = self.native.process(s["binding"])
+                b = s["binding"]
+                native_intent = {"operation": "claim-task", "args": {"team_name": b["team"], "task_id": b["task"], "worker": b["worker"], "expected_version": args["expected_version"]}}
+            elif op == "reconcile":
+                self.actor(leader=True)
+                require(s.get("pending"), "nothing to reconcile")
+                require(process_identity(s["pending"]["pid"]) != s["pending"]["started"], "original dispatcher is still live; wait for it")
+                require(s["pending"]["operation"] != "check", "interrupted acceptance must be cancelled with cancel-check, then rerun")
+                return self.reconcile_locked(s)
+            elif op == "cancel-check":
+                self.actor(leader=True)
+                require(s.get("pending", {}).get("operation") == "check", "no interrupted check")
+                require(process_identity(s["pending"]["pid"]) != s["pending"]["started"], "check runner still live")
+                child = s["pending"].get("child")
+                require(child is None or process_identity(child["pid"]) != child["started"], "acceptance process still live")
+                s.update(pending=None, proof=None)
+            else:
+                require(s["phase"] not in {"registered", "bound", "released", "failed", "completed"}, "operation requires claimed step")
+                task = self.current(s)
+                if op == "request":
+                    self.actor(s)
+                    require(s["phase"] in {"claimed", "working", "held", "accepted"}, "a request or decision is already outstanding")
+                    require(args["kind"] in {"consult", "step_ready"}, "invalid request kind")
+                    require(args.get("evidence"), "request evidence required")
+                    s.update(phase="awaiting_lead", request={"id": uuid.uuid4().hex, "kind": args["kind"], "evidence": args["evidence"], "at": stamp()}, decision=None, proof=None)
+                    s["checkpoint"] = self.checkpoint(s, args["kind"])
+                elif op == "progress":
+                    self.actor(s)
+                    require(args.get("evidence"), "progress evidence required")
+                    s["progress"] = {"evidence": args["evidence"], "at": stamp()}
+                    s["activity"] = None
+                    if args.get("command_pid"):
+                        pid = int(args["command_pid"])
+                        seconds = int(args.get("expected_seconds", 300))
+                        require(1 <= seconds <= 900 and descendant(pid, s["process"]["pid"]), "command must belong to the bound worker and have a bounded duration")
+                        identity = process_identity(pid)
+                        require(identity is not None, "reported command is not live")
+                        s["activity"] = {"pid": pid, "started": identity, "expected_until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()}
+                elif op == "check":
+                    self.actor(leader=True)
+                    require(s["phase"] == "awaiting_lead" and s["request"]["kind"] == "step_ready", "acceptance requires step_ready")
+                    require(not s.get("needs_retry"), "failed check needs a classified revise before another acceptance run")
+                    self.contract_ok(s)
+                    s["check_tree"] = tree_hash(self.workspace(s))
+                    s["pending"] = {"operation": "check", "id": uuid.uuid4().hex, "pid": os.getpid(), "started": process_identity(os.getpid())}
+                    check = True
+                elif op == "decide":
+                    self.actor(leader=True)
+                    require(s["phase"] == "awaiting_lead" and args["request_id"] == s["request"]["id"], "stale request")
+                    choice = args["decision"]
+                    require(choice in {"continue", "revise", "hold", "finish"}, "invalid decision")
+                    require(all(args.get(k) for k in ("reason", "next_action", "expected_proof")), "decision needs reason, bounded action and expected proof")
+                    if choice == "finish":
+                        self.valid_proof(s)
+                    if choice == "revise":
+                        require(s["attempt"] < 2, "two-attempt budget exhausted; hold or fail")
+                        require(args.get("failure_class") in CLASSES and args.get("recovery"), "retry needs failure classification and recovery evidence")
+                        s["history"].append({"attempt": s["attempt"], "failure_class": args["failure_class"], "reason": args["reason"], "recovery": args["recovery"], "checkpoint": s["checkpoint"], "proof": s.get("proof")})
+                        s["attempt"] += 1
+                        s["proof"] = None
+                        s["needs_retry"] = False
+                    require(choice != "continue" or not s.get("needs_retry"), "failed acceptance requires classified revise or hold")
+                    s.update(phase="awaiting_ack", decision={**{k: args[k] for k in ("decision", "reason", "next_action", "expected_proof", "request_id")}, "id": uuid.uuid4().hex, "at": stamp()})
+                elif op == "ack":
+                    self.actor(s)
+                    require(s["phase"] == "awaiting_ack" and args["decision_id"] == s["decision"]["id"], "stale or duplicate decision acknowledgement")
+                    s["decision"]["ack_at"] = stamp()
+                    s["phase"] = {"hold": "held", "finish": "accepted"}.get(s["decision"]["decision"], "working")
+                elif op in {"complete", "fail", "release"}:
+                    self.actor(s)
+                    if op == "complete":
+                        require(s["phase"] == "accepted", "finish decision must be acknowledged before completion")
+                        self.valid_proof(s)
+                    if op == "fail":
+                        require(args.get("failure_class") in CLASSES and args.get("evidence"), "failure classification and evidence required")
+                        s["failure"] = {"class": args["failure_class"], "evidence": args["evidence"]}
+                    s["checkpoint"] = self.checkpoint(s, op)
+                    b = s["binding"]
+                    params = {"team_name": b["team"], "task_id": b["task"], "claim_token": task["claim"]["token"]}
+                    if op == "release":
+                        params["worker"] = b["worker"]
+                        native_intent = {"operation": "release-task-claim", "args": params}
+                    else:
+                        params.update({"from": "in_progress", "to": "completed" if op == "complete" else "failed"})
+                        params["result" if op == "complete" else "error"] = json.dumps({"work_id": s["work_id"], "attempt": s["attempt"], "evidence": s["checkpoint"]})
+                        if op == "complete":
+                            # Native broad-task completion parses this line from
+                            # terminal result text. B forbids nested delegation;
+                            # preserve its explicit skip justification rather
+                            # than losing it inside a JSON-only checkpoint link.
+                            params["result"] += "\nVerification: fixed independent acceptance passed; unchanged source and check hashes verified."
+                            params["result"] += "\nSubagent skip reason: B worker protocol forbids nested subagents; the bounded implementation uses one bound worker and independent lead acceptance."
+                        native_intent = {"operation": "transition-task-status", "args": params}
+                else:
+                    raise GateError(f"unknown step operation: {op}")
+            if native_intent:
+                s["pending"] = {**native_intent, "id": uuid.uuid4().hex, "pid": os.getpid(), "started": process_identity(os.getpid()), "before": self.native.task(s["binding"])}
+            self.save(s, op + ("-intent" if native_intent or check else ""))
+        if native_intent:
+            # Intent is durable before dispatch. A crash/error leaves it pending.
+            self.native.api(native_intent["operation"], native_intent["args"])
+            with self.transaction():
+                s = self.read(s["work_id"])
+                return self.reconcile_locked(s)
+        if check:
+            return self.check(s)
+        return s
+
+    def valid_proof(self, s):
+        self.contract_ok(s)
+        require((s.get("proof") or {}).get("ok") is True, "passing independent acceptance required")
+        require(s["proof"]["tree"] == tree_hash(self.workspace(s)), "workspace changed after acceptance; request a new check")
+
+    def reconcile_locked(self, s):
+        pending = s["pending"]
+        task = self.native.task(s["binding"])
+        if task == pending.get("before"):
+            s["pending"] = None
+            return self.save(s, "native-no-change")
+        if pending["operation"] == "claim-task":
+            claim = task.get("claim") or {}
+            # Only accept the one generation following the recorded expected version.
+            require(task["status"] == "in_progress" and task["version"] == pending["args"]["expected_version"] + 1
+                    and claim.get("owner") == s["binding"]["worker"], "uncertain claim; native readback does not match intent")
+            s.update(claim={"version": task["version"], "token_hash": digest(claim["token"].encode())}, phase="claimed", request=None, decision=None, proof=None)
+        else:
+            status = "pending" if pending["operation"] == "release-task-claim" else pending["args"]["to"]
+            require(task["status"] == status and not task.get("claim"), "uncertain transition; native readback does not match intent")
+            s["phase"] = "released" if status == "pending" else status
+        s["pending"] = None
+        return self.save(s, "native-confirmed")
+
+    def check(self, s):
+        folder = Path(s["checkpoint"])
+        output = folder / ("acceptance-" + s["pending"]["id"] + ".txt")
+        started = time.monotonic()
+        with output.open("wb") as handle:
+            child = subprocess.Popen(s["contract"]["acceptance_argv"], cwd=self.workspace(s), stdout=handle,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+            with self.transaction():
+                latest = self.read(s["work_id"])
+                latest["pending"]["child"] = {"pid": child.pid, "started": process_identity(child.pid)}
+                s = self.save(latest, "check-started")
+            try:
+                rc = child.wait(timeout=s["contract"]["timeout_seconds"])
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+                rc = 124
+        with self.transaction():
+            latest = self.read(s["work_id"])
+            require(latest["revision"] == s["revision"], "step changed during acceptance")
+            unchanged = tree_hash(self.workspace(s)) == s["check_tree"]
+            self.contract_ok(s)
+            latest.update(proof={"ok": rc == 0 and unchanged, "returncode": rc, "tree": s["check_tree"], "unchanged": unchanged,
+                                 "output": str(output), "seconds": time.monotonic() - started, "at": stamp()}, pending=None, needs_retry=rc != 0 or not unchanged)
+            return self.save(latest, "check-result")
+
+    def gate_native(self, op, args):
+        row = self.db.execute("SELECT work_id FROM bindings WHERE team=? AND task=?", (args.get("team_name"), args.get("task_id"))).fetchone()
+        require(row is not None, "B lifecycle requires step register/bind before claiming; use step status")
+        s = self.read(row[0])
+        if op == "claim-task":
+            require(args.get("worker") == s["binding"]["worker"], "different worker cannot claim this binding")
+            return self.execute("claim", {"work_id": s["work_id"], "revision": s["revision"], "expected_version": args.get("expected_version")})
+        raise GateError("B completion/failure/release requires step complete/fail/release with revision; native task API remains the underlying authority")
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv == ["step", "help"]:
+        print((HERE / "STEP_PROTOCOL.md").read_text())
+        return 0
+    critical = len(argv) > 2 and argv[:2] == ["team", "api"] and argv[2] in {"claim-task", "transition-task-status", "release-task-claim"}
+    if not critical and (not argv or argv[0] != "step"):
+        os.execv(NODE, [NODE, str(HERE / "bridge/cli.cjs"), *argv])
+    parser = argparse.ArgumentParser(description="Durable B step workflow; see STEP_PROTOCOL.md")
+    parser.add_argument("family")
+    parser.add_argument("operation")
+    if critical:
+        argv = ["step", argv[2], *argv[3:]]
+    parser.add_argument("--input", default="{}")
+    parser.add_argument("--json", action="store_true")
+    parsed = parser.parse_args(argv)
+    try:
+        args = json.loads(parsed.input)
+        leader = Path(os.environ.get("OMC_TEAM_LEADER_CWD") or os.getcwd())
+        native = Native(leader)
+        ledger = Ledger(native.team_root("pair-ledger").parent.parent / "pair-ledger", native)
+        result = ledger.gate_native(parsed.operation, args) if critical else ledger.execute(parsed.operation, args)
+        print(json.dumps({"ok": True, "data": result}))
+        return 0
+    except (GateError, KeyError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+        print(json.dumps({"ok": False, "error": str(error)}))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

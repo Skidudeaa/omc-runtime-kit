@@ -24,6 +24,7 @@ RELEASE_MARKER = DEFAULT_LOCK.with_name("release-in-progress.json")
 WORKER_PROFILE_HELPER = Path("@@WORKER_HELPER@@")
 WORKER_MODEL = "gpt-6-astra"
 LEAD_MODEL = "claude-fable-5-1[1m]"
+PROFILE_EFFORTS = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
 
 
 def run(args: list[str], env: dict[str, str] | None = None) -> str:
@@ -76,7 +77,7 @@ def wrapper_target(source: str) -> tuple[str, Path, bool]:
     raise RuntimeError("Cannot identify the installed worker wrapper target assignment")
 
 
-def wrapper_probe(wrapper: Path, env: dict[str, str]) -> dict[str, Any]:
+def wrapper_probe(wrapper: Path, env: dict[str, str], profile: str = "omc-worker") -> dict[str, Any]:
     """Exercise the actual wrapper text with an inert executable substituted for REAL."""
     source = wrapper.read_text()
     with tempfile.TemporaryDirectory(prefix="omc-check-") as directory:
@@ -96,6 +97,7 @@ def wrapper_probe(wrapper: Path, env: dict[str, str]) -> dict[str, Any]:
         # The inert probe is not a worker in the caller's live team.
         for key in ("OMC_TEAM_STATE_ROOT", "OMC_TEAM_LEADER_CWD", "OMC_CODEX_WORKER_PROFILE"):
             worker_env.pop(key, None)
+        worker_env["OMC_CODEX_WORKER_PROFILE"] = profile
         return json.loads(run([sys.executable if is_python else "/bin/sh", str(probe),
                                "--dangerously-bypass-approvals-and-sandbox",
                                "--model", WORKER_MODEL, "--version"], worker_env))
@@ -205,38 +207,74 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     for value in ("features.hooks=false", "features.plugin_hooks=false", "features.plugins=false",
                   "features.skill_search=false", "features.skill_mcp_dependency_install=false",
                   "skills.include_instructions=false", "skills.bundled.enabled=false", "disable_paste_burst=true",
+                  "check_for_update_on_startup=false",
                   "tui.disable_paste_burst=true", "shell_environment_policy.inherit=all"):
         check(value in args, f"Wrapper startup safeguard missing: {value}", failures)
+    profile_efforts: dict[str, str] = {}
+    for name, effort in PROFILE_EFFORTS.items():
+        profile_probe = probe if name == "omc-worker" else wrapper_probe(wrapper, env, name)
+        expected_args = [value.replace('model_reasoning_effort="high"',
+                                      f'model_reasoning_effort="{effort}"') for value in args]
+        check(profile_probe["argv"] == expected_args and profile_probe["path"] == probe["path"],
+              f"Worker profile {name} differs from its expected effort/safeguards", failures)
+        check(f'model_reasoning_effort="{effort}"' in profile_probe["argv"],
+              f"Worker profile {name} did not apply {effort} effort", failures)
+        profile_efforts[name] = effort
     # Exercise Codex itself: argv-only checks previously missed ignored overrides.
     worker_isolation = inspect_worker_isolation(worker_target, args, env)
     check(worker_isolation["automatic_skill_catalogs"] == 0,
           "Worker still receives an automatic skills catalog", failures)
     check(not worker_isolation["enabled_mcp_servers"],
           "Worker still has enabled MCP servers: " + ", ".join(worker_isolation["enabled_mcp_servers"]), failures)
+    feature_rows = run([str(worker_target), *args[:-1], "features", "list"], env).splitlines()
+    check(any(row.split()[0:1] == ["fast_mode"] and row.split()[-1:] == ["false"] for row in feature_rows),
+          "Worker Fast mode is not disabled in effective Codex features", failures)
     integrity: dict[str, Any] = {"worker_wrapper_sha256": digest(wrapper), "omc_entry_sha256": digest(Path(clis["omc"]))}
+    if sys.platform == "darwin":
+        integrity["codex_worker_sha256"] = digest(worker_target)
+        companion = worker_target.with_name("codex-code-mode-host")
+        check(companion.is_file() and not companion.is_symlink() and os.access(companion, os.X_OK),
+              "Pinned Codex code-mode host is missing, linked or not executable", failures)
+        integrity["codex_worker_companions_sha256"] = {"codex-code-mode-host": digest(companion)}
+        check("Usage: codex-code-mode-host" in run([str(companion), "--help"]),
+              "Pinned Codex code-mode host failed its startup probe", failures)
     integrity["worker_profile_helper_sha256"] = digest(WORKER_PROFILE_HELPER)
+    entry_policy = WORKER_PROFILE_HELPER.with_name("entry_policy.py")
+    integrity["entry_policy_sha256"] = digest(entry_policy)
+    global_hooks = read_object(Path.home() / ".claude/settings.json").get("hooks", {})
+    for event, mode in (("PreToolUse", "tool"), ("UserPromptSubmit", "prompt")):
+        commands = [h.get("command", "") for group in global_hooks.get(event, []) for h in group.get("hooks", [])
+                    if h.get("command", "").startswith("# omc-entry-policy")]
+        check(len(commands) == 1 and str(entry_policy) in commands[0] and commands[0].endswith(" " + mode),
+              f"OMC entry policy {event} hook is missing or points outside the pinned helper", failures)
     integrity["worker_profiles_sha256"] = {
         name: digest(Path.home() / ".codex" / f"{name}.config.toml")
-        for name in ("omc-worker", "omc-routine", "omc-review")
+        for name in PROFILE_EFFORTS
     }
     for value in ('model="gpt-6-astra"', 'model_reasoning_effort="high"',
                   'sandbox_mode="workspace-write"', 'approvals_reviewer="auto_review"',
+                  'service_tier="default"', 'features.fast_mode=false',
                   'features.chronicle=false', 'sandbox_workspace_write.writable_roots=[]'):
         check(value in args, f"Worker profile safeguard missing: {value}", failures)
     if sys.platform == "darwin":
-        check("--no-alt-screen" in args, "macOS wrapper inline terminal safeguard is missing", failures)
+        check("--no-alt-screen" not in args, "macOS worker retains stale inline startup banners", failures)
         helper = Path.home() / ".local/omc-worker-bin/ps"
         check(probe["path"].split(os.pathsep)[0] == str(helper.parent), "Worker process-identity helper is not first in PATH", failures)
         expected_start = run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())])
         check(run([str(helper), "-o", "lstart=", "-p", str(os.getpid())]) == expected_start,
               "Process-identity helper disagrees with system ps", failures)
+        owned = json.loads(run([str(helper), "--omc-ancestors", str(os.getpid()), str(os.getpid())]))
+        check(any(row["pid"] == os.getpid() and row["started"] == expected_start for row in owned),
+              "Owned process-tree inspection failed", failures)
         integrity["process_helper_sha256"] = digest(helper)
+    check('tui.alternate_screen="always"' in args and "tui.raw_output_mode=false" in args,
+          "Worker terminal can retain stale startup banners", failures)
     check(shutil.which("codex", path=probe["path"]) == str(wrapper),
           "Launch PATH selects a Codex binary that bypasses the worker wrapper; run from the configured interactive shell", failures)
     # Version strings alone cannot detect an update removing a local runtime repair.
     runtime_files = ("bridge/cli.cjs", "bridge/runtime-cli.cjs", "bridge/team-bridge.cjs",
                      "bridge/team-mcp.cjs", "bridge/mcp-server.cjs", "bridge/team.js",
-                     "dist/team/worker-bootstrap.js", "dist/lib/worktree-paths.js",
+                     "dist/team/worker-bootstrap.js", "dist/team/tmux-session.js", "dist/lib/worktree-paths.js",
                      "dist/cli/commands/team.js", "dist/cli/index.js", "dist/cli/launch.js",
                      "dist/team/model-contract.js", "dist/team/codex-queue.js",
                      "dist/team/verification-receipts.js", "dist/hud/mission-board.js",
@@ -280,6 +318,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         "versions": versions,
         "config": {"lead_model": lead_model, "worker_model": config.get("model"),
                    "lead_effort_default": "high", "worker_effort_default": "high",
+                   "worker_profile_efforts": profile_efforts,
                    "direct_codex_model": direct_config.get("model"),
                    "worktree_mode": config.get("worktree"), "worker_provider": config.get("agent"),
                    "autopilot": config.get("autopilot"), "roles": config.get("roles")},

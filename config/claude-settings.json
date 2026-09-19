@@ -25,9 +25,30 @@
         "hooks": [
           {
             "type": "command",
+            "command": "# omc-entry-policy\n@@ENTRY_POLICY_COMMAND@@ prompt",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "# omc-runtime-lock-gate\nset -eu\nif [ -z \"${TMUX_PANE:-}\" ] || [ -n \"${OMC_TEAM_WORKER:-}\" ]; then exit 0; fi\nomc_session=$(tmux display-message -p -t \"$TMUX_PANE\" '#S')\ncase \"$omc_session\" in omc|omc-*) ;; *) exit 0 ;; esac\nif omc_check_output=$(PATH=\"$HOME/.local/bin:$PATH\" \"$HOME/.local/bin/omc-check\" 2>&1); then exit 0; fi\nprintf '%s' \"$omc_check_output\" | python3 -c 'import json,sys; print(json.dumps({\"continue\": False, \"stopReason\": \"OMC runtime check failed. Run omc-check and resolve or explicitly review the version lock before retrying.\\n\" + sys.stdin.read()}))'\n",
             "timeout": 15,
             "statusMessage": "Checking OMC runtime"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Skill|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "# omc-entry-policy\n@@ENTRY_POLICY_COMMAND@@ tool",
+            "timeout": 5
           }
         ]
       }

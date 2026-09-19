@@ -5,6 +5,8 @@ from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
+import re
+import subprocess
 from pathlib import Path
 import sys
 import tarfile
@@ -25,6 +27,171 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_step_ledger_grant_is_native_scoped_and_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            team = root / ".omc/state/team/example"
+            team.mkdir(parents=True)
+            env = {"OMC_TEAM_WORKER": "example/worker-1", "OMC_TEAM_LEADER_CWD": str(root), "OMC_TEAM_STATE_ROOT": str(team)}
+            with mock.patch.object(profiles, "canonical_team_state_root", return_value=team):
+                self.assertEqual(profiles.worker_state_root(env), [str(team)])
+                ledger = root / ".omc/state/pair-ledger"
+                ledger.mkdir()
+                self.assertEqual(profiles.worker_state_root(env), [str(team), str(ledger)])
+                ledger.rmdir()
+                ledger.symlink_to(root)
+                with self.assertRaisesRegex(ValueError, "real directory"):
+                    profiles.worker_state_root(env)
+
+    def test_medium_trial_profile_does_not_change_baseline_and_rejects_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            found = {"mcp_servers": [], "plugins": {}}
+            for name in profiles.PROFILES:
+                (root / f"{name}.config.toml").write_text("\n".join(profiles.assignments(profiles.profile_settings(name, found))) + "\n")
+            with mock.patch.object(profiles, "inventory", return_value=found), \
+                 mock.patch.object(profiles, "worker_state_root", return_value=[]):
+                for name, effort in {"omc-worker": "high", "omc-pair": "medium", "omc-routine": "high", "omc-review": "xhigh"}.items():
+                    env = {"PATH": "/usr/bin", "OMC_CODEX_WORKER_PROFILE": name}
+                    argv, _ = profiles.launch_args(root, root, env, ["--version"])
+                    self.assertIn(f'model_reasoning_effort="{effort}"', argv)
+                    self.assertIn('sandbox_mode="workspace-write"', argv)
+                    self.assertIn('service_tier="default"', argv)
+                    self.assertIn('features.fast_mode=false', argv)
+                    for override in (["-c", 'service_tier="fast"'], ["--enable", "fast_mode"]):
+                        with self.assertRaisesRegex(ValueError, "override is not allowed"):
+                            profiles.launch_args(root, root, env, override)
+                    with self.assertRaisesRegex(ValueError, "override is not allowed"):
+                        profiles.launch_args(root, root, env, ["-c", 'model_reasoning_effort="max"'])
+                argv, _ = profiles.launch_args(root, root, {"PATH": "/usr/bin"}, ["--version"])
+                self.assertIn('model_reasoning_effort="high"', argv)
+                path = root / "omc-pair.config.toml"
+                path.write_text(path.read_text().replace('effort="medium"', 'effort="high"'))
+                with self.assertRaisesRegex(ValueError, "differs from the enforced"):
+                    profiles.launch_args(root, root, {"OMC_CODEX_WORKER_PROFILE": "omc-pair"}, ["--version"])
+
+    def test_mac_worker_survives_app_update_and_rejects_cache_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            source = home / "app-codex"
+            source.write_bytes(b"reviewed worker")
+            source.chmod(0o755)
+            companion = source.with_name("codex-code-mode-host")
+            companion.write_bytes(b"reviewed host")
+            companion.chmod(0o755)
+            pinned = {"integrity": {"codex_worker_sha256": kit.release.sha256(source.read_bytes()),
+                "codex_worker_companions_sha256": {"codex-code-mode-host": kit.release.sha256(companion.read_bytes())}}}
+            self.assertEqual(kit.mac_worker(home, pinned, source=source), source)
+            cached = kit.mac_worker(home, pinned, capture=True, source=source)
+            self.assertNotEqual(source.stat().st_ino, cached.stat().st_ino)
+            source.write_bytes(b"updated worker")
+            companion.write_bytes(b"updated host")
+            cached_host = cached.with_name("codex-code-mode-host")
+            self.assertNotEqual(companion.stat().st_ino, cached_host.stat().st_ino)
+            self.assertEqual(cached_host.read_bytes(), b"reviewed host")
+            cached_host.chmod(0o755)
+            cached_host.write_bytes(b"tampered host")
+            with self.assertRaisesRegex(ValueError, "bytes differ"):
+                kit.mac_worker(home, pinned, source=source)
+            cached_host.write_bytes(b"reviewed host")
+            self.assertEqual(kit.mac_worker(home, pinned, source=source), cached)
+            self.assertEqual(cached.read_bytes(), b"reviewed worker")
+            cached.chmod(0o755)
+            cached.write_bytes(b"tampered worker")
+            with self.assertRaisesRegex(ValueError, "bytes differ"):
+                kit.mac_worker(home, pinned, capture=True, source=source)
+            cached.unlink()
+            with self.assertRaisesRegex(ValueError, "bytes differ"):
+                kit.mac_worker(home, pinned, capture=True, source=source)
+            cached.symlink_to(source)
+            with self.assertRaises(kit.release.ReleaseError):
+                kit.mac_worker(home, pinned, source=source)
+
+    def test_wrapper_uses_cached_worker_but_preserves_interactive_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            worker, direct, helper = (root / name for name in ("worker", "direct", "helper.py"))
+            for binary in (worker, direct):
+                binary.write_text("#!/bin/sh\nprintf '%s\\n' " + binary.name + "\n")
+                binary.chmod(0o755)
+            helper.write_text("import os, sys\nos.execv(sys.argv[3], [sys.argv[3], *sys.argv[5:]])\n")
+            ctx = {"python": sys.executable, "node": "/unused", "psPython": sys.executable,
+                   "binary": str(worker), "directBinary": str(direct)}
+            wrapper = root / "wrapper"
+            wrapper.write_bytes(kit.render("codex.sh", ctx, helper))
+            for team, expected in [("", "direct"), ("team/worker-1", "worker")]:
+                result = subprocess.run(["/bin/sh", str(wrapper), "--version"],
+                    env={"OMC_TEAM_WORKER": team}, capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_packaged_codex_readiness_ignores_historical_loading_banner(self) -> None:
+        cases = [
+            ("model: loading\nAsk Codex\nmodel: gpt-6-astra high\nAsk Codex", False),
+            ("model: gpt-6-astra high\nmodel: loading\nAsk Codex", True),
+            ("connecting to provider", True),
+            ("│ model: gpt-6-astra high │\nAsk Codex", False),
+        ]
+        for kind in ("npm", "plugin"):
+            checked = 0
+            with tarfile.open(kit.ROOT / f"vendor/omc-{kind}-5.4.0.tar.gz") as archive:
+                for entry in archive:
+                    if not entry.name.endswith((".js", ".cjs")):
+                        continue
+                    text = archive.extractfile(entry).read().decode()
+                    match = re.search(r"function paneIsBootstrapping\(captured, provider\) \{.*?\n}", text, re.S)
+                    if not match:
+                        continue
+                    script = "function paneHasClaudeStartupBanner() { return false; }\n" + match.group()
+                    script += "\nconst cases = " + json.dumps(cases) + ";\n"
+                    script += "for (const [capture, expected] of cases) { if (paneIsBootstrapping(capture, 'codex') !== expected) process.exit(1); }"
+                    script += "if (!paneIsBootstrapping(cases[0][0], 'claude')) process.exit(2);"
+                    subprocess.run(["node", "-e", script], check=True, capture_output=True)
+                    checked += 1
+            self.assertEqual(checked, 5)
+
+    def test_linux_context_uses_reviewed_clients_without_mac_process_helper(self) -> None:
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entry = root / "omc"
+            entry.write_text("reviewed Linux launcher")
+            pinned["platforms"]["linux-x86_64"]["omc_entry_sha256"] = kit.release.sha256(entry.read_bytes())
+            layout = SimpleNamespace(home=root, npm=root / "npm/oh-my-claude-sisyphus")
+            with mock.patch.object(kit.sys, "platform", "linux"), \
+                 mock.patch.object(kit.platform, "machine", return_value="x86_64"), \
+                 mock.patch.object(kit.release, "production_layout", return_value=layout), \
+                 mock.patch.object(kit, "read_json", side_effect=lambda _: copy.deepcopy(pinned)), \
+                 mock.patch.object(kit.shutil, "which", return_value=str(entry)), \
+                 mock.patch.object(kit.subprocess, "run") as subprocess_run, \
+                 mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.154.0",
+                     "codex-cli 0.154.0", "tmux 3.4", "5.4.0"]):
+                ctx = kit.context()
+                self.assertEqual(ctx["binary"], str(root / "npm/@openai/codex/bin/codex.js"))
+                self.assertIsNone(ctx["psPython"])
+                self.assertNotIn("process_helper_sha256", ctx["pinned"]["integrity"])
+                subprocess_run.assert_not_called()
+                entry.write_text("changed launcher")
+                with self.assertRaisesRegex(ValueError, "Linux OMC launcher differs"):
+                    kit.context()
+
+    def test_worker_path_shim_is_mac_only(self) -> None:
+        env = {"PATH": "/usr/local/bin:/usr/bin"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for platform in ("linux", "darwin"):
+                with mock.patch.object(profiles.sys, "platform", platform), \
+                     mock.patch.object(profiles.Path, "home", return_value=root), \
+                     mock.patch.object(profiles, "validate_profile"), \
+                     mock.patch.object(profiles, "inventory", return_value={"mcp_servers": [], "plugins": {}}), \
+                     mock.patch.object(profiles, "worker_state_root", return_value=[]):
+                    argv, result = profiles.launch_args(root, root, env, ["--version"])
+                    self.assertIn("--approve-for-me", argv)
+                    self.assertNotIn("--no-alt-screen", argv)
+                    self.assertIn('tui.alternate_screen="always"', argv)
+                    self.assertIn("tui.raw_output_mode=false", argv)
+                    self.assertEqual(result["PATH"], env["PATH"] if platform == "linux" else
+                                     str(root / ".local/omc-worker-bin") + ":" + env["PATH"])
+
     def test_maintenance_keeps_global_discovery_unless_launch_scope_is_explicit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -45,6 +212,7 @@ class KitTests(unittest.TestCase):
             self.assertFalse(settings["features"]["skill_mcp_dependency_install"])
             self.assertFalse(settings["skills"]["include_instructions"])
             self.assertFalse(settings["skills"]["bundled"]["enabled"])
+            self.assertFalse(settings["check_for_update_on_startup"])
             self.assertFalse(settings["mcp_servers"]["custom"]["enabled"])
             self.assertEqual(settings["sandbox_mode"], "workspace-write")
             for override in [["--enable", "plugins"], ["-c", "skills.include_instructions=true"]]:
@@ -119,7 +287,7 @@ class KitTests(unittest.TestCase):
 
     def test_render_handles_spaces_without_shell_interpolation(self) -> None:
         ctx = {"python": "/runtime/python3", "node": "/runtime/node", "psPython": "/path with spaces/python3",
-               "binary": "/Applications/My App/codex"}
+               "binary": "/Applications/My App/codex", "directBinary": "/Applications/Direct App/codex"}
         helper = Path("/home/user name/runtime/worker_profiles.py")
         for name in ["codex.sh", "ps.sh", "omc-check.py", "worker_profiles.py"]:
             result = kit.render(name, ctx, helper).decode()
@@ -162,6 +330,7 @@ class KitTests(unittest.TestCase):
                 with self.subTest(worker=worker), \
                      mock.patch.object(kit.sys, "platform", "darwin"), \
                      mock.patch.object(kit.platform, "machine", return_value="arm64"), \
+                     mock.patch.object(kit, "mac_worker", return_value=Path("/cached/codex")), \
                      mock.patch.object(kit.release, "production_layout", return_value=layout), \
                      mock.patch.object(kit, "read_json", return_value=copy.deepcopy(pinned)), \
                      mock.patch.object(kit.shutil, "which", return_value="/usr/bin/python3"), \

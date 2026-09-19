@@ -2,3 +2,8 @@
 __pycache__/
 *.pyc
 dist/
+
+# Local runtime telemetry and Finder metadata are not source.
+.omc/
+.DS_Store
+.pytest_cache/

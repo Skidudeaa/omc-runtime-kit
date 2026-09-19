@@ -16,7 +16,7 @@ from typing import Any
 
 
 MODEL = "gpt-6-astra"
-PROFILES = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh"}
+PROFILES = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
 DEFAULT_PROFILE = "omc-worker"
 PROFILE_ENV = "OMC_CODEX_WORKER_PROFILE"
 RUNTIME_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"
@@ -96,14 +96,17 @@ def profile_settings(name: str, found: dict[str, Any]) -> dict[str, Any]:
     settings: dict[str, Any] = {
         "model": MODEL,
         "model_reasoning_effort": PROFILES[name],
+        "service_tier": "default",
         "sandbox_mode": "workspace-write",
         "approval_policy": "on-request",
         "approvals_reviewer": "auto_review",
         "disable_paste_burst": True,
+        # Pinned workers cannot service interactive upgrade prompts during startup.
+        "check_for_update_on_startup": False,
         "notify": [],
         # Per-plugin overrides do not suppress discovery in the desktop CLI.
         # Workers receive task-specific instructions from their lead instead.
-        "features": {"hooks": False, "plugin_hooks": False, "chronicle": False,
+        "features": {"fast_mode": False, "hooks": False, "plugin_hooks": False, "chronicle": False,
                      "plugins": False, "skill_search": False,
                      "skill_mcp_dependency_install": False},
         "skills": {"include_instructions": False, "bundled": {"enabled": False}},
@@ -142,7 +145,7 @@ def assignments(settings: dict[str, Any]) -> list[str]:
 
 
 def generate(codex_home: Path, output_dir: Path) -> dict[str, Any]:
-    """Write three native overlays and a credential-free manifest to the requested directory."""
+    """Write native overlays and a credential-free manifest to the requested directory."""
     output_dir.mkdir(parents=True, exist_ok=True)
     found = inventory(codex_home)
     files: dict[str, str] = {}
@@ -248,7 +251,15 @@ def worker_state_root(env: dict[str, str]) -> list[str]:
         raise ValueError("Native OMC state root escapes its team directory")
     if not expected.is_dir() or Path(raw).resolve(strict=True) != expected.resolve(strict=True):
         raise ValueError("Worker state root is not the leader's existing canonical team directory")
-    return [str(expected.resolve(strict=True))]
+    roots = [str(expected.resolve(strict=True))]
+    # The supervised B journal is deliberately outside per-team cleanup. Its
+    # grant stays inside this leader's canonical state root, never a caller path.
+    ledger = expected.parent.parent / "pair-ledger"
+    if ledger.exists() or ledger.is_symlink():
+        if ledger.is_symlink() or not ledger.is_dir():
+            raise ValueError("Pair step ledger must be a real directory")
+        roots.append(str(ledger.resolve(strict=True)))
+    return roots
 
 
 def clean_args(args: list[str], profile: str) -> list[str]:
@@ -304,17 +315,23 @@ def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str
     validate_profile(codex_home / f"{profile}.config.toml", profile)
     task_args = clean_args(args, profile)
     settings = profile_settings(profile, inventory(codex_home, cwd))
+    # OMC reads the current tmux screen. Inline/raw mode retains a historical
+    # "model: loading" banner even after the ready prompt appears, on Mac too.
+    settings["tui"].update(alternate_screen="always", raw_output_mode=False)
     settings["sandbox_workspace_write"]["writable_roots"] = worker_state_root(env)
     # Project layers load after profiles; command-line overrides keep these pins effective.
     # Passing --profile makes Codex save project trust into that immutable preset.
     # Apply the validated preset as overrides so trust stays in the base config.
-    pinned = ["--model", MODEL, "--approve-for-me", "--no-alt-screen"]
+    pinned = ["--model", MODEL, "--approve-for-me"]
     for assignment in assignments(settings):
         pinned.extend(["-c", assignment])
     # The existing checker uses this documented unquoted spelling in its argv probe.
     pinned.extend(["-c", "shell_environment_policy.inherit=all"])
-    helper = str(Path.home() / ".local/omc-worker-bin")
-    return pinned + task_args, {**env, "PATH": helper + os.pathsep + env.get("PATH", "")}
+    worker_env = dict(env)
+    if sys.platform == "darwin":
+        helper = str(Path.home() / ".local/omc-worker-bin")
+        worker_env["PATH"] = helper + os.pathsep + env.get("PATH", "")
+    return pinned + task_args, worker_env
 
 
 def main() -> int:

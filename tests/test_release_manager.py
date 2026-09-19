@@ -214,11 +214,20 @@ class ReleaseManagerTests(unittest.TestCase):
         self.snapshot = release.RuntimeSnapshot((), (pane,))
         self.assertFalse(self.manager.check()["activationAllowed"])
 
-    def test_version_named_claude_process_remains_a_blocker(self) -> None:
+    def test_version_named_claude_in_omc_pane_remains_a_blocker(self) -> None:
         self.snapshot = release.RuntimeSnapshot((release.Process(9999, 5, "/Users/example/.local/share/claude/versions/2.1.274"),),
-                                               (release.Pane("work", "%1", 9999, False, "2.1.274", "/repo"),))
+                                               (release.Pane("omc-work", "%1", 9999, False, "2.1.274", "/repo"),))
         self.prepare()
         self.assertFalse(self.manager.check()["activationAllowed"])
+
+    def test_standalone_claude_does_not_block_shared_runtime_but_blocks_project_launch(self) -> None:
+        for command in ("claude", "/Users/example/.local/share/claude/versions/2.1.274"):
+            snapshot = release.RuntimeSnapshot((release.Process(9999, 5, command),), ())
+            self.assertEqual(release.runtime_blockers(self.layout, self.project, snapshot, team_roots=set()), [])
+            self.assertTrue(release.runtime_blockers(self.layout, self.project, snapshot, team_roots=set(),
+                                                     include_unmanaged_agents=True))
+        snapshot = release.RuntimeSnapshot((release.Process(9999, 5, "node /runtime/bridge/runtime-cli.cjs"),), ())
+        self.assertTrue(release.runtime_blockers(self.layout, self.project, snapshot, team_roots=set()))
 
     def test_failed_runtime_inspection_is_not_permission_to_activate(self) -> None:
         def unavailable() -> object:

@@ -1,0 +1,590 @@
+--- a/src/team/worker-bootstrap.ts
++++ b/src/team/worker-bootstrap.ts
+@@ -102,6 +102,9 @@
+     'Resume only from this owner-provided safe boundary; do not claim the task again or alter its lifecycle ownership.',
+     `Checkpoint payload: \`${JSON.stringify(instruction.resumePayload)}\``,
+     `Before a risky boundary and before yielding, publish the next authenticated checkpoint: \`${checkpoint}\`.`,
++    ...(process.env.OMC_PAIR_ACTIVE === '1' ? [
++      'Supervised B continuation: earlier decisions belong to the old claim generation. Report the adopted task version and saved boundary to leader-fixed, then request a new correlated decision before further implementation. Keep the CLI alive while awaiting it.',
++    ] : []),
+   ].join('\n');
+ }
+ 
+@@ -133,7 +136,7 @@
+       return [
+         '### Agent-Type Guidance (codex)',
+         `- Prefer short, explicit \`${teamApiCommand} ... --json\` commands and parse outputs before next step.`,
+-        '- If a command fails, report the exact stderr to leader-fixed before retrying.',
++        '- For an unexpected command failure, make one short diagnostic attempt, then consult the leader before choosing another repair approach. Include concrete stderr with secrets redacted.',
+         `- You MUST run \`${claimTaskCommand}\` before starting work and \`${transitionTaskStatusCommand}\` when done.`,
+       ].join('\n');
+     case 'gemini':
+@@ -208,6 +211,7 @@
+     ? sanitizedTasks.map(t => `- **Task ${t.id}**: ${t.subject}\n  Description: ${t.description}\n  Status: pending`).join('\n')
+     : '- No tasks assigned yet. Check your inbox for assignments.';
+   const cursorReviewer = agentType === 'cursor' && reviewerRole === true;
++  const supervisedCodex = agentType === 'codex';
+   const mandatoryWorkflow = cursorReviewer
+     ? [
+       'You MUST complete the reviewer steps below. Do NOT skip any step.',
+@@ -233,7 +237,9 @@
+       '4. **Transition** the task status (REQUIRED before exit):',
+       `   - On success: \`${completeTaskCommand}\``,
+       `   - On failure: \`${failTaskCommand}\``,
+-      '5. **Keep going after replies**: ACK/progress messages are not a stop signal. Keep executing your assigned or next feasible work until the task is actually complete or failed, then transition and exit.',
++      supervisedCodex
++        ? '5. **Work in approved steps**: routine progress permits continued work only inside the approved step. A consultation or step-ready report requires a matching leader decision before proceeding. Yielding a turn is not exiting the CLI or completing the task.'
++        : '5. **Keep going after replies**: ACK/progress messages are not a stop signal. Keep executing your assigned or next feasible work until the task is actually complete or failed, then transition and exit.',
+     ].join('\n');
+ 
+   return `# Team Worker Protocol
+@@ -253,6 +259,46 @@
+ - While a task is claimed, publish an authenticated checkpoint before a risky operation, before handoff, and before stopping: \`${checkpointTaskCommand}\`.
+ - The resume payload must describe a completed safe boundary and the exact next action; never include credentials or future recovery IDs.
+ - Checkpoint publication is worker guidance only. Recovery activation is enforced by the runtime wrapper, not by prompt compliance.
++${supervisedCodex ? `
++## Supervised Collaboration — B (omc-pair)
++The Fable lead owns overall direction; you own evidence and implementation within the approved step.
++Step lifecycle and acceptance are gated. This is not a per-tool enforcement gate.
++
++### Start and checkpoints
++- Claim, send startup ACK, and gather a short read-only orientation. Before substantial implementation, send a consultation with your understanding, evidence, proposed first step, and expected proof.
++- Aim for a meaningful exchange every 2–3 minutes of useful work, checking at safe tool boundaries. Report a known long-running command and expected duration before starting; do not interrupt it merely to satisfy a timer.
++- Check your mailbox at each safe boundary. A progress report is evidence plus the next action within approved scope, not permission for every mechanical edit.
++- A material obstacle, contradicted assumption, cross-worker conflict, or scope/architecture change requires consultation immediately. Do not try a chain of speculative fixes.
++
++### Two-strike cap (hard stop)
++- You get at most TWO attempts at any one micro-problem (a failing assertion, a flaky command, a formatting fight, a parse error). If both fail, a third attempt in this step is forbidden. Consult instead, with a blocked_record: {"blocked_at":"<exact thing>","attempts":["<method 1 + result>","<method 2 + result>"],"cost_so_far":"<minutes>"}. Leave it broken and stop.
++- No third attempt is allowed in the durable step budget, even across teams. Hold or fail when it is exhausted.
++- Hyper-focus destroys your sense of whether the next attempt is worth it; the cap exists so that judgment is made outside your head. Do not "just try one more thing".
++
++### Definition of done
++- Every step has a named done-artifact from the lead (a specific file, assertion, ranked list, reproduction, or measurement). When that artifact exists, the step is finished: send step_ready and stop. No unauthorized polishing, refactoring, or side quests.
++- If your brief lacks a concrete done-artifact ("investigate", "clean up", "optimize", "diagnose" with no stopping point), do not start. Consult first and ask the lead to name the artifact.
++
++### External check-ins
++- An external throttle may send you {"kind":"throttle_checkin",...}. It is not optional. At your next safe boundary reply with kind "progress" (evidence since last report, current hypothesis, remaining attempts under the cap) or, if you are past the cap or the thread is not converging, kind "consult". Then continue only within approved scope. A long-running command you already announced does not need interrupting; say so in the reply.
++
++### Authoritative durable step commands
++Read STEP_PROTOCOL.md beside the runtime (bin/../STEP_PROTOCOL.md) before claiming. The B gate takes precedence over generic native lifecycle examples elsewhere in this overlay.
++Use the supplied B CLI with step status/request/ack/claim/complete/fail/release. Lead registers and binds a work_id before claiming; wait for binding if the native task already exists but is not enrolled. Include work_id and the exact latest revision on each mutation. Native claim_version and ledger revision are separate counters.
++Claim with expected_version from native read-task. Before implementation, step request kind consult with evidence, then notify leader-fixed through native send-message. Read the ledger decision and step ack its decision_id before acting. The successful ack is the authoritative decision_ack. Reject pre-reclaim replies; silence is not authorization.
++When the bounded artifact exists, step request kind step_ready. Lead runs the fixed independent acceptance check through step check, then step decide finish. Worker must step ack before step complete. Do not edit acceptance files or anything outside registered scope. Source edits after acceptance invalidate proof.
++Mailbox notifications may include {"work_id":"<id>","reply_to":"<outstanding request message_id>"}; they never replace the ledger. Poll step status as well as mailboxes, so uncertain notification delivery cannot hide a decision.
++Use step fail with failure_class and evidence for a failed attempt. Use step release for voluntary release. Both delegate to native OMC; do not call transition-task-status directly. A failed check requires classified revise, which consumes the next attempt; no private third attempt or new work_id workaround.
++
++### Pause without abandoning work
++- On consult or step_ready, save a safe recovery checkpoint, write worker state "blocked" with reason "awaiting_leader_decision", current_task_id, exact launch_attempt_id, and fresh updated_at, then yield the model turn. Keep the interactive Codex process alive; do not type /exit.
++- Do not perform edits or new speculative probes on the paused branch. You may inspect the mailbox, status, and claim deadline. Do not mark the task failed/completed merely because you are waiting.
++- If wake-up delivery is uncertain, use mailbox-list with include_delivered:false. Poll in short returning calls (at most 5 seconds per wait), not one long hidden shell loop. One reminder may reference the same request ID; do not create duplicate outstanding consultations.
++- Claims expire after 15 minutes. Heartbeats and checkpoints do NOT renew them. Check leased_until; when less than two minutes remain and no timely continuation is available, publish a checkpoint and step release while the claim is still valid. Confirm outer ok and data.phase, report kind "claim_released" and the saved boundary, and stop working. A release clears ownership; it is not a resume authorization.
++- After release, do not reclaim until the leader explicitly directs this worker to do so. Re-read the task, claim with expected_version, and obtain a NEW consultation/decision bound to the new claim version before any resumed edit. If ownership changed or the lease already expired, report it and wait for the existing recovery workflow; never edit lifecycle JSON or accept an old decision.
++- On recovery/adoption, invalidate prior decisions even for the same task. Report the adopted version and checkpoint to the lead and request a fresh decision before crossing the saved boundary.
++- "finish" permits the normal completion transition only after your verification evidence is recorded. Then remain available for follow-up. Worker completion is a claim for Fable to verify, not permission to integrate, commit, deploy, or declare the user's overall goal complete.
++` : ''}
+ 
+ ## Identity
+ - **Team**: ${teamName}
+@@ -331,6 +377,8 @@
+ 
+ ${cursorReviewer
+     ? '## BEFORE YOU YIELD THE REVIEW TURN\nWrite the trusted structured verdict, ACK the leader, and keep waiting for mailbox instructions. Do not call transition-task-status or exit solely because the verdict was written.'
++  : supervisedCodex
++    ? '## BEFORE YOU YIELD\nFor consultation or step review, checkpoint and report blocked without a terminal task transition; keep the CLI alive. Only finalize after a matching finish decision and verified evidence. An explicit shutdown is separate from a routine yield.'
+     : `## BEFORE YOU EXIT\nYou MUST call \`${formatOmcCliInvocation('team api transition-task-status')}\` to mark your task as "completed" or "failed" before exiting.\nIf you skip this step, the leader cannot track your work and the task will appear stuck.`}
+ 
+ ${bootstrapInstructions ? `## Role Context\n${bootstrapInstructions}\n` : ''}`;
+--- a/src/team/team-ops.ts
++++ b/src/team/team-ops.ts
+@@ -15,6 +15,7 @@
+ import { dirname, join } from 'node:path';
+ 
+ import { TeamPaths, absPath } from './state-paths.js';
++import { archiveTeamEvidence } from './team-evidence-archive.js';
+ import { normalizeTeamManifest, resolveMaxWorkers } from './governance.js';
+ import { normalizeTeamGovernance } from './governance.js';
+ import { isValidPersistedMaxWorkers, migrateTeamConfigRevision, readRevisionedTeamConfig, saveTeamConfigAtRevision } from './monitor.js';
+@@ -299,7 +300,10 @@
+   return manifest ? normalizeTeamManifest(manifest) : null;
+ }
+ 
++export { archiveTeamEvidence };
++
+ export async function teamCleanup(teamName: string, cwd: string): Promise<void> {
++  await archiveTeamEvidence(teamName, cwd);
+   await rm(teamDir(teamName, cwd), { recursive: true, force: true });
+ }
+ 
+--- a/src/team/monitor.ts
++++ b/src/team/monitor.ts
+@@ -19,6 +19,7 @@
+ import { WORKER_NAME_SAFE_PATTERN } from './contracts.js';
+ 
+ import { TeamPaths, absPath } from './state-paths.js';
++import { archiveTeamEvidence } from './team-evidence-archive.js';
+ import { withProcessIdentityFileLock } from './process-identity-lock.js';
+ import type {
+   TeamConfig,
+@@ -1084,6 +1085,8 @@
+   const root = absPath(cwd, TeamPaths.root(teamName));
+   const { rm } = await import('fs/promises');
+   try {
++    // This is the path shutdownTeamV2 takes; archive here or the record is lost.
++    await archiveTeamEvidence(teamName, cwd);
+     await rm(root, { recursive: true, force: true });
+     return true;
+   } catch {
+--- /dev/null
++++ b/src/team/team-evidence-archive.ts
+@@ -0,0 +1,56 @@
++/**
++ * Preserve the reviewable coordination record of a team before its state root
++ * is removed. Kept dependency-free (state-paths only) so both deletion paths —
++ * `teamCleanup` in team-ops and `cleanupTeamState` in monitor — can call it
++ * without an import cycle.
++ */
++import { existsSync } from 'node:fs';
++import { cp, mkdir, writeFile } from 'node:fs/promises';
++import { dirname, join } from 'node:path';
++
++import { TeamPaths, absPath } from './state-paths.js';
++
++/** Evidence a post-run review needs. Everything else is runtime state and is not kept. */
++const ENTRIES = ['config.json', 'events.jsonl', 'mailbox', 'tasks', 'dispatch', 'workers'] as const;
++const WORKER_FILES = new Set(['status.json', 'inbox.md', 'AGENTS.md']);
++
++export function teamArchiveRoot(teamRoot: string): string {
++  return join(dirname(teamRoot), '..', 'team-archive');
++}
++
++/**
++ * Copy the reviewable parts of a team's state root to `.omc/state/team-archive/<team>-<ts>/`.
++ * Best effort: a failure must never block cleanup, but a successful archive is complete
++ * before the live directory is removed. Returns the archive path or null.
++ */
++export async function archiveTeamEvidence(teamName: string, cwd: string): Promise<string | null> {
++  const source = absPath(cwd, TeamPaths.root(teamName));
++  if (!existsSync(source)) return null;
++  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
++  const target = join(teamArchiveRoot(source), `${teamName}-${stamp}`);
++  try {
++    await mkdir(target, { recursive: true });
++    for (const entry of ENTRIES) {
++      const from = join(source, entry);
++      if (!existsSync(from)) continue;
++      if (entry === 'workers') {
++        await cp(from, join(target, entry), {
++          recursive: true,
++          filter: (path) => {
++            const rel = path.slice(from.length).split(/[\\/]/).filter(Boolean);
++            return rel.length <= 1 || (rel.length === 2 && WORKER_FILES.has(rel[1]));
++          },
++        });
++        continue;
++      }
++      await cp(from, join(target, entry), { recursive: true });
++    }
++    await writeFile(join(target, 'archived.json'), JSON.stringify({
++      team: teamName, archived_at: new Date().toISOString(), source,
++    }, null, 2));
++    return target;
++  } catch (error) {
++    process.stderr.write(`[team] evidence archive failed for ${teamName}: ${error instanceof Error ? error.message : String(error)}\n`);
++    return null;
++  }
++}
+--- a/src/team/__tests__/worker-bootstrap.test.ts
++++ b/src/team/__tests__/worker-bootstrap.test.ts
+@@ -148,11 +148,51 @@
+       expect(overlay).toContain('Do NOT run team spawning/orchestration commands');
+     });
+ 
+-    it('tells workers to keep executing after ACK or progress replies', () => {
+-      const overlay = generateWorkerOverlay(baseParams);
+-      expect(overlay).toContain('ACK/progress messages are not a stop signal');
+-      expect(overlay).toContain('next feasible work');
++    it('requires correlated leader decisions at Codex consultation boundaries', () => {
++      const overlay = generateWorkerOverlay(baseParams);
++      expect(overlay).not.toContain('Keep going after replies');
++      expect(overlay).not.toContain('next feasible work');
++      expect(overlay).toContain('Before substantial implementation, send a consultation');
++      expect(overlay).toContain('"reply_to":"<outstanding request message_id>"');
++      expect(overlay).toContain('pre-reclaim replies');
++      expect(overlay).toContain('decision_ack');
++      expect(overlay).toContain('silence is not authorization');
+       expect(overlay).not.toContain('Exit** immediately after transitioning');
++    });
++    it('keeps consultation nonterminal and preserves the current claim boundary', () => {
++      const overlay = generateWorkerOverlay(baseParams);
++      expect(overlay).toContain('awaiting_leader_decision');
++      expect(overlay).toContain('do not type /exit');
++      expect(overlay).toContain('Heartbeats and checkpoints do NOT renew them');
++      expect(overlay).toContain('less than two minutes remain');
++      expect(overlay).toContain('Confirm outer ok and data.phase');
++      expect(overlay).toContain('claim with expected_version');
++      expect(overlay).toContain('NEW consultation/decision');
++      expect(overlay).toContain('invalidate prior decisions');
++      expect(overlay).toContain('known long-running command');
++      expect(overlay).toContain('not a per-tool enforcement gate');
++    });
++
++    it('imposes a two-strike cap, a named done-artifact, and external check-in handling on Codex workers', () => {
++      const overlay = generateWorkerOverlay(baseParams);
++      expect(overlay).toContain('at most TWO attempts');
++      expect(overlay).toContain('third attempt in this step is forbidden');
++      expect(overlay).toContain('blocked_record');
++      expect(overlay).toContain('No third attempt is allowed');
++      expect(overlay).toContain('STEP_PROTOCOL.md');
++      expect(overlay).toContain('step complete');
++      expect(overlay).toContain('fixed independent acceptance check');
++      expect(overlay).toContain('named done-artifact');
++      expect(overlay).toContain('do not start. Consult first');
++      expect(overlay).toContain('throttle_checkin');
++      expect(overlay).toContain('It is not optional');
++      expect(generateWorkerOverlay({ ...baseParams, agentType: 'gemini' })).not.toContain('Two-strike cap');
++    });
++
++    it('preserves non-Codex work protocols', () => {
++      const overlay = generateWorkerOverlay({ ...baseParams, agentType: 'gemini' });
++      expect(overlay).toContain('Keep going after replies');
++      expect(overlay).not.toContain('Supervised Collaboration');
+     });
+ 
+     it('injects agent-type-specific guidance section', () => {
+--- a/src/team/__tests__/recovery-reservation-claim.test.ts
++++ b/src/team/__tests__/recovery-reservation-claim.test.ts
+@@ -26,6 +26,33 @@
+ }
+ 
+ describe('recovery reservation claim protocol', () => {
++  it('releases a consultation before expiry and reclaims with a new generation', async () => {
++    const tasks = { '1': liveTask() };
++    tasks['1'].claim!.leased_until = new Date(Date.now() + 90_000).toISOString();
++    const d = deps(tasks);
++    const oldVersion = tasks['1'].version;
++    expect(await releaseTaskClaim('1', token, 'dead-worker', d)).toMatchObject({
++      ok: true, task: { status: 'pending', owner: undefined, claim: undefined },
++    });
++    expect(await claimTask('1', 'dead-worker', oldVersion, d)).toEqual({ ok: false, error: 'claim_conflict' });
++    const claimed = await claimTask('1', 'dead-worker', tasks['1'].version, d);
++    expect(claimed).toMatchObject({ ok: true, task: { status: 'in_progress', owner: 'dead-worker' } });
++    expect(tasks['1'].version).toBeGreaterThan(oldVersion);
++    expect(tasks['1'].claim!.token).not.toBe(token);
++    // Old consultation decisions are instruction-correlated to oldVersion.
++    // The existing lifecycle API independently rejects the previous token.
++    expect(await releaseTaskClaim('1', token, 'dead-worker', d)).toEqual({ ok: false, error: 'claim_conflict' });
++  });
++
++  it('does not silently release or reclaim a consultation after lease expiry', async () => {
++    const tasks = { '1': liveTask() };
++    tasks['1'].claim!.leased_until = new Date(Date.now() - 1_000).toISOString();
++    const before = JSON.stringify(tasks);
++    const d = deps(tasks);
++    expect(await releaseTaskClaim('1', token, 'dead-worker', d)).toEqual({ ok: false, error: 'lease_expired' });
++    expect(await claimTask('1', 'dead-worker', tasks['1'].version, d)).toEqual({ ok: false, error: 'claim_conflict' });
++    expect(JSON.stringify(tasks)).toBe(before);
++  });
+   it('writes a sidecar before the pending+reserved task projection and replays each crash boundary safely', async () => {
+     const tasks = { '1': liveTask() }; const sidecars: Record<string, any> = {}; const writes: string[] = []; const d = deps(tasks, sidecars, writes);
+     const first = await requeueRecoveredTask(recoveryInput, d);
+--- /dev/null
++++ b/src/team/__tests__/team-cleanup-archive.test.ts
+@@ -0,0 +1,73 @@
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++import { archiveTeamEvidence, teamCleanup } from '../team-ops.js';
++import { cleanupTeamState } from '../monitor.js';
++import { TeamPaths, absPath } from '../state-paths.js';
++
++let cwd: string;
++let previousHome: string | undefined;
++let previousStateDir: string | undefined;
++const team = 'archive-team';
++
++beforeEach(() => {
++  cwd = mkdtempSync(join(tmpdir(), 'omc-archive-'));
++  previousHome = process.env.HOME;
++  previousStateDir = process.env.OMC_STATE_DIR;
++  process.env.HOME = cwd;
++  delete process.env.OMC_STATE_DIR;
++  const root = absPath(cwd, TeamPaths.root(team));
++  for (const dir of ['mailbox', 'tasks', 'workers/worker-1/launch-attempts', 'checkpoints/task-1']) mkdirSync(join(root, dir), { recursive: true });
++  writeFileSync(join(root, 'config.json'), JSON.stringify({ name: team, workers: [{ name: 'worker-1' }] }));
++  writeFileSync(join(root, 'events.jsonl'), '{"type":"message_received"}\n');
++  writeFileSync(join(root, 'mailbox/leader-fixed.json'), JSON.stringify({ worker: 'leader-fixed', messages: [{ message_id: 'm1', body: '{"kind":"consult"}' }] }));
++  writeFileSync(join(root, 'tasks/task-1.json'), JSON.stringify({ id: '1', subject: 's', status: 'completed' }));
++  writeFileSync(join(root, 'workers/worker-1/status.json'), JSON.stringify({ state: 'done' }));
++  writeFileSync(join(root, 'workers/worker-1/heartbeat.json'), JSON.stringify({ pid: 1 }));
++  writeFileSync(join(root, 'workers/worker-1/launch-attempts/current.json'), '{}');
++  writeFileSync(join(root, 'checkpoints/task-1/1.json'), '{}');
++});
++
++afterEach(() => {
++  if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
++  if (previousStateDir === undefined) delete process.env.OMC_STATE_DIR; else process.env.OMC_STATE_DIR = previousStateDir;
++  rmSync(cwd, { recursive: true, force: true });
++});
++
++describe('team cleanup evidence archive', () => {
++  it('keeps mailbox, events, tasks and worker status but drops runtime-only state', async () => {
++    const target = await archiveTeamEvidence(team, cwd);
++    expect(target).not.toBeNull();
++    expect(readFileSync(join(target!, 'mailbox/leader-fixed.json'), 'utf8')).toContain('consult');
++    expect(existsSync(join(target!, 'events.jsonl'))).toBe(true);
++    expect(existsSync(join(target!, 'tasks/task-1.json'))).toBe(true);
++    expect(existsSync(join(target!, 'workers/worker-1/status.json'))).toBe(true);
++    expect(existsSync(join(target!, 'workers/worker-1/heartbeat.json'))).toBe(false);
++    expect(existsSync(join(target!, 'workers/worker-1/launch-attempts'))).toBe(false);
++    expect(existsSync(join(target!, 'checkpoints'))).toBe(false);
++    expect(JSON.parse(readFileSync(join(target!, 'archived.json'), 'utf8')).team).toBe(team);
++  });
++
++  it('archives before removing the live team directory', async () => {
++    const root = absPath(cwd, TeamPaths.root(team));
++    await teamCleanup(team, cwd);
++    expect(existsSync(root)).toBe(false);
++    const archives = readdirSync(join(root, '..', '..', 'team-archive'));
++    expect(archives.some((name) => name.startsWith(`${team}-`))).toBe(true);
++  });
++
++  it('archives on the shutdownTeamV2 path (monitor.cleanupTeamState), which is what the runtime actually calls', async () => {
++    const root = absPath(cwd, TeamPaths.root(team));
++    expect(await cleanupTeamState(team, cwd)).toBe(true);
++    expect(existsSync(root)).toBe(false);
++    const archives = readdirSync(join(root, '..', '..', 'team-archive')).filter((name) => name.startsWith(`${team}-`));
++    expect(archives).toHaveLength(1);
++    expect(readFileSync(join(root, '..', '..', 'team-archive', archives[0], 'mailbox/leader-fixed.json'), 'utf8')).toContain('consult');
++  });
++
++  it('is a no-op for a team that does not exist', async () => {
++    expect(await archiveTeamEvidence('missing-team', cwd)).toBeNull();
++  });
++});
+--- a/src/utils/omc-cli-rendering.ts
++++ b/src/utils/omc-cli-rendering.ts
+@@ -1,6 +1,7 @@
+ import { spawnSync } from 'child_process';
+ 
+ const OMC_CLI_BINARY = 'omc';
++const PAIR_CLI = '__OMC_PAIR_RUNTIME__';
+ const OMC_PLUGIN_BRIDGE_PREFIX = 'node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs';
+ 
+ export interface OmcCliRenderOptions {
+@@ -18,6 +19,7 @@
+ }
+ 
+ export function resolveOmcCliPrefix(options: OmcCliRenderOptions = {}): string {
++  if (process.env.OMC_PAIR_ACTIVE === '1') return PAIR_CLI;
+   const env = options.env ?? process.env;
+   const omcAvailable = options.omcAvailable ?? commandExists(OMC_CLI_BINARY, env);
+   if (omcAvailable) {
+--- a/skill-bodies/team/SKILL.md
++++ b/skill-bodies/team/SKILL.md
+@@ -5,6 +5,44 @@
+ aliases: []
+ level: 4
+ ---
++
++## OMC-pair supervised Codex override
++
++OMC-PAIR — supervised collaboration experiment B
++
++You are Fable 5.1, the active technical lead. This session tests supervised Astra collaboration, not autonomous dispatch-and-wait. Preserve the user's model, effort, permissions, source-edit ownership, and independent verification/integration rules. This adds no authorization to commit, deploy, or expand scope.
++
++This is a new work item. Do not resume, duplicate, or re-run the A comparison task. Do not launch the other variant concurrently. Use only the B CLI path supplied by the launcher for OMC operations; an installed A plugin or an older example does not override this path or this collaboration protocol.
++
++Give each Astra worker one bounded next step, explicit file ownership, a hypothesis to test, expected evidence, and a checkpoint. Prefer two workers only for genuinely disjoint useful assignments; no invented busywork. First ask for a short read-only orientation and proposed approach. Approve or revise it before substantial implementation.
++
++Supervise while workers work. Read unread leader-fixed mailbox messages (mailbox-list with include_delivered:false), each worker's status, and relevant task records. get-summary is not sufficient: it omits questions and blocker details. Inspect evidence roughly every 15–30 seconds while waiting, using short returning tool calls and waits of at most five seconds. Do not wait for terminal counts in a long shell loop, finish your turn for the user while workers need decisions, or treat a blocked consultation as a dead worker.
++
++Read relevant source, diffs, test output, and contrary evidence yourself. Challenge weak diagnoses, request a discriminating experiment, narrow a workaround, and share useful facts between workers. You arbitrate direction; workers may challenge it with evidence. Give a reasoned decision and a concrete next step, not "keep going." Routine technical consultations are between you and the worker, not escalations to the user.
++
++Workers send JSON-encoded bodies through the existing send-message API:
++- progress: evidence and the next action inside the approved scope; no reply required merely for bookkeeping.
++- consult: a material obstacle, contradicted assumption, failed approach after one short diagnostic attempt, conflict, or scope change. Read the evidence, options, and recommendation and decide before the worker resumes.
++- step_ready: the bounded deliverable is ready for your review; decide the next step or permit finalization.
++Target substantive exchanges every 2–3 minutes at safe boundaries. Respect an announced long-running build/test; do not interrupt it simply because the timer elapsed.
++
++Every consult/step_ready includes task_id, step_id, and claim_version (version at claim/adoption). Reply to its actual mailbox message_id using a JSON-encoded body:
++{"kind":"decision","task_id":"<same task>","step_id":"<same step>","claim_version":<same generation>,"reply_to":"<request message_id>","decision":"continue|revise|hold|finish","reason":"<evidence-based rationale>","next_action":"<bounded action>","expected_proof":"<specific check>"}
++Use from_worker "leader-fixed". Interpret decision as one enum value, not the whole example string. Correlate replies; duplicates, stale steps, and previous claim generations must not advance work. Save the reply before marking the request delivered. Check notification_outcome separately from outer ok and require a decision_ack referencing your reply's message ID; a notification marker is not proof the worker read or accepted it.
++
++If a notification fails, continue reading the durable mailboxes and worker status. Do not blindly resend uncertain messages or bypass pane-ownership guards with raw send-keys. Surface transport failure, preserve the outstanding request, and resolve delivery before assuming work resumed.
++
++Consultation pauses the worker, not the task lifecycle: worker status is blocked with current_task_id and launch_attempt_id; the task remains in_progress while it has a valid claim. Claims expire after 15 minutes; heartbeat/checkpoint writes do not renew them. Prioritize unresolved consultations and inspect leased_until.
++If a worker releases before expiry, retain its checkpoint and report, reserve that work operationally, and tell all other workers not to claim it. Direct only the original worker to reclaim with expected_version after checking ownership. The released checkpoint is evidence for a new brief, not an authenticated recovery adoption for the new claim. Get a fresh consultation and decision for the new claim generation before any resumed edit. If the lease already expired, stop and use the existing recovery workflow; never edit lifecycle JSON, steal claims, or pretend waiting means completion.
++
++On leader resume, read durable task/claim state, outstanding consultations, prior decisions, and acknowledgements before sending another instruction. Do not infer approval from silence, a startup ACK, old terminal output, or the presence of a diff.
++
++"finish" permits a worker's ordinary completion transition after you examine its step-ready proof. It does not approve integration or prove the whole user request solved. Preserve independent final review, exact-commit verification, and the integration gate.
++
++This experiment is instruction-based, not a hard per-tool gate. Record failures to pause, leader response delays, unresolved delivery, lease expiry, and speculative continuation honestly. Never claim the behavior is proven from the wording or from unit tests alone.
++
++
++
+ 
+ # Team Skill
+ 
+@@ -113,7 +151,7 @@
+ **Routing rules:**
+ 
+ 1. **The lead picks agents per stage, not the user.** The user's `N:agent-type` parameter only overrides the `team-exec` stage worker type. All other stages use stage-appropriate specialists.
+-2. **Specialist agents complement executor agents.** Route analysis/review to architect/critic Claude agents and UI work to designer agents. Tmux CLI workers are one-shot and don't participate in team communication.
++2. **Specialist agents complement executor agents.** Route analysis/review to architect/critic Claude agents and UI work to designer agents. Interactive Codex workers use the CLI mailbox for supervised collaboration; they are not Claude native teammates.
+ 3. **Cost mode affects model tier.** In downgrade: `opus` agents to `sonnet`, `sonnet` to `haiku` where quality permits. `team-verify` always uses at least `sonnet`.
+ 4. **Risk level escalates review.** Security-sensitive or >20 file changes must include `security-reviewer` + `code-reviewer` (opus) in `team-verify`.
+ 
+@@ -598,13 +636,13 @@
+ 
+ ### How CLI Workers Operate
+ 
+-Tmux CLI workers run in dedicated tmux panes with filesystem access. They are **autonomous executors**, not just analysts:
++Tmux CLI workers run in dedicated tmux panes with filesystem access. They execute approved steps and consult the leader at decision boundaries:
+ 
+ 1. Lead writes task instructions to a prompt file
+ 2. Lead spawns a tmux CLI worker with `working_directory` set to the project root
+ 3. The worker reads files, makes changes, runs commands -- all within the working directory
+ 4. Results/summary are written to an output file
+-5. Lead reads the output, marks the task complete, and feeds results to dependent tasks
++5. Lead reviews intermediate evidence and sends correlated decisions; the worker performs its own lifecycle transitions after approval
+ 
+ **Key difference from Claude teammates:**
+ 
+@@ -1065,7 +1103,7 @@
+ 
+ 4. **No TeamDelete cleanup** -- Claude Code 2.1.178+ removed `TeamDelete`; use shutdown messages plus OMC state cleanup.
+ 
+-5. **Messages are auto-delivered** -- Teammate messages arrive to the lead as new conversation turns. No polling or inbox-checking is needed for inbound messages. However, if the lead is mid-turn (processing), messages queue and deliver when the turn ends.
++5. **Native teammate messages are auto-delivered** -- CLI Codex workers instead require checking notification outcomes and unread leader mailboxes; do not assume native auto-delivery. However, if the lead is mid-turn (processing), messages queue and deliver when the turn ends.
+ 
+ 6. **Do not put secrets in teammate prompts** -- Prompts can be retained in logs, state, or conversation history. Keep credentials and sensitive data out of teammate prompts.
+ 
+--- a/skill-bodies/autopilot/SKILL.md
++++ b/skill-bodies/autopilot/SKILL.md
+@@ -4,6 +4,44 @@
+ argument-hint: "[--workflow <name>] <product idea or task description>"
+ level: 4
+ ---
++
++## OMC-pair supervised Codex override
++
++OMC-PAIR — supervised collaboration experiment B
++
++You are Fable 5.1, the active technical lead. This session tests supervised Astra collaboration, not autonomous dispatch-and-wait. Preserve the user's model, effort, permissions, source-edit ownership, and independent verification/integration rules. This adds no authorization to commit, deploy, or expand scope.
++
++This is a new work item. Do not resume, duplicate, or re-run the A comparison task. Do not launch the other variant concurrently. Use only the B CLI path supplied by the launcher for OMC operations; an installed A plugin or an older example does not override this path or this collaboration protocol.
++
++Give each Astra worker one bounded next step, explicit file ownership, a hypothesis to test, expected evidence, and a checkpoint. Prefer two workers only for genuinely disjoint useful assignments; no invented busywork. First ask for a short read-only orientation and proposed approach. Approve or revise it before substantial implementation.
++
++Supervise while workers work. Read unread leader-fixed mailbox messages (mailbox-list with include_delivered:false), each worker's status, and relevant task records. get-summary is not sufficient: it omits questions and blocker details. Inspect evidence roughly every 15–30 seconds while waiting, using short returning tool calls and waits of at most five seconds. Do not wait for terminal counts in a long shell loop, finish your turn for the user while workers need decisions, or treat a blocked consultation as a dead worker.
++
++Read relevant source, diffs, test output, and contrary evidence yourself. Challenge weak diagnoses, request a discriminating experiment, narrow a workaround, and share useful facts between workers. You arbitrate direction; workers may challenge it with evidence. Give a reasoned decision and a concrete next step, not "keep going." Routine technical consultations are between you and the worker, not escalations to the user.
++
++Workers send JSON-encoded bodies through the existing send-message API:
++- progress: evidence and the next action inside the approved scope; no reply required merely for bookkeeping.
++- consult: a material obstacle, contradicted assumption, failed approach after one short diagnostic attempt, conflict, or scope change. Read the evidence, options, and recommendation and decide before the worker resumes.
++- step_ready: the bounded deliverable is ready for your review; decide the next step or permit finalization.
++Target substantive exchanges every 2–3 minutes at safe boundaries. Respect an announced long-running build/test; do not interrupt it simply because the timer elapsed.
++
++Every consult/step_ready includes task_id, step_id, and claim_version (version at claim/adoption). Reply to its actual mailbox message_id using a JSON-encoded body:
++{"kind":"decision","task_id":"<same task>","step_id":"<same step>","claim_version":<same generation>,"reply_to":"<request message_id>","decision":"continue|revise|hold|finish","reason":"<evidence-based rationale>","next_action":"<bounded action>","expected_proof":"<specific check>"}
++Use from_worker "leader-fixed". Interpret decision as one enum value, not the whole example string. Correlate replies; duplicates, stale steps, and previous claim generations must not advance work. Save the reply before marking the request delivered. Check notification_outcome separately from outer ok and require a decision_ack referencing your reply's message ID; a notification marker is not proof the worker read or accepted it.
++
++If a notification fails, continue reading the durable mailboxes and worker status. Do not blindly resend uncertain messages or bypass pane-ownership guards with raw send-keys. Surface transport failure, preserve the outstanding request, and resolve delivery before assuming work resumed.
++
++Consultation pauses the worker, not the task lifecycle: worker status is blocked with current_task_id and launch_attempt_id; the task remains in_progress while it has a valid claim. Claims expire after 15 minutes; heartbeat/checkpoint writes do not renew them. Prioritize unresolved consultations and inspect leased_until.
++If a worker releases before expiry, retain its checkpoint and report, reserve that work operationally, and tell all other workers not to claim it. Direct only the original worker to reclaim with expected_version after checking ownership. The released checkpoint is evidence for a new brief, not an authenticated recovery adoption for the new claim. Get a fresh consultation and decision for the new claim generation before any resumed edit. If the lease already expired, stop and use the existing recovery workflow; never edit lifecycle JSON, steal claims, or pretend waiting means completion.
++
++On leader resume, read durable task/claim state, outstanding consultations, prior decisions, and acknowledgements before sending another instruction. Do not infer approval from silence, a startup ACK, old terminal output, or the presence of a diff.
++
++"finish" permits a worker's ordinary completion transition after you examine its step-ready proof. It does not approve integration or prove the whole user request solved. Preserve independent final review, exact-commit verification, and the integration gate.
++
++This experiment is instruction-based, not a hard per-tool gate. Record failures to pause, leader response delays, unresolved delivery, lease expiry, and speculative continuation honestly. Never claim the behavior is proven from the wording or from unit tests alone.
++
++
++
+ 
+ <Purpose>
+ Autopilot takes a brief product idea and autonomously handles the full lifecycle: requirements analysis, technical design, planning, parallel implementation, QA cycling, and multi-perspective validation. It produces working, verified code from a 2-3 line description.
+--- /dev/null
++++ b/bin/omc-pair-runtime
+@@ -0,0 +1,3 @@
++#!/bin/sh
++export OMC_PAIR_ACTIVE=1
++exec /opt/homebrew/bin/python3 "$(dirname "$0")/../pair_runtime.py" "$@"
+--- a/src/team/__tests__/tmux-session.test.ts
++++ b/src/team/__tests__/tmux-session.test.ts
+@@ -705,6 +705,14 @@
+ });
+ 
+ describe('pane readiness startup banners', () => {
++  it('uses the latest Codex model banner after retained loading output', () => {
++    const stale = '│ model: loading /model to change │\n› Ask Codex to do anything\n';
++    const ready = '│ model: gpt-6-astra medium │\n› Ask Codex to do anything\n';
++    expect(paneLooksReady(stale + ready, 'codex')).toBe(true);
++    expect(paneLooksReady(ready + stale, 'codex')).toBe(false);
++    expect(paneLooksReady(stale, 'codex')).toBe(false);
++  });
++
+   it('does not treat Claude bypass-permissions startup banner as ready', () => {
+     const capture = [
+       'Read .omc/state/team/example/workers/worker-1/inbox.md, execute now, report concrete progress.',
+--- a/src/team/runtime-v2.ts
++++ b/src/team/runtime-v2.ts
+@@ -721,7 +721,7 @@
+  * Build the initial task instruction for v2 workers.
+  * Workers use `omc team api` CLI commands for all lifecycle transitions.
+  */
+-function buildV2TaskInstruction(
++export function buildV2TaskInstruction(
+   teamName: string,
+   workerName: string,
+   task: { subject: string; description: string },
+@@ -729,6 +729,21 @@
+   agentType: CliAgentType,
+   cliOutputContract?: string,
+ ): string {
++  if (process.env.OMC_PAIR_ACTIVE === '1' && agentType === 'codex') {
++    return [
++      '## REQUIRED: Durable B startup and lifecycle',
++      `FIRST, before reading the protocol or waiting for binding, write $OMC_TEAM_STATE_ROOT/workers/${workerName}/status.json with state "blocked", reason "awaiting_step_binding", current_task_id "${taskId}", launch_attempt_id from the exact OMC_WORKER_LAUNCH_ATTEMPT_ID environment variable, and fresh ISO updated_at. This truthful worker status is required startup evidence; it does not claim or complete a task. Do not edit task lifecycle files.`,
++      `Read the protocol now: ${formatOmcCliInvocation('step help')}`,
++      'Read step status for the supplied work_id. Wait for the lead binding before step claim; poll with short returning calls. Claim uses work_id, revision and expected_version from native read-task. The result is a step record, not a native claim token.',
++      'After claim, orient read-only, step request kind consult, then wait for a durable continue decision and step ack before implementation. Notify leader-fixed of each request.',
++      'When ready, step request kind step_ready, pause for independent lead step check and finish decision, then step ack and step complete. Never call native transition-task-status directly. Keep the CLI alive while awaiting decisions and shutdown.',
++      `Task ID: ${taskId}`,
++      `Worker: ${workerName}`,
++      `Subject: ${task.subject}`,
++      task.description,
++      ...(cliOutputContract ? [cliOutputContract] : []),
++    ].join('\n');
++  }
+   const claimTaskCommand = formatOmcCliInvocation(
+     `team api claim-task --input '${JSON.stringify({ team_name: teamName, task_id: taskId, worker: workerName })}' --json`,
+     {},
+--- /dev/null
++++ b/src/team/__tests__/pair-startup.test.ts
+@@ -0,0 +1,20 @@
++import { afterEach, describe, expect, it } from 'vitest';
++import { buildV2TaskInstruction } from '../runtime-v2.js';
++const original = process.env.OMC_PAIR_ACTIVE;
++afterEach(() => { if (original === undefined) delete process.env.OMC_PAIR_ACTIVE; else process.env.OMC_PAIR_ACTIVE = original; });
++describe('durable B startup ordering', () => {
++  it('publishes waiting status before requiring binding or a claim', () => {
++    process.env.OMC_PAIR_ACTIVE = '1';
++    const inbox = buildV2TaskInstruction('fixture', 'worker-1', {subject:'task', description:'work_id fixture'}, '7', 'codex');
++    expect(inbox).toContain('current_task_id "7"');
++    expect(inbox).toContain('OMC_WORKER_LAUNCH_ATTEMPT_ID');
++    expect(inbox.indexOf('awaiting_step_binding')).toBeLessThan(inbox.indexOf('step claim'));
++    expect(inbox).toContain('step ack and step complete');
++    expect(inbox).not.toContain('transition-task-status --input');
++    expect(inbox).not.toContain('Save the claim_token');
++  });
++  it('leaves ordinary native lifecycle instructions intact outside B', () => {
++    delete process.env.OMC_PAIR_ACTIVE;
++    expect(buildV2TaskInstruction('fixture', 'worker-1', {subject:'task', description:'work'}, '7', 'codex')).toContain('Save the claim_token');
++  });
++});

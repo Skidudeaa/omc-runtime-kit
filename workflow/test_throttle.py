@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+import throttle
+
+NOW = datetime(2026, 9, 18, 4, 0, tzinfo=timezone.utc)
+
+
+def iso(delta: timedelta) -> str:
+    return (NOW + delta).isoformat().replace("+00:00", "Z")
+
+
+class ThrottleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "team-a"
+        for sub in ("mailbox", "tasks", "workers/worker-1"):
+            (self.root / sub).mkdir(parents=True)
+        (self.root / "config.json").write_text(json.dumps({
+            "name": "team-a", "tmux_session": "omc-pair-x:0", "leader_pane_id": "%1",
+            "workers": [{"name": "worker-1", "pane_id": "%2"}],
+        }))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def mail(self, box: str, messages: list[dict]) -> None:
+        (self.root / "mailbox" / f"{box}.json").write_text(json.dumps({"worker": box, "messages": messages}))
+
+    def task(self, task_id: str, status: str, lease: timedelta | None) -> None:
+        task = {"id": task_id, "subject": "s", "status": status, "owner": "worker-1", "version": 2}
+        if lease is not None:
+            task["claim"] = {"owner": "worker-1", "token": "t", "leased_until": iso(lease)}
+        (self.root / "tasks" / f"task-{task_id}.json").write_text(json.dumps(task))
+
+    def consult(self, age: timedelta, message_id: str = "req-1", kind: str = "consult") -> dict:
+        return {"message_id": message_id, "from_worker": "worker-1", "to_worker": "leader-fixed",
+                "created_at": iso(-age), "body": json.dumps({"kind": kind, "task_id": "3", "step_id": "s1", "claim_version": 2})}
+
+    def test_unanswered_consult_past_ten_minutes_pings_leader(self):
+        self.task("3", "in_progress", timedelta(minutes=8))
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=11))])
+        kinds = [f.kind for f in throttle.evaluate(self.root, NOW)]
+        self.assertEqual(kinds, ["leader_pending"])
+
+    def test_recent_consult_is_left_alone(self):
+        self.task("3", "in_progress", timedelta(minutes=12))
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=4))])
+        self.assertEqual(throttle.evaluate(self.root, NOW), [])
+
+    def test_correlated_decision_clears_the_pending_request(self):
+        self.task("3", "in_progress", timedelta(minutes=8))
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=30))])
+        self.mail("worker-1", [{"message_id": "dec-1", "from_worker": "leader-fixed", "to_worker": "worker-1",
+                                "created_at": iso(-timedelta(minutes=25)),
+                                "body": json.dumps({"kind": "decision", "reply_to": "req-1", "decision": "continue"})}])
+        self.assertEqual(throttle.evaluate(self.root, NOW), [])
+
+    def test_uncorrelated_leader_text_does_not_count_as_a_decision(self):
+        self.task("3", "in_progress", timedelta(minutes=8))
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=30))])
+        self.mail("worker-1", [{"message_id": "x", "from_worker": "leader-fixed", "to_worker": "worker-1",
+                                "created_at": iso(-timedelta(minutes=1)), "body": "keep going"}])
+        self.assertEqual([f.kind for f in throttle.evaluate(self.root, NOW)], ["leader_pending"])
+
+    def test_lease_near_expiry_with_pending_request_escalates_even_if_recent(self):
+        self.task("3", "in_progress", timedelta(minutes=2))
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=3), kind="step_ready")])
+        findings = throttle.evaluate(self.root, NOW)
+        self.assertEqual([f.kind for f in findings], ["lease_warning"])
+        self.assertEqual(findings[0].recipient, "leader-fixed")
+
+    def test_completed_task_supersedes_stale_request(self):
+        self.task("3", "completed", None)
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=40))])
+        self.assertEqual(throttle.evaluate(self.root, NOW), [])
+
+    def test_quiet_working_worker_is_pinged_but_blocked_worker_is_not(self):
+        self.task("3", "in_progress", timedelta(minutes=10))
+        self.mail("leader-fixed", [{"message_id": "p", "from_worker": "worker-1", "to_worker": "leader-fixed",
+                                    "created_at": iso(-timedelta(minutes=26)),
+                                    "body": json.dumps({"kind": "progress", "task_id": "3"})}])
+        (self.root / "workers/worker-1/status.json").write_text(json.dumps(
+            {"state": "working", "current_task_id": "3", "updated_at": iso(-timedelta(minutes=26))}))
+        findings = throttle.evaluate(self.root, NOW)
+        self.assertEqual([(f.kind, f.recipient) for f in findings], [("worker_quiet", "worker-1")])
+        (self.root / "workers/worker-1/status.json").write_text(json.dumps(
+            {"state": "blocked", "reason": "awaiting_leader_decision", "current_task_id": "3", "updated_at": iso(-timedelta(minutes=26))}))
+        self.assertEqual(throttle.evaluate(self.root, NOW), [])
+
+    def test_ledger_distinguishes_lead_ack_hold_and_uncertain_transition(self):
+        base = {"work_id": "fix", "revision": 4, "attempt": 1, "updated_at": iso(-timedelta(minutes=30)),
+                "binding": {"worker": "worker-1", "task": "3"},
+                "request": {"at": iso(-timedelta(minutes=20))}, "decision": {"at": iso(-timedelta(minutes=10))}}
+        for phase, reason in (("awaiting_lead", "awaiting_lead"), ("awaiting_ack", "awaiting_ack"),
+                              ("held", "held"), ("working", "progress_unknown")):
+            result = throttle.evaluate_steps(self.root, NOW, [{**base, "phase": phase}])
+            self.assertEqual(result[0].detail["reason"], reason)
+        pending = {**base, "phase": "working", "pending": {"operation": "claim-task"}}
+        self.assertEqual(throttle.evaluate_steps(self.root, NOW, [pending])[0].detail["reason"], "transition_pending")
+
+    def test_live_announced_command_is_not_called_stalled(self):
+        from unittest import mock
+        step = {"work_id": "fix", "revision": 2, "attempt": 1, "phase": "working", "updated_at": iso(-timedelta(minutes=30)),
+                "binding": {"worker": "worker-1", "task": "3"},
+                "activity": {"pid": 123, "started": "same", "expected_until": iso(timedelta(minutes=2))}}
+        with mock.patch.object(throttle, "process_identity", return_value="same"):
+            self.assertEqual(throttle.evaluate_steps(self.root, NOW, [step]), [])
+            step["activity"]["expected_until"] = iso(-timedelta(minutes=1))
+            self.assertEqual(throttle.evaluate_steps(self.root, NOW, [step])[0].detail["reason"], "command_overdue")
+
+    def test_lead_alive_ignores_own_window_and_dead_panes(self):
+        from unittest import mock
+        def fake(stdout, rc=0):
+            return mock.Mock(returncode=rc, stdout=stdout)
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("0\t0\nthrottle\t0\n")):
+            self.assertTrue(throttle.lead_alive("s"))
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("throttle\t0\n")):
+            self.assertFalse(throttle.lead_alive("s"), "only the throttle's own window left: lead is gone")
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("0\t1\nthrottle\t0\n")):
+            self.assertFalse(throttle.lead_alive("s"), "dead lead pane does not count")
+        with mock.patch.object(throttle.subprocess, "run", return_value=fake("", rc=1)):
+            self.assertFalse(throttle.lead_alive("s"))
+
+    def test_session_scoping_and_rendered_message_shape(self):
+        self.assertTrue(throttle.team_belongs_to_session(self.root, "omc-pair-x"))
+        self.assertFalse(throttle.team_belongs_to_session(self.root, "omc-pair-y"))
+        self.task("3", "in_progress", timedelta(minutes=8))
+        self.mail("leader-fixed", [self.consult(timedelta(minutes=11))])
+        body = json.loads(throttle.render(throttle.evaluate(self.root, NOW)[0]))
+        self.assertEqual(body["kind"], "throttle_checkin")
+        self.assertEqual(body["trigger"], "leader_pending")
+        self.assertEqual(body["request_message_id"], "req-1")
+        self.assertIn("do not start a third", body["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()

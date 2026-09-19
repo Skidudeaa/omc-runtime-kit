@@ -1,21 +1,48 @@
-#!/bin/sh
-# ps shim for oh-my-claudecode Codex workers only (PATH-prepended by the
-# ~/.local/bin/codex wrapper when OMC_TEAM_WORKER is set). /bin/ps is setuid
-# and Codex's seatbelt refuses to exec setuid binaries, which breaks omc's
-# process-identity lock (`ps -o lstart= -p PID`). Emulate exactly that form via
-# psutil, which the sandbox allows; delegate everything else to the real ps.
-if [ "$1" = "-o" ] && [ "$2" = "lstart=" ] && [ "$3" = "-p" ] && [ -n "$4" ]; then
-    exec @@PS_PYTHON@@ - "$4" <<'PY'
-import sys, time, psutil
-t = psutil.Process(int(sys.argv[1])).create_time()
-print(time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(t)))
-PY
-fi
-if [ "$1" = "-p" ] && [ "$3" = "-o" ] && [ "$4" = "lstart=" ] && [ -n "$2" ]; then
-    exec @@PS_PYTHON@@ - "$2" <<'PY'
-import sys, time, psutil
-t = psutil.Process(int(sys.argv[1])).create_time()
-print(time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(t)))
-PY
-fi
-exec /bin/ps "$@"
+#!@@PS_PYTHON@@
+"""Sandbox-compatible native identity and owned process-tree inspection."""
+import json
+import os
+import sys
+import time
+import psutil
+
+args = sys.argv[1:]
+try:
+    if len(args) == 3 and args[0] == "--omc-ancestors":
+        proc = psutil.Process(int(args[1]))
+        stop = int(args[2])
+        rows = []
+        for _ in range(64):
+            rows.append({"pid": proc.pid, "started": time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(proc.create_time())), "argv": proc.cmdline()})
+            if proc.pid == stop:
+                print(json.dumps(rows))
+                sys.exit(0)
+            parent_pid = proc.ppid()
+            if parent_pid <= 0: break
+            proc = psutil.Process(parent_pid)
+        sys.exit("process is outside native containment")
+    if len(args) == 2 and args[0] == "--omc-descendants":
+        root = psutil.Process(int(args[1]))
+        rows = []
+        for proc in [root, *root.children(recursive=True)]:
+            try:
+                rows.append({"pid": proc.pid, "started": time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(proc.create_time())), "argv": proc.cmdline()})
+            except psutil.NoSuchProcess:
+                continue
+        print(json.dumps(rows))
+        sys.exit(0)
+    if len(args) == 4 and args[0] == "-o" and args[2] == "-p":
+        field, pid = args[1], args[3]
+    elif len(args) == 4 and args[0] == "-p" and args[2] == "-o":
+        field, pid = args[3], args[1]
+    else:
+        field = None
+    if field in ("lstart=", "ppid=", "args="):
+        proc = psutil.Process(int(pid))
+        if field == "lstart=": print(time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(proc.create_time())))
+        elif field == "ppid=": print(proc.ppid())
+        else: print(" ".join(proc.cmdline()))
+        sys.exit(0)
+except psutil.NoSuchProcess:
+    sys.exit(1)
+os.execv("/bin/ps", ["ps", *args])
