@@ -9,6 +9,18 @@
 - Linux PID namespaces require the session-owned read-only observer; invoke the supervised launcher rather than manually constructing a worker environment. No additional sandbox write roots or network access are granted.
 - Worker efforts remain medium for supervised implementation, high for the lead/justified exceptions, and xhigh for explicit independent review. Fast mode stays disabled with default service tier.
 
+## Re-entry and publication
+
+- Implementation is committed and pushed as `7abe79b` on `main` in `Skidudeaa/omc-runtime-kit`. Both active source checkouts were verified clean at that commit before this documentation handoff. No implementation edits remain pending.
+- Active Mac candidate: `/Users/thomasamosson/.local/share/omc-pair/staged-20260918-230925/candidate`.
+- Active Linux candidate: `/root/.local/share/omc-pair/staged-20260918-231239/candidate`. The gate uses `/usr/bin/python3.12`, independent of project virtualenv symlinks.
+- Linux live proof: `/root/.local/share/omc-pair/evaluations/linux-port-verified-20260918-230738/events-omc-pair/`. One medium worker completed on its first attempt; fixed acceptance and withheld reconstruction tests passed. Native terminal evidence confirmed cleanup and child reaping; the worker, supervisor, evaluation session and observer record were gone. The uncommitted solution/worktree remains intentionally preserved. Five unrelated Blink sessions remained.
+- The two earlier failed diagnostic fixtures are retained as documented in [PORTABILITY.md](PORTABILITY.md). They are not successful workflow evidence or performance measurements. No new paid Mac trial was run.
+- From the intended project, run `omc --check`, then `omc`. Use `omc --status` to inspect readiness/ownership without launching. No reinstall, lock acceptance or candidate rebuild is needed to resume ordinary use.
+- For maintenance, first inspect the actual checkout and live OMC sessions. Preserve unrelated changes and security settings. Rebuild only after workflow changes and with supervised sessions closed; shared runtime changes use the guarded transactional installer. Do not overwrite a running candidate or silently accept version drift.
+- For future Mac-to-Linux source copies, preserve the receiving user's ownership (`rsync --no-owner --no-group`); prefer normal Git updates for this now-published checkout. Do not add a broad Git `safe.directory` exemption to hide cross-host ownership errors.
+- Remaining evaluation: multiworker contention, longer runs, interrupted-lead/recovery scenarios, and a new live Mac workflow. These are follow-up validation opportunities, not claims established by the single Linux fixture. Medium-first efficiency remains unproven; automatic comparison runs remain disabled.
+
 ## Historical consolidation handoff (superseded above)
 
 # Consolidated OMC — active Mac installation, 2026-09-18
