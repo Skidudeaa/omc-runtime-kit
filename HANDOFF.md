@@ -1,6 +1,6 @@
-# Current repair — 2026-09-19 (activation pending)
+# Current repair — 2026-09-19 (DigitalOcean active; Mac staged)
 
-The user requested fixes for the nested polish-clone trust failure, stuck shutdown, inconsistent command routing, and interactive Codex startup errors. This entry supersedes older active-state claims below.
+The user requested fixes for the nested polish-clone trust failure, stuck shutdown, inconsistent command routing, and interactive Codex startup errors. This entry supersedes older active-state claims below. Runtime repair commit `7dc91c8` is pushed to `origin/main`.
 
 - The validated Mac candidate is `~/.local/share/omc-pair/staged-20260919-010955/candidate`; its sibling `candidate.json` is staged, not the active manifest. Theater6 and Noctober OMC sessions still use the prior candidate. The user has been asked whether to stop both sessions for normal guarded activation; do not infer approval from no response.
 - Exact canonical repository trust replaces ancestor trust. The staged command path rejects a nested clone before registration/team dispatch or state allocation. User trust settings were not changed.
@@ -8,6 +8,12 @@ The user requested fixes for the nested polish-clone trust failure, stuck shutdo
 - The reported Theater6 team `omc-pair-b-supervised-step-wor` was successfully shut down using the staged CLI. Its native evidence was backed up before cleanup under `~/.local/share/omc-fixes/polish-cleanup-1789798306176619000/`. All three ledger tables match that backup exactly: deck attempt 1 / failed; reader-map attempt 0 / registered. No replacement worker or application work was launched.
 - Managed command routing is installed in marked blocks in `.zshenv` and `.zprofile`; backups are under `~/.local/share/omc-shell-routing/`. `zsh -c` and `zsh -lic` both resolve `~/.local/bin/omc` and `~/.local/bin/codex`. The launcher normalizes inherited PATH without shadowing the worker process helper. Reapply via `python3 runtime/shell_routing.py --install`.
 - Mac validation: 55 kit tests; 72 workflow tests pass with 2 Linux-only skips (74 discovered); TypeScript compilation and 220 native tests pass. Staged manifest integrity and actual CLI admission probes pass. This is not a new paid model journey or proof of every launch/bind/recovery scenario.
+
+## DigitalOcean activation
+
+- `ssh digitalocean` reaches `ubuntu-bigtime`; checkout `/root/jan25/omc` was clean and fast-forwarded to repair commit `7dc91c8` before activation. New active candidate: `/root/.local/share/omc-pair/staged-20260919-012247/candidate`. The guarded build found no OMC sessions and activated normally.
+- 53 kit tests pass with 2 zsh-only skips; all 74 workflow tests and 220 native tests pass. Installed `omc --check`, candidate integrity, matching source/candidate preflight, nested-clone rejection before state allocation, exact fixture trust, and bash command/login routing all pass. Codex and Claude authentication checks succeed. Codex stays at the host-pinned 0.154.0; no credentials or Mac-specific plugin caches were copied.
+- All five pre-existing Blink panes and their working directories are unchanged. No paid model run was launched; this validates installation, authentication, deterministic startup/recovery behavior and admission, not a new complete model-driven task. Compact evidence: `evidence/startup-repair-deployment-20260919.json`.
 
 ## Interactive Codex repair on this Mac
 
@@ -18,7 +24,7 @@ The user requested fixes for the nested polish-clone trust failure, stuck shutdo
 
 ## Remaining boundary
 
-Normal candidate activation is waiting on the two live OMC sessions and the user's response. Do not overwrite the active candidate, kill Noctober workers, reset journals, resume the polish lap, or unpark LiveUAMap to complete maintenance. No DigitalOcean deployment was performed in this repair. The broader launch/register/bind transaction recommended in the older handoff remains future work.
+Mac candidate activation is still waiting on its live OMC sessions and the user's response. Do not overwrite the active candidate, kill Noctober workers, reset journals, resume the polish lap, or unpark LiveUAMap to complete maintenance. The broader launch/register/bind transaction recommended in the older handoff remains future work.
 
 # Resume here — reliability overhaul handoff, 2026-09-19
 

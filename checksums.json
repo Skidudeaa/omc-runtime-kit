@@ -1,6 +1,6 @@
 {
   ".gitignore": "5a02b5d8f6de252472fd31d47649f01aca85daf6ec01ecc10b0ea3abf5a4d5e9",
-  "HANDOFF.md": "4ade0ce18a6d539627664823fe39cc3045b5a5d3420adb4c0a8a888c1b93331a",
+  "HANDOFF.md": "5eeb1575941f8f2372ba53213dcb4371280534732d16ad7b11c87f35595fcecf",
   "MIGRATION.md": "3d9e8efed975c4477a2de768accbb53d451c6cfa4c8a3064963500d400a092cc",
   "PORTABILITY.md": "18a6c93756a0629c516ff6ebf58dfd45de3996ba5cb6843db783fa87c304e3a2",
   "README.md": "e90e68be1f764361fba2f75570f6001e384f1b7a63b43514e2c116dafdf0383a",
@@ -18,6 +18,7 @@
   "evidence/baseline.json": "a57f1130115ca2dd6052f974c5347dd124da1e7630bfc21ed1004acd7e15c404",
   "evidence/kit-validation.json": "3cfeca4d27a17cc024b64cf42b1af13aaaba07f477c01699a79ebda27ffc5289",
   "evidence/portability-validation.json": "2b8453b4b80dffc16f29c8d24184946b1d0ffc7e3e54699ec82207191f2159b4",
+  "evidence/startup-repair-deployment-20260919.json": "92fdd5e8b2d431776ac7b8fe13820b9ba9630ec575cbfedf1155686647e9f8e8",
   "kit.py": "b092482d620da8b619f3446de0d1e3d7bbe62fd7d19bb7c26b5f6dab2c25346f",
   "manifest.json": "44f482f3fb6f30d61e421464ebf961110cd7cf3b91194630dbb2c09e2c0341f3",
   "runtime/codex.sh": "fb610cf6eb9e6f56d24a1ad6de94c27e8bff1340310cab6c8c4b199b07a5a5b3",

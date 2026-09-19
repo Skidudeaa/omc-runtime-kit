@@ -1,0 +1,38 @@
+{
+  "date": "2026-09-19",
+  "repair_commit": "7dc91c8",
+  "ssh_alias": "digitalocean",
+  "hostname": "ubuntu-bigtime",
+  "checkout": "/root/jan25/omc",
+  "active_candidate": "/root/.local/share/omc-pair/staged-20260919-012247/candidate",
+  "activation": "normal_guarded_build",
+  "tests": {
+    "kit": {
+      "passed": 53,
+      "skipped": 2
+    },
+    "workflow": {
+      "passed": 74,
+      "skipped": 0
+    },
+    "native": {
+      "passed": 220,
+      "files": 10
+    }
+  },
+  "checks": {
+    "bundle_integrity": true,
+    "installed_omc_check": true,
+    "candidate_integrity": true,
+    "parent_trust_rejected_before_allocation": true,
+    "exact_fixture_trust_accepted": true,
+    "bash_command_routing": true,
+    "bash_login_routing": true,
+    "codex_authenticated": true,
+    "claude_authenticated": true,
+    "five_existing_blink_panes_preserved": true
+  },
+  "model_calls": 0,
+  "mac_activation": "staged_pending_existing_sessions",
+  "limits": "No new complete model-driven journey; Mac plugin-cache compatibility fixes were not copied to Linux."
+}
