@@ -35,7 +35,7 @@ PATH="$HOME/.local/bin:$PATH" python3 kit.py install --project "$PWD"
 PATH="$HOME/.local/bin:$PATH" python3 workflow/build_candidate.py
 ```
 
-On macOS, `python3 runtime/shell_routing.py --install` installs backed-up, marked routing blocks in `.zshenv` and `.zprofile`. This makes IDE command shells and login shells resolve the same managed `omc` and `codex` wrappers, while preserving the worker process-inspection helper. The supervised launcher also repairs its inherited PATH when invoked directly.
+On macOS, `python3 runtime/shell_routing.py --install` installs backed-up, marked routing blocks in `.zshenv` and `.zprofile`. This makes IDE command shells and login shells resolve the same managed `omc` and `codex` wrappers, while preserving the worker process-inspection helper. The supervised launcher also repairs its inherited PATH when invoked directly. On Linux, the same installer adds backed-up `.bashrc` functions for `omc`, `omc-pair`, and `omc-check` that remove `ANTHROPIC_API_KEY` only from those commands, preserving it for SDKs. Reload with `source ~/.bashrc`. The supervised lead also removes that key inside tmux so server environment inheritance cannot restore it. Direct `command omc-check` remains a strict raw-environment diagnostic; other provider overrides and settings-based credentials still fail validation.
 
 Install activates the shared runtime and both command names transactionally. Rebuild the candidate only when its source/protocol changes and no supervised session is active. Runtime caches, pinned binaries, rollback transactions and old evaluation evidence retain their existing private paths under `~/.local/share/`; those are installation data, not additional source checkouts.
 

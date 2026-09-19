@@ -296,7 +296,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "effective_effort": runtime_facts["lock_values"]["config"]["worker_profile_efforts"][worker_profile],
         "candidate_root": str(root)}), 0o600)
     command = shlex.join([
-        "env", "OMC_PAIR_ACTIVE=1", "SHELL=/bin/bash", "OMC_TEAM_NO_RC=1",
+        "env", "-u", "ANTHROPIC_API_KEY", "OMC_PAIR_ACTIVE=1", "SHELL=/bin/bash", "OMC_TEAM_NO_RC=1",
         "OMC_CODEX_WORKER_PROFILE=" + worker_profile,
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),

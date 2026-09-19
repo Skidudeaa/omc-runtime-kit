@@ -34,3 +34,28 @@ class ShellRoutingTests(unittest.TestCase):
     def test_ambiguous_markers_fail_without_rewriting(self):
         with self.assertRaises(ValueError):
             shell_routing.render(shell_routing.BEGIN + '\n')
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash required')
+class BashSubscriptionRoutingTests(unittest.TestCase):
+    def test_source_twice_scopes_key_removal_preserves_arguments_and_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            managed = home / '.local/bin'
+            managed.mkdir(parents=True)
+            for name in ('omc', 'omc-pair', 'omc-check'):
+                entry = managed / name
+                entry.write_text('#!/bin/sh\n[ -z "${ANTHROPIC_API_KEY+x}" ] || exit 99\n[ "$1" = "argument with spaces" ] || exit 98\nexit 17\n')
+                entry.chmod(0o755)
+            rc = home / '.bashrc'
+            rc.write_text('export ANTHROPIC_API_KEY=fixture-only\n')
+            result = shell_routing.install_file(home, rc, shell_routing.BASH_BLOCK)
+            self.assertEqual(Path(result['backup']).stat().st_mode & 0o777, 0o700)
+            self.assertFalse(shell_routing.install_file(home, rc, shell_routing.BASH_BLOCK)['changed'])
+            script = 'source "$HOME/.bashrc"; source "$HOME/.bashrc"; '
+            for name in ('omc', 'omc-pair', 'omc-check'):
+                script += name + ' "argument with spaces"; [ $? = 17 ] || exit 1; '
+            script += '[ "$ANTHROPIC_API_KEY" = fixture-only ]'
+            result = subprocess.run(['bash', '--noprofile', '--norc', '-ic', script],
+                                    env={**os.environ, 'HOME': directory}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)

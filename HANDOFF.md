@@ -170,3 +170,8 @@ omc-pair --check
 ```
 Do not stop other teams, bypass the maintenance gate, or re-accept unrelated lock drift. Review fresh worker startup and a full task before tagging v1.0.2. Rollback uses the same transaction and digest with `rollback` in place of `activate`.
 The broad kit install also restores coordinator/settings content; use the targeted transaction for this startup fix. Codex version pins and unresolved supervision/notification observations remain as documented in the companion handoff.
+
+
+## Interactive Bash Max routing follow-up (2026-09-19)
+
+The previous DigitalOcean validation covered command and login shells but missed interactive `.bashrc`, which loads an API key from the user's secrets file. Its existing `claude()` function strips that key, but OMC's direct Claude subprocess bypasses shell functions. The Linux shell-routing installer now adds scoped functions for omc, omc-pair, and omc-check. The parent shell and SDK credentials remain unchanged. The supervised lead command also strips the key after entering tmux, including keys retained by an existing tmux server. Other provider overrides and project settings remain checked normally. Regression coverage exercises repeated sourcing, argument and exit-status preservation, and an inert lead that refuses any inherited API key.

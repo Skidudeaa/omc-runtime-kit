@@ -61,7 +61,7 @@ class LauncherTests(unittest.TestCase):
             for project in projects:
                 real_run(["git", "init", "-q", str(project)], check=True)
             agent = root / "inert-agent"
-            agent.write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+            agent.write_text('#!/bin/sh\n[ -z "${ANTHROPIC_API_KEY+x}" ] || exit 97\nexec /bin/sleep 60\n')
             agent.chmod(0o700)
             current = [projects[0]]
             attached = []
@@ -101,7 +101,7 @@ class LauncherTests(unittest.TestCase):
                      mock.patch.object(launcher.Path, "cwd", side_effect=lambda: current[0]), \
                      mock.patch.object(launcher.subprocess, "run", side_effect=run), \
                      mock.patch.object(launcher.release, "inspect_runtime", side_effect=snapshot), \
-                     mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": ""}):
+                     mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": "", "ANTHROPIC_API_KEY": "fixture-only"}):
                     self.assertEqual(launcher.launch_b(["fixture one"]), 0)
                     first = attached[-1]
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
