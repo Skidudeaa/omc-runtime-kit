@@ -1,0 +1,64 @@
+from pathlib import Path
+import json
+import tempfile
+import unittest
+from workspace_preflight import require_workspace_trust, is_team_start
+
+
+class WorkspacePreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.home = self.root / 'codex-home'
+        self.home.mkdir()
+        self.repo = self.root / 'new-clone'
+        self.repo.mkdir()
+
+    def config(self, entries):
+        source = ''.join(f'[projects.{json.dumps(str(path))}]\ntrust_level={json.dumps(level)}\n' for path, level in entries)
+        (self.home / 'config.toml').write_text(source)
+        return source
+
+    def test_fresh_clone_rejected_without_writing_trust(self):
+        with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+            require_workspace_trust(self.repo, self.home)
+        self.assertFalse((self.home / 'config.toml').exists())
+
+    def test_trusted_parent_and_exact_repository(self):
+        for path in (self.root, self.repo):
+            before = self.config([(path,'trusted')])
+            self.assertEqual(require_workspace_trust(self.repo,self.home)['codex_trust'],'trusted')
+            self.assertEqual((self.home/'config.toml').read_text(),before)
+
+    def test_broad_temporary_directory_trust_is_not_workspace_admission(self):
+        self.config([(Path(tempfile.gettempdir()).resolve(),'trusted')])
+        with self.assertRaisesRegex(ValueError,'workspace_trust_required'):
+            require_workspace_trust(self.repo,self.home)
+        self.config([(Path(tempfile.gettempdir()).resolve(),'trusted'),(self.repo,'trusted')])
+        self.assertEqual(require_workspace_trust(self.repo,self.home)['codex_trust'],'trusted')
+
+    def test_specific_distrust_overrides_trusted_parent(self):
+        self.config([(self.root,'trusted'),(self.repo,'untrusted')])
+        with self.assertRaisesRegex(ValueError,'workspace_trust_required'):
+            require_workspace_trust(self.repo,self.home)
+
+    def test_path_aliases_cannot_hide_conflicting_trust(self):
+        alias = self.root/'alias'
+        alias.symlink_to(self.repo,target_is_directory=True)
+        self.config([(alias,'trusted')])
+        self.assertEqual(require_workspace_trust(self.repo,self.home)['codex_trust'],'trusted')
+        self.config([(alias,'trusted'),(self.repo,'untrusted')])
+        with self.assertRaisesRegex(ValueError,'workspace_trust_required'):
+            require_workspace_trust(self.repo,self.home)
+
+    def test_project_config_cannot_trust_itself_or_a_sibling(self):
+        (self.repo/'.codex').mkdir()
+        (self.repo/'.codex/config.toml').write_text(f'[projects.{json.dumps(str(self.repo))}]\ntrust_level="trusted"\n')
+        self.config([(self.root/'new-clone-other','trusted')])
+        with self.assertRaisesRegex(ValueError,'workspace_trust_required'):
+            require_workspace_trust(self.repo,self.home)
+
+    def test_only_launches_need_trust_not_diagnostics_or_shutdown(self):
+        for args in [['team'],['team','1:codex:executor','brief']]:self.assertTrue(is_team_start(args))
+        for args in [[],['version'],['team','api','read-task'],['team','shutdown','fixture'],['team','status','fixture'],['team','--help']]:self.assertFalse(is_team_start(args))

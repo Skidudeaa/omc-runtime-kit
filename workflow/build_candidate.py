@@ -3,10 +3,12 @@
 
 The candidate is a patched copy of the installed OMC plugin. It lives outside git;
 this script makes it reproducible: copy plugin -> apply patch -> build -> test -> pin hashes.
-Refuses to run while a B session is live, because the live session executes from the candidate.
+Activation refuses while a B session is live. --stage-only builds and tests a separate
+immutable candidate without replacing the active manifest.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import shutil
@@ -32,15 +34,15 @@ PINNED = [
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
     "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
-    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "STEP_PROTOCOL.md",
-    "src/team/__tests__/runtime-v2.shutdown.test.ts",
+    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "STEP_PROTOCOL.md",
+    "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
 ]
 BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p]
 VITEST = [
-    "src/team/__tests__/runtime-v2.shutdown.test.ts",
+    "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/__tests__/pair-startup.test.ts",
     "src/team/__tests__/tmux-session.test.ts",
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/team-cleanup-archive.test.ts",
@@ -111,7 +113,10 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
 
 
 def main() -> int:
-    if live_b_sessions():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage-only", action="store_true", help="Build/test a new immutable candidate without changing the active manifest")
+    args = parser.parse_args()
+    if not args.stage_only and live_b_sessions():
         sys.exit("build_candidate: a B session is live; finish it before rebuilding the runtime it executes from.")
     if not PLUGIN.is_dir():
         sys.exit(f"build_candidate: installed plugin not found at {PLUGIN}")
@@ -122,7 +127,7 @@ def main() -> int:
         (stage / name / "node_modules").symlink_to(PLUGIN / "node_modules", target_is_directory=True)
     candidate = stage / "candidate"
     restore_kit_source(candidate)
-    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "STEP_PROTOCOL.md"):
+    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "STEP_PROTOCOL.md"):
         shutil.copyfile(HERE / name, candidate / name)
     run(["git", "apply", "--check", str(HERE / "runtime.patch")], candidate)
     run(["git", "apply", str(HERE / "runtime.patch")], candidate)
@@ -147,8 +152,10 @@ def main() -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     temporary = stage / "candidate.json"
     temporary.write_text(json.dumps(manifest, indent=2) + "\n")
-    temporary.replace(STATE / "candidate.json")
-    print(f"candidate built at {candidate}\nmanifest: {STATE / 'candidate.json'}")
+    if not args.stage_only:
+        temporary.replace(STATE / "candidate.json")
+    manifest_path = temporary if args.stage_only else STATE / "candidate.json"
+    print(f"candidate built at {candidate}\nmanifest: {manifest_path}\nactivated: {not args.stage_only}")
     return 0
 
 

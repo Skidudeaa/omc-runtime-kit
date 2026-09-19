@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import process_observer
+from workspace_preflight import require_workspace_trust, is_team_start
 import hashlib
 import json
 import os
@@ -149,11 +150,15 @@ class Native:
         require(data.get("ok") is not False, f"native {op}: {data}")
         return data
 
+    def preflight(self, workspace):
+        return require_workspace_trust(workspace)
+
     def task(self, binding):
         return self.api("read-task", {"team_name": binding["team"], "task_id": binding["task"]})["task"]
 
     def startup_failure(self, binding):
         directory = self.team_root(binding["team"]) / "workers" / binding["worker"] / "launch-attempts"
+        require(directory.is_dir(), "native startup evidence is missing; preserve the original journal and stop for recovery review; do not rename/reset it or invent a replacement claim")
         pointer = directory / "current.json"
         if pointer.is_file():
             attempt = json.loads(pointer.read_text())["attempt_id"]
@@ -316,6 +321,7 @@ class Ledger:
         require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}", work_id)), "invalid work_id")
         root = Path(args["workspace"]).resolve(strict=True)
         require(git(root, "rev-parse", "--show-toplevel").decode().strip() == str(root), "workspace must be Git root")
+        self.native.preflight(root)
         scope = safe_paths(args["scope"])
         files = safe_paths(args["acceptance_files"])
         argv = args["acceptance_argv"]
@@ -375,10 +381,11 @@ class Ledger:
             elif op == "startup-failed":
                 self.actor(leader=True)
                 require(s["phase"] == "bound", "startup retirement requires an unclaimed binding")
+                require(args.get("evidence"), "startup failure evidence required")
+                observed = self.native.startup_failure(s["binding"])
                 task = self.native.task(s["binding"])
                 require(task["status"] == "pending" and not task.get("claim"), "native task has already advanced")
-                require(args.get("evidence"), "startup failure evidence required")
-                s["process"] = self.native.startup_failure(s["binding"])
+                s["process"] = observed
                 s["failure"] = {"class": "environment", "evidence": args["evidence"], "before_claim": True}
                 s["checkpoint"] = self.checkpoint(s, "startup-failed")
                 s["phase"] = "failed"
@@ -586,6 +593,12 @@ def main():
         return 0
     critical = len(argv) > 2 and argv[:2] == ["team", "api"] and argv[2] in {"claim-task", "transition-task-status", "release-task-claim"}
     if not critical and (not argv or argv[0] != "step"):
+        if is_team_start(argv):
+            try:
+                require_workspace_trust(Path.cwd())
+            except (OSError, ValueError) as error:
+                print(json.dumps({"ok": False, "error": str(error)}))
+                return 1
         os.execv(NODE, [NODE, str(HERE / "bridge/cli.cjs"), *argv])
     parser = argparse.ArgumentParser(description="Durable B step workflow; see STEP_PROTOCOL.md")
     parser.add_argument("family")
@@ -597,6 +610,9 @@ def main():
     parsed = parser.parse_args(argv)
     try:
         args = json.loads(parsed.input)
+        if parsed.operation == "preflight":
+            print(json.dumps({"ok": True, "data": require_workspace_trust(args.get("workspace", os.getcwd()))}))
+            return 0
         leader = Path(os.environ.get("OMC_TEAM_LEADER_CWD") or os.getcwd())
         native = Native(leader)
         ledger = Ledger(native.team_root("pair-ledger").parent.parent / "pair-ledger", native)

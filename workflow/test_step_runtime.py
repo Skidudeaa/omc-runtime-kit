@@ -22,6 +22,9 @@ class FakeNative:
         self.dead = True
         self.calls = 0
 
+    def preflight(self, workspace):
+        return {"codex_trust": "trusted"}
+
     def task(self, b):
         return copy.deepcopy(self.tasks.setdefault((b['team'], b['task']), {'id': b['task'], 'status': 'pending', 'version': 1}))
 
@@ -111,6 +114,13 @@ class StepTests(unittest.TestCase):
         self.call('check')
         self.decide('finish')
         self.ack()
+
+    def test_untrusted_registration_does_not_allocate_an_attempt(self):
+        with mock.patch.object(self.native, 'preflight', side_effect=ValueError('workspace_trust_required')):
+            with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+                self.register(work_id='untrusted')
+        self.assertEqual([s['work_id'] for s in self.ledger.all()], ['fix-answer'])
+        self.assertEqual(self.native.calls, 0)
 
     def test_full_acceptance_completion_and_persistence(self):
         self.ready()
@@ -269,6 +279,12 @@ class StepTests(unittest.TestCase):
             (directory / 'attempt-two').mkdir()
             with self.assertRaisesRegex(GateError, 'ambiguous'):
                 native.startup_failure(binding)
+
+    def test_missing_startup_evidence_has_actionable_hold_not_ledger_reset(self):
+        native = Native(self.repo)
+        with mock.patch.object(native, 'team_root', return_value=self.root/'missing-team'):
+            with self.assertRaisesRegex(GateError, 'do not rename/reset'):
+                native.startup_failure({'team':'fixture','worker':'worker-1'})
 
     def test_failed_startup_can_close_without_fabricating_a_claim(self):
         self.call('bind', team='fixture', task='1', worker='worker-1', profile='omc-pair', workspace=str(self.repo))

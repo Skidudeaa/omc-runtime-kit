@@ -565,7 +565,21 @@
    const claimTaskCommand = formatOmcCliInvocation(
      `team api claim-task --input '${JSON.stringify({ team_name: teamName, task_id: taskId, worker: workerName })}' --json`,
      {},
-@@ -4823,6 +4838,9 @@
+@@ -3065,6 +3080,13 @@
+     }, null, 2), 'utf-8');
+   };
+ 
++  // B must retire its durable binding using native task and provider proof.
++  // Keep even clean worktrees: the ledger checkpoints them before retry.
++  if (process.env.OMC_PAIR_ACTIVE === '1') {
++    await writeFailureMarker({ retained_for_step_recovery: true });
++    return true;
++  }
++
+   if (!safety.hasEvidence) {
+     try {
+       await writeFailureMarker();
+@@ -4823,6 +4845,9 @@
          else paneCleanupUnknown.push(worker.name);
          return false;
        } catch {
@@ -660,3 +674,47 @@
    });
  
    it('keeps worktrees and team state when a worker pane remains alive after shutdown kill', async () => {
+--- a/src/team/__tests__/runtime-v2.dispatch.test.ts
++++ b/src/team/__tests__/runtime-v2.dispatch.test.ts
+@@ -1211,6 +1211,41 @@
+       .rejects.toMatchObject({ code: 'ENOENT' });
+   });
+ 
++  it('retains supervised startup state and clean worktrees for ledger retirement', async () => {
++    const originalPair = process.env.OMC_PAIR_ACTIVE;
++    process.env.OMC_PAIR_ACTIVE = '1';
++    try {
++    cwd = await mkdtempFixture('omc-runtime-v2-worktree-rollback-');
++    execFileSync('git', ['init'], { cwd, stdio: 'pipe' });
++    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd, stdio: 'pipe' });
++    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd, stdio: 'pipe' });
++    await writeFile(join(cwd, 'README.md'), 'worktree rollback test\n', 'utf-8');
++    execFileSync('git', ['add', 'README.md'], { cwd, stdio: 'pipe' });
++    execFileSync('git', ['commit', '-m', 'initial'], { cwd, stdio: 'pipe' });
++    mocks.createTeamSession.mockRejectedValueOnce(new Error('tmux_start_failed'));
++
++    const { startTeamV2 } = await import('../runtime-v2.js');
++
++    await expect(startTeamV2({
++      teamName: 'dispatch-team',
++      workerCount: 1,
++      agentTypes: ['claude'],
++      pluginConfig: { team: { ops: { worktreeMode: 'named' } } },
++      tasks: [{ subject: 'Worktree rollback', description: 'Fail before config persists' }],
++      cwd,
++    })).rejects.toThrow('tmux_start_failed');
++
++    const teamRoot = join(cwd, '.omc', 'state', 'team', 'dispatch-team');
++    expect(JSON.parse(await readFile(join(teamRoot, 'startup-failure.json'), 'utf-8')))
++      .toMatchObject({ retained_for_step_recovery: true, error: 'tmux_start_failed' });
++    expect(await readFile(join(teamRoot, 'worktrees.json'), 'utf-8')).toContain('worker-1');
++    expect(await readFile(join(cwd, '.omc', 'team', 'dispatch-team', 'worktrees', 'worker-1', 'AGENTS.md'), 'utf-8')).toBeTruthy();
++    } finally {
++      if (originalPair === undefined) delete process.env.OMC_PAIR_ACTIVE;
++      else process.env.OMC_PAIR_ACTIVE = originalPair;
++    }
++  });
++
+ 
+   it('uses owner-aware startup allocation when task owners are provided', async () => {
+     cwd = await mkdtempFixture('omc-runtime-v2-owner-startup-');
