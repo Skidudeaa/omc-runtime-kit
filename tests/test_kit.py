@@ -28,6 +28,25 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_vendor_verification_keeps_only_changed_payload_and_still_checks_omitted_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            archive = root / 'vendor.tar.gz'
+            expected = {}
+            with tarfile.open(archive, 'w:gz') as handle:
+                for name, data in [('changed', b'new'), ('unchanged', b'existing')]:
+                    info = tarfile.TarInfo(name)
+                    info.mode = 0o644
+                    info.size = len(data)
+                    handle.addfile(info, io.BytesIO(data))
+                    expected[name] = {'sha256': kit.release.sha256(data), 'mode': 0o644}
+            kit.unpack_payload(archive, root / 'payload', expected, {'changed'})
+            self.assertEqual((root / 'payload/changed').read_bytes(), b'new')
+            self.assertFalse((root / 'payload/unchanged').exists())
+            expected['unchanged']['sha256'] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'integrity mismatch'):
+                kit.unpack_payload(archive, root / 'other', expected, {'changed'})
+
     @unittest.skipUnless(sys.platform == 'linux', 'Linux session mailbox')
     def test_cross_workspace_observer_grant_is_only_the_validated_mailbox(self):
         from observer_session import SESSION_ENV, process_start
@@ -383,6 +402,55 @@ class KitTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "codex_worker"):
                             kit.context()
 
+    def test_restore_observes_updated_npm_without_a_new_kit_pin(self) -> None:
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            layout = SimpleNamespace(home=Path(directory), npm=Path(directory) / "npm")
+            with mock.patch.object(kit.sys, "platform", "darwin"), \
+                 mock.patch.object(kit.platform, "machine", return_value="arm64"), \
+                 mock.patch.object(kit, "mac_worker", return_value=Path("/cached/codex")), \
+                 mock.patch.object(kit.release, "production_layout", return_value=layout), \
+                 mock.patch.object(kit, "read_json", return_value=copy.deepcopy(pinned)), \
+                 mock.patch.object(kit.shutil, "which", return_value="/usr/bin/python3"), \
+                 mock.patch.object(kit.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                 mock.patch.object(kit, "run", side_effect=["2.1.999 (Claude Code)", pinned["versions"]["codex_worker"],
+                     "codex-cli 0.156.0", pinned["versions"]["tmux"], pinned["versions"]["omc_cli"]]):
+                self.assertEqual(kit.context()["pinned"]["versions"]["codex_npm"], "codex-cli 0.156.0")
+
+    def test_settings_upgrade_removes_prompt_veto_and_preserves_other_hooks(self) -> None:
+        custom = {"type": "command", "command": "echo unrelated"}
+        old = {"type": "command", "command": "# omc-runtime-lock-gate\nexit 2"}
+        base = {"permissions": {"deny": ["Read(.env)"]}, "hooks": {
+            "UserPromptSubmit": [{"matcher": "", "hooks": [old, custom]}],
+            "Stop": [{"hooks": [custom]}]}}
+        result = kit.merge_settings(base, kit.read_json(kit.ROOT / "config/claude-settings.json"))
+        self.assertEqual(result["permissions"], base["permissions"])
+        self.assertEqual(result["hooks"]["Stop"], base["hooks"]["Stop"])
+        hooks = [h for g in result["hooks"]["UserPromptSubmit"] for h in g["hooks"]]
+        self.assertIn(custom, hooks)
+        self.assertNotIn(old, hooks)
+        self.assertFalse(any("omc-check" in h["command"] for h in hooks))
+        self.assertEqual(result, kit.merge_settings(result, kit.read_json(kit.ROOT / "config/claude-settings.json")))
+
+    def test_linux_restore_observes_current_worker_and_npm_versions(self) -> None:
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = root / ".local/bin/omc-legacy"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(b"reviewed launcher")
+            pinned["platforms"]["linux-x86_64"]["omc_entry_sha256"] = kit.release.sha256(legacy.read_bytes())
+            with mock.patch.object(kit.sys, "platform", "linux"), \
+                 mock.patch.object(kit.platform, "machine", return_value="x86_64"), \
+                 mock.patch.object(kit.release, "production_layout", return_value=SimpleNamespace(home=root, npm=root / "npm")), \
+                 mock.patch.object(kit, "read_json", return_value=pinned), \
+                 mock.patch.object(kit.shutil, "which", return_value="/usr/bin/node"), \
+                 mock.patch.object(kit, "run", side_effect=["2.1.999 (Claude Code)", "codex-cli 0.156.0",
+                     "codex-cli 0.156.0", "tmux 3.4", "5.4.0"]):
+                versions = kit.context()["pinned"]["versions"]
+                self.assertEqual(versions["codex_npm"], "codex-cli 0.156.0")
+                self.assertEqual(versions["codex_worker"], "codex-cli 0.156.0")
+
 
 class RuntimeCheckTests(unittest.TestCase):
     def test_claude_signed_out_status_is_actionable_even_with_exit_one(self) -> None:
@@ -455,7 +523,7 @@ class RuntimeCheckTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.saved = {"omc_version": "5.4.0", "versions": {
-            "omc_cli": "5.4.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
+            "omc_cli": "5.4.0", "codex_npm": "codex-cli 0.154.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
             "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6-astra"}}
 
     def check(self, observed: dict, failures: list[str] | None = None,
@@ -488,7 +556,7 @@ class RuntimeCheckTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(result["ok"])
         self.assertEqual(result["failures"], [])
-        self.assertNotIn("notices", result)
+        self.assertEqual(result["notices"], [])
         self.assertNotIn("claude", result["lock_values"]["versions"])
 
     def test_legacy_claude_pin_in_saved_lock_is_ignored(self) -> None:
@@ -502,7 +570,7 @@ class RuntimeCheckTests(unittest.TestCase):
                 self.assertEqual(result["failures"], [])
 
     def test_real_runtime_failures_still_block(self) -> None:
-        for section, key, value in [("versions", "codex_worker", "codex-cli 999"),
+        for section, key, value in [("versions", "omc_cli", "5.5.0"),
                                     ("integrity", "worker_wrapper_sha256", "modified"),
                                     ("config", "worker_model", "wrong-model")]:
             with self.subTest(section=section):
@@ -515,6 +583,47 @@ class RuntimeCheckTests(unittest.TestCase):
         code, result = self.check(copy.deepcopy(self.saved), ["authentication probe failed"])
         self.assertEqual(code, 1)
         self.assertIn("authentication probe failed", result["failures"])
+
+    def test_reported_codex_update_incidents_and_next_update_do_not_block(self) -> None:
+        for before, after in [("0.154.0", "0.155.1"), ("0.155.0-alpha.9", "0.155.0-alpha.9.2"),
+                              ("0.155.1", "0.156.0")]:
+            with self.subTest(before=before, after=after):
+                for key in ("codex_npm", "codex_worker"):
+                    self.saved["versions"][key] = "codex-cli " + before
+                observed = copy.deepcopy(self.saved)
+                for key in ("codex_npm", "codex_worker"):
+                    observed["versions"][key] = "codex-cli " + after
+                code, result = self.check(observed)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["failures"], [])
+                self.assertEqual(len(result["notices"]), 2)
+                # New CLI contracts still fail closed even during a version change.
+                code, result = self.check(observed, ["Worker Codex no longer documents sandboxed automatic review"])
+                self.assertEqual(code, 1)
+
+    def test_version_notice_cannot_hide_changed_immutable_worker_bytes(self) -> None:
+        self.saved["integrity"]["codex_worker_sha256"] = "reviewed"
+        observed = copy.deepcopy(self.saved)
+        observed["versions"]["codex_worker"] = "codex-cli 0.156.0"
+        observed["integrity"]["codex_worker_sha256"] = "replaced"
+        code, result = self.check(observed)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("integrity.codex_worker_sha256" in s for s in result["failures"]))
+
+    def test_unidentified_codex_is_not_a_harmless_update(self) -> None:
+        for actual in ("", "unknown", "codex-cli 999", None):
+            observed = copy.deepcopy(self.saved)
+            observed["versions"]["codex_worker"] = actual
+            code, result = self.check(observed)
+            self.assertEqual(code, 1)
+            self.assertIn("could not be identified", result["failures"][0])
+
+    def test_explicit_codex_lock_acceptance_stays_strict(self) -> None:
+        observed = copy.deepcopy(self.saved)
+        observed["versions"]["codex_worker"] = "codex-cli 0.156.0"
+        code, result = self.check(observed, accept=True)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("versions.codex_worker:" in s for s in result["failures"]))
 
     def test_explicit_lock_acceptance_stays_strict(self) -> None:
         # A legacy candidate still carrying a Claude pin must be regenerated, not accepted as-is.

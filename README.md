@@ -19,6 +19,8 @@ omc --legacy               # explicitly use the older unsupervised fallback
 
 If Claude is signed out, both `omc` and `omc-check` report it directly: run `claude auth login` in that terminal, then retry `omc`. An existing login in a different `CLAUDE_CONFIG_DIR` does not establish authentication for the current shell. Authentication failures do not change the runtime lock.
 
+Runtime checks apply to new-session admission, never to ordinary prompts or stop hooks. Codex client updates are reported as notices after actual capability/safeguard checks; they do not require daily lock repairs. Managed configuration and integrity checks remain strict, and `omc team ...` / `omc step ...` recovery continues through the frozen supervised runtime. See [the runtime policy](RUNTIME.md).
+
 Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing dirty files and security settings must be preserved.
 
 ## Source layout
@@ -27,6 +29,7 @@ Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing
 - `workflow/`: supervised launcher, durable attempt/acceptance protocol, supervisor and evaluations.
 - `tests/`: shared runtime tests; workflow tests are alongside its source.
 - [Workflow details](workflow/README.md), [live evaluation](workflow/LIVE_EVALUATION.md), [runtime details](RUNTIME.md), [migration record](MIGRATION.md), [cross-platform validation](PORTABILITY.md).
+- [Managed storage and retention](STORAGE.md), [September 20 repair verification](VERIFICATION-2026-09-20.md).
 
 ## Maintenance
 

@@ -101,9 +101,6 @@ Your fixed task: {spec['brief']}
 Use ONLY {runtime} for native OMC commands and step commands. Read {candidate / 'STEP_PROTOCOL.md'} now. Use this native team command: {runtime} team 1:codex:executor --no-decompose '<brief with work_id and instructions to wait for step binding>'. Your selected team profile is {spec['profile']}. Keep the same inherited profile. The work_id is eval-{spec['fixture']}. Scope: {json.dumps(spec['scope'])}. Repository is {spec['workspace']}. Acceptance argv is ["{sys.executable}","-B","acceptance.py"], acceptance_files ["acceptance.py"]. Baseline is clean and committed. Rollback restores the two owned files from HEAD. External effects are empty. Register BEFORE team launch. Run the native team launch in the background, then read config/tasks and bind immediately while it is still launching. Do not wait synchronously for the launch command; that deadlocks a worker waiting for binding. Bind the created native task as soon as team/worker IDs exist; workspace must be the actual worker cwd from native read-config (native named worktrees are expected; acceptance runs there). For high bind log exception_reason "matched high-first control". Native worker startup may initially wait because binding is not ready; send it the work_id and binding after bind. Actual worker effort must be recorded by step claim. Use the gate's own claim, request, decide, ack, check and complete operations. A native claim-task wrapper result is a step record, not a native claimToken.
 First orient with the worker, issue continue and require ack. Then supervise it to step_ready, independently inspect the diff and step check, issue finish only on passing proof and require worker ack/complete. Lead must not edit implementation or acceptance files. Read ledger status and mailbox regularly; do not wait for a worker answer without checking its request. Do not turn a binding/claim error into speculative direct Node/lifecycle bypass. Use at most two attempts. When completed or genuinely blocked, stop the native team through shutdown. Report exact outcome and evidence. Keep the lead running until workers are stopped. The independent post-acceptance review is run by the external evaluator, not by you. Do not inspect files outside this fixture except the supplied B runtime/protocol. Limit the run to 8 minutes; if blocked, preserve evidence and shut down.
 '''
-    env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', OMC_PAIR_ACTIVE='1', OMC_CODEX_WORKER_PROFILE=spec['profile'], OMC_TEAM_NO_RC='1',
-               SHELL='/bin/bash', PATH=str(HOME / '.local/bin') + os.pathsep + os.environ['PATH'])
-    env.pop('CLAUDECODE', None)
     argv = [executable('claude'), *lead_permissions(), '-p', '--model', 'claude-fable-5-1[1m]', '--effort', 'high',
             '--output-format', 'stream-json', '--verbose', '--max-turns', '70',
             '--append-system-prompt', (candidate / 'coordinator.txt').read_text(),
@@ -111,6 +108,12 @@ First orient with the worker, issue continue and require ack. Then supervise it 
             '--tools', 'Bash,Read,Write,Edit', '--allowedTools', 'Bash,Read,Write,Edit']
     start = time.monotonic()
     with observe(spec['workspace'], candidate), (folder / 'lead.jsonl').open('w') as out, (folder / 'lead.stderr').open('w') as err:
+        # observe installs the session descriptor on Linux. Capture the child
+        # environment only after entering it, just like the production launcher.
+        env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', OMC_PAIR_ACTIVE='1', OMC_CODEX_WORKER_PROFILE=spec['profile'], OMC_TEAM_NO_RC='1',
+                   SHELL='/bin/bash', PATH=str(HOME / '.local/bin') + os.pathsep + os.environ['PATH'])
+        env.pop('CLAUDECODE', None)
+        env.pop('ANTHROPIC_API_KEY', None)
         process = subprocess.Popen(argv, cwd=spec['workspace'], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True)
         session = command(['tmux','display-message','-p','-t',os.environ['TMUX_PANE'],'#{session_name}']).stdout.strip()
         payload = prompt

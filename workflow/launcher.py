@@ -152,7 +152,7 @@ def pair_blockers(snapshot: release.RuntimeSnapshot) -> list[str]:
         if pane.session.startswith("omc-pair-") and not pane.dead
     ]
     for process in snapshot.processes:
-        if process.pid != os.getpid() and "/omc-pair/" in process.command and any(
+        if process.pid != os.getpid() and any(root in process.command for root in ("/omc-pair/", "/omc-runtime-kit/runtimes/")) and any(
             part in process.command
             for part in ("/bridge/cli.cjs", "/bridge/runtime-cli.cjs", "/bridge/team")
         ):

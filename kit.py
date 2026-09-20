@@ -20,6 +20,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "runtime"))
 import release_manager as release
+import storage
 
 BEGIN = "<!-- amo-omc-kit:begin -->"
 END = "<!-- amo-omc-kit:end -->"
@@ -88,7 +89,7 @@ def verify() -> dict[str, Any]:
             "contentDigest": release.sha256(release.encoded(checksums))}
 
 
-def unpack_payload(archive: Path, destination: Path, expected: dict[str, Any]) -> None:
+def unpack_payload(archive: Path, destination: Path, expected: dict[str, Any], needed: set[str] | None = None) -> None:
     """Extract only the exact indexed regular files; reject links, traversal, extras, or missing entries."""
     seen: set[str] = set()
     with tarfile.open(archive, "r:gz") as handle:
@@ -105,6 +106,9 @@ def unpack_payload(archive: Path, destination: Path, expected: dict[str, Any]) -
             record = expected[member.name]
             if release.sha256(data) != record["sha256"] or member.mode != record["mode"]:
                 raise ValueError(f"Archive file integrity mismatch: {member.name}")
+            seen.add(member.name)
+            if needed is not None and member.name not in needed:
+                continue
             path = destination / relative
             release.no_symlinks(path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,7 +162,7 @@ def mac_worker(home: Path, pinned: dict[str, Any], *, capture: bool = False,
 
 
 def context() -> dict[str, Any]:
-    """Require the already-installed, pinned base stack; never install clients or change authentication."""
+    """Require managed pins; observe mutable clients without installing or downgrading them."""
     target = f"{sys.platform}-{platform.machine()}"
     if target not in ("darwin-arm64", "linux-x86_64"):
         raise ValueError(f"Unsupported runtime platform: {target}")
@@ -195,6 +199,13 @@ def context() -> dict[str, Any]:
                 raise ValueError("Claude client version could not be identified")
             # Claude Code auto-updates: require a working client, never lock its version.
             pinned["versions"].pop(key, None)
+        elif key == "codex_npm" or (key == "codex_worker" and sys.platform == "linux"):
+            if not re.fullmatch(r"codex-cli \d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", observed):
+                raise ValueError(f"Codex client version could not be identified: {key}")
+            # Activation probes actual CLI capabilities and safeguards. Mutable
+            # client updates must not require daily kit releases or downgrades.
+            # The Mac worker remains hash/version pinned.
+            pinned["versions"][key] = observed
         elif observed != pinned["versions"][key]:
             raise ValueError(f"Version mismatch: {key}; restore the pinned base client before installing this kit")
     candidates = [sys.executable, shutil.which("python3")]
@@ -240,6 +251,7 @@ def render(name: str, ctx: dict[str, Any], helper: Path) -> bytes:
 
 
 def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
+    storage.canonical_source(Path.home(), ROOT, register=True)
     verified = verify()
     ctx = context()
     layout = ctx["layout"]
@@ -275,10 +287,12 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     files = read_json(ROOT / "vendor/files.json")
     artifacts: list[dict[str, Any]] = []
     for target in ("npm", "plugin"):
-        unpack_payload(ROOT / manifest["archives"][target]["file"], payload / target, files[target])
+        needed = {relative for relative, record in files[target].items()
+                  if release.file_state(layout.target({"target": target, "path": relative})) != {"exists": True, **record}}
+        unpack_payload(ROOT / manifest["archives"][target]["file"], payload / target, files[target], needed)
         for relative, record in files[target].items():
             item = {"source": f"payload/{target}/{relative}", "target": target, "path": relative, "mode": record["mode"]}
-            if release.file_state(layout.target(item)) != {"exists": True, **record}:
+            if relative in needed:
                 artifacts.append(item)
 
     def add(name: str, target: str, data: bytes, mode: int) -> Path:
@@ -347,14 +361,20 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("verify", "doctor", "plan", "install", "rollback"))
+    parser.add_argument("operation", choices=("verify", "doctor", "plan", "install", "rollback", "retention", "restore-archive"))
     parser.add_argument("--project", type=Path, default=Path.home())
     parser.add_argument("--transaction", type=Path)
+    parser.add_argument("--apply", action="store_true", help="Apply the reference-aware retention plan; default is inspection only")
+    parser.add_argument("--archive-id", help="Indexed archive to restore to its original path without activation")
     args = parser.parse_args()
     try:
         verified = verify()
         if args.operation == "verify":
             result = verified
+        elif args.operation == "retention":
+            result = storage.maintain(Path.home(), ROOT, apply=args.apply)
+        elif args.operation == "restore-archive":
+            result = storage.restore(Path.home(), args.archive_id or "")
         elif args.operation == "doctor":
             ctx = context()
             result = {**verified, "runtime": json.loads(run([str(ctx["layout"].checker), "--project", str(args.project), "--json"])),
@@ -362,16 +382,21 @@ def main() -> int:
         elif args.operation == "rollback":
             if not args.transaction:
                 raise ValueError("rollback requires the transaction path printed by install")
-            manager = release.ReleaseManager(args.transaction.resolve())
-            plan = manager.plan()
-            result = manager.rollback(plan["planDigest"])
+            with storage.storage_lock(Path.home()):
+                manager = release.ReleaseManager(args.transaction.resolve())
+                plan = manager.plan()
+                result = manager.rollback(plan["planDigest"])
+            result["retention"] = storage.maintain(Path.home(), ROOT, apply=True)
         else:
-            manager, plan = prepare(args.project.resolve(strict=True))
-            result = {"transaction": str(manager.root), "planDigest": plan["planDigest"], "files": len(plan["files"])}
-            if args.operation == "plan":
-                result["plan"] = plan
-            else:
-                result["activation"] = manager.activate(plan["planDigest"])
+            with storage.storage_lock(Path.home()):
+                manager, plan = prepare(args.project.resolve(strict=True))
+                result = {"transaction": str(manager.root), "planDigest": plan["planDigest"], "files": len(plan["files"])}
+                if args.operation == "plan":
+                    result["plan"] = plan
+                else:
+                    result["activation"] = manager.activate(plan["planDigest"])
+            if args.operation == "install":
+                result["retention"] = storage.maintain(Path.home(), ROOT, apply=True)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

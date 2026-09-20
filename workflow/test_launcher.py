@@ -15,6 +15,24 @@ import build_candidate
 
 
 class LauncherTests(unittest.TestCase):
+    def test_matching_active_runtime_is_reused_without_creating_another_stage(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / 'candidate.json').write_text('{"root":"/verified/runtime"}')
+            with mock.patch.object(build_candidate, 'STATE', root), \
+                 mock.patch.object(build_candidate.storage, 'canonical_source'), \
+                 mock.patch.object(launcher, 'verify_candidate') as verify, \
+                 mock.patch.object(build_candidate.shutil, 'copytree') as copy:
+                self.assertEqual(build_candidate.build(SimpleNamespace(stage_only=False, activate_staged=None, rebuild=False)), 0)
+                verify.assert_called_once_with({'root': '/verified/runtime'}, require_current_source=True)
+                copy.assert_not_called()
+
+    def test_managed_runtime_process_blocks_activation_without_a_tmux_pane(self):
+        snapshot = launcher.release.RuntimeSnapshot((launcher.release.Process(7654321, 1,
+            'node /home/test/.local/share/omc-runtime-kit/runtimes/release/candidate/bridge/cli.cjs'),), ())
+        self.assertTrue(launcher.pair_blockers(snapshot))
+
     def test_runtime_check_surfaces_authentication_and_drift_failures(self):
         for code in (0, 1, 2):
             for failure in ("Claude is not signed in. Run `claude auth login`.", "Worker wrapper differs from lock"):

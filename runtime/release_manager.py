@@ -301,7 +301,7 @@ def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot,
             continue
         unmanaged = (bool(re.match(r"^(?:\S*/)?(?:claude|codex)(?:\s|$)", process.command))
                      or "/claude/versions/" in process.command or "/@anthropic-ai/claude-code/" in process.command)
-        pair_runtime = "/omc-pair/" in process.command and any(part in process.command for part in ("/bridge/cli.cjs", "/bridge/team", "/bin/omc-pair-runtime"))
+        pair_runtime = any(root in process.command for root in ("/omc-pair/", "/omc-runtime-kit/runtimes/")) and any(part in process.command for part in ("/bridge/cli.cjs", "/bridge/team", "/bin/omc-pair-runtime"))
         if any(pattern in process.command for pattern in patterns) or pair_runtime or (include_unmanaged_agents and unmanaged):
             blockers.add(f"Live OMC/runtime owner process: pid {process.pid}")
     for root in known_team_roots(layout, project, snapshot) if team_roots is None else team_roots:

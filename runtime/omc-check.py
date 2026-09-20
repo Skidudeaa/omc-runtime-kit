@@ -1,5 +1,5 @@
 #!@@PYTHON@@
-"""Check the local OMC runtime against a deliberately reviewed version/config lock."""
+"""Check launch compatibility and managed integrity; report client updates as notices."""
 
 from __future__ import annotations
 
@@ -377,13 +377,35 @@ def differences(expected: Any, actual: Any, prefix: str = "") -> list[str]:
     return [] if expected == actual else [f"{prefix}: locked={expected!r}, observed={actual!r}"]
 
 
+def runtime_differences(saved: dict, observed: dict) -> tuple[list[str], list[str]]:
+    """Release labels are evidence; inspect_runtime probes actual CLI compatibility.
+
+    Keep every managed hash/config/path strict, including immutable Mac worker
+    bytes. Never rewrite the saved lock just because an external updater ran.
+    """
+    expected = {**saved, "versions": dict(saved.get("versions", {}))}
+    notices = []
+    for key in ("codex_npm", "codex_worker"):
+        actual = observed.get("versions", {}).get(key)
+        if not isinstance(actual, str) or not re.fullmatch(r"codex-cli \d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", actual):
+            return [f"versions.{key}: Codex client version could not be identified"], notices
+        before = expected["versions"].get(key)
+        if before != actual:
+            notices.append(f"versions.{key}: locked={before!r}, observed={actual!r}; client update, compatibility checked separately")
+        expected["versions"][key] = actual
+    return differences(expected, observed), notices
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Quick check performs no model requests, updates, or worker launches. Run in the
 project's configured interactive shell so its PATH and project overrides are checked.
 Exit codes: 0 healthy, 1 drift/failed check, 2 invalid invocation or inspection error.
 The Claude Code client auto-updates and is not locked (reported under --json only);
-normal checks never rewrite the lock. All other versions, configuration, and integrity stay exact.
+Codex client version changes are advisory: worker CLI capabilities and safeguards
+are checked directly. Normal checks never rewrite the lock. Managed OMC versions,
+configuration, paths, and integrity (including pinned Mac worker bytes) stay exact.
+Run this check before new sessions; never use it to veto continuation or cleanup.
 
 Deliberate lock review/update (never automatic):
   omc-check --show-lock
@@ -419,6 +441,7 @@ quick check does not certify code integration, recovery, or model availability.
         os.chdir(project)
         facts, failures = inspect_runtime(project)
         observed = facts["lock_values"]
+        notices: list[str] = []
         if options.propose_lock or options.accept_lock:
             pin = options.omc_version
         else:
@@ -435,7 +458,8 @@ quick check does not certify code integration, recovery, or model availability.
         if options.accept_lock:
             failures.extend(differences(read_object(options.accept_lock), observed))
         elif not options.propose_lock:
-            failures.extend(differences(saved, observed))
+            drift, notices = runtime_differences(saved, observed)
+            failures.extend(drift)
         if options.propose_lock and not failures:
             print(json.dumps(observed, indent=2, sort_keys=True))
         elif options.accept_lock and not failures:
@@ -447,8 +471,10 @@ quick check does not certify code integration, recovery, or model availability.
             temporary.replace(options.lock)
             print(f"Accepted reviewed runtime lock: {options.lock}")
         elif options.json:
-            print(json.dumps({"ok": not failures, "failures": failures, **facts}, indent=2, sort_keys=True))
+            print(json.dumps({"ok": not failures, "failures": failures, "notices": notices, **facts}, indent=2, sort_keys=True))
         else:
+            for item in notices:
+                print(f"NOTICE {item}", file=sys.stderr)
             for item in failures:
                 print(f"FAIL {item}", file=sys.stderr)
             if not failures:

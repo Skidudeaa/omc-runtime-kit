@@ -27,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 STATE = HOME / ".local/share/omc-pair"
 KIT = Path(os.environ.get("OMC_KIT", HERE.parent)).expanduser()
+sys.path.insert(0, str(KIT / 'runtime'))
+import storage
 SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
@@ -156,27 +158,39 @@ def activate_candidate(manifest_path: Path) -> None:
                 layout.marker.unlink()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage-only", action="store_true", help="Build/test a new immutable candidate without changing the active manifest")
-    parser.add_argument("--activate-staged", type=Path, help="Verify and activate an already built candidate.json with maintenance guards")
-    args = parser.parse_args()
+def build(args) -> int:
+    storage.canonical_source(HOME, KIT, register=True)
     if args.activate_staged:
         if args.stage_only:
-            parser.error("--stage-only and --activate-staged are mutually exclusive")
+            raise ValueError("--stage-only and --activate-staged are mutually exclusive")
         activate_candidate(args.activate_staged.resolve(strict=True))
         print(f"activated: {args.activate_staged}")
         return 0
     initial_source = source_identity(KIT)
+    if not args.stage_only and not args.rebuild and (STATE / 'candidate.json').exists():
+        import launcher
+        current = json.loads((STATE / 'candidate.json').read_text())
+        try:
+            launcher.verify_candidate(current, require_current_source=True)
+        except ValueError:
+            pass
+        else:
+            print(f"reused verified active runtime: {current['root']}")
+            return 0
     if not args.stage_only and live_b_sessions():
         sys.exit("build_candidate: a B session is live; finish it before rebuilding the runtime it executes from.")
     if not PLUGIN.is_dir():
         sys.exit(f"build_candidate: installed plugin not found at {PLUGIN}")
-    stage = STATE / f"staged-{time.strftime('%Y%m%d-%H%M%S')}"
+    stage = storage.base(HOME) / 'runtimes' / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
     stage.mkdir(parents=True)
-    for name in ("baseline", "candidate"):
-        shutil.copytree(PLUGIN, stage / name, ignore=IGNORE)
-        (stage / name / "node_modules").symlink_to(PLUGIN / "node_modules", target_is_directory=True)
+    # Baseline is provenance, not another executable installation. Keep only
+    # the files actually compared or used to construct the skill overlays.
+    for relative in set(BASELINE_PINNED) | {'skill-bodies/team/SKILL.md', 'skill-bodies/autopilot/SKILL.md'}:
+        destination = stage / 'baseline' / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PLUGIN / relative, destination)
+    shutil.copytree(PLUGIN, stage / 'candidate', ignore=IGNORE)
+    (stage / 'candidate/node_modules').symlink_to(PLUGIN / 'node_modules', target_is_directory=True)
     candidate = stage / "candidate"
     restore_kit_source(candidate)
     shutil.copyfile(KIT / "runtime/observer_session.py", candidate / "observer_session.py")
@@ -213,6 +227,20 @@ def main() -> int:
     manifest_path = temporary if args.stage_only else STATE / "candidate.json"
     print(f"candidate built at {candidate}\nmanifest: {manifest_path}\nactivated: {not args.stage_only}")
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stage-only', action='store_true')
+    parser.add_argument('--activate-staged', type=Path)
+    parser.add_argument('--rebuild', action='store_true', help='Build again even when the active release already matches verified source')
+    args = parser.parse_args()
+    with storage.storage_lock(HOME):
+        result = build(args)
+    if not args.stage_only:
+        report = storage.maintain(HOME, KIT, apply=True)
+        print(f"retention: archived {len(report['archived_this_run'])} unreferenced trees")
+    return result
 
 
 if __name__ == "__main__":
