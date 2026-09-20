@@ -112,6 +112,15 @@ def changed_files(root):
 
 def tree_hash(root):
     """Actual contents, HEAD and modes, including nonignored untracked files."""
+    gitlinks = {}
+    for entry in git(root, "ls-files", "--stage", "-z").split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, oid, stage = metadata.split()
+        if mode == b"160000":
+            require(stage == b"0", f"unmerged gitlink: {os.fsdecode(name)}")
+            gitlinks[os.fsdecode(name)] = oid
     names = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0")
     hashes = []
     for name in sorted(set(n for n in names if n)):
@@ -125,8 +134,18 @@ def tree_hash(root):
             value = str(p.stat().st_mode).encode() + b":" + p.read_bytes()
         elif not p.exists():
             value = b"deleted"
+        elif relative in gitlinks and p.is_dir():
+            if (p / ".git").exists():
+                require(Path(os.fsdecode(git(p, "rev-parse", "--show-toplevel")).strip()).resolve() == p.resolve(),
+                        f"gitlink does not own its checkout: {relative}")
+                value = b"checkout:" + tree_hash(p).encode()
+            else:
+                require(not any(p.iterdir()), f"gitlink has files without checkout metadata: {relative}")
+                value = b"uninitialized"
         else:
             raise GateError(f"unsupported acceptance input: {relative}")
+        if relative in gitlinks:
+            value = b"gitlink:" + gitlinks[relative] + b":" + value
         hashes.append([relative, digest(value)])
     return digest(git(root, "rev-parse", "HEAD") + json.dumps(hashes).encode())
 
