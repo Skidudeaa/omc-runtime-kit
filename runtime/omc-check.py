@@ -27,12 +27,44 @@ LEAD_MODEL = "claude-fable-5-1[1m]"
 PROFILE_EFFORTS = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
 
 
+class CheckFailure(RuntimeError):
+    """A known prerequisite failure with a safe, actionable diagnostic."""
+
+
 def run(args: list[str], env: dict[str, str] | None = None) -> str:
     """Run a local inspection command; raise without echoing possibly sensitive output."""
     result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=25)
     if result.returncode:
         raise RuntimeError(f"{Path(args[0]).name} inspection exited {result.returncode}")
     return result.stdout.strip()
+
+
+def inspect_claude_auth(binary: str, env: dict[str, str]) -> dict[str, Any]:
+    """Claude uses exit 1 for a valid signed-out status; inspect that JSON first."""
+    try:
+        result = subprocess.run([binary, "auth", "status"], capture_output=True,
+                                text=True, env=env, timeout=25)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Claude auth status timed out; run `claude auth status` in this terminal") from None
+    try:
+        raw = json.loads(result.stdout)
+    except ValueError:
+        raw = None
+    if not isinstance(raw, dict) or type(raw.get("loggedIn")) is not bool or result.returncode not in (0, 1):
+        raise RuntimeError(f"Claude auth status inspection failed (exit {result.returncode}); "
+                           "run `claude auth status` in this terminal")
+    if raw["loggedIn"] is False:
+        raise CheckFailure("Claude is not signed in. Run `claude auth login` in this terminal, "
+                           "then retry `omc`. If already signed in elsewhere, check CLAUDE_CONFIG_DIR.")
+    if result.returncode:
+        raise RuntimeError(f"Claude auth status inspection failed (exit {result.returncode}); "
+                           "run `claude auth status` in this terminal")
+    expected = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
+    # Never retain account identities, credentials or arbitrary subprocess output.
+    if any(raw.get(key) != value for key, value in expected.items()):
+        raise CheckFailure("Claude is not using the expected Max subscription. Run `claude auth status` "
+                           "in this terminal and `claude auth login` with the Max account.")
+    return expected
 
 
 def digest(path: Path) -> str:
@@ -95,7 +127,8 @@ def wrapper_probe(wrapper: Path, env: dict[str, str], profile: str = "omc-worker
         probe.write_text(substituted)
         worker_env = {**env, "OMC_TEAM_WORKER": "omc-check/worker-1"}
         # The inert probe is not a worker in the caller's live team.
-        for key in ("OMC_TEAM_STATE_ROOT", "OMC_TEAM_LEADER_CWD", "OMC_CODEX_WORKER_PROFILE"):
+        for key in ("OMC_TEAM_STATE_ROOT", "OMC_TEAM_LEADER_CWD", "OMC_CODEX_WORKER_PROFILE",
+                    "OMC_PAIR_OBSERVER_SESSION", "OMC_PAIR_ACTIVE"):
             worker_env.pop(key, None)
         worker_env["OMC_CODEX_WORKER_PROFILE"] = profile
         return json.loads(run([sys.executable if is_python else "/bin/sh", str(probe),
@@ -153,10 +186,9 @@ def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
         check(not env.get(key), f"{key} is set and can override Max routing", failures)
     check(not settings.get("apiKeyHelper"), "apiKeyHelper can override Max authentication", failures)
-    auth_raw = json.loads(run([clis["claude"], "auth", "status"], env))
-    auth = {key: auth_raw.get(key) for key in ("loggedIn", "authMethod", "apiProvider", "subscriptionType")}
-    check(auth == {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"},
-          "Claude auth is not the expected logged-in Max account", failures)
+    if failures:
+        raise CheckFailure("\n".join(failures))
+    auth = inspect_claude_auth(clis["claude"], env)
     lead_model = env.get("ANTHROPIC_MODEL") or settings.get("model")
     check(lead_model == LEAD_MODEL, f"Lead model differs from {LEAD_MODEL}", failures)
     node_code = """
@@ -241,6 +273,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         check("Usage: codex-code-mode-host" in run([str(companion), "--help"]),
               "Pinned Codex code-mode host failed its startup probe", failures)
     integrity["worker_profile_helper_sha256"] = digest(WORKER_PROFILE_HELPER)
+    integrity["observer_session_sha256"] = digest(WORKER_PROFILE_HELPER.with_name("observer_session.py"))
     entry_policy = WORKER_PROFILE_HELPER.with_name("entry_policy.py")
     integrity["entry_policy_sha256"] = digest(entry_policy)
     global_hooks = read_object(Path.home() / ".claude/settings.json").get("hooks", {})
@@ -427,8 +460,12 @@ quick check does not certify code integration, recovery, or model availability.
         return 1 if failures else 0
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
         # Never include command output, settings contents, or auth data in errors.
-        print(f"ERROR {type(error).__name__}: {error if isinstance(error, (RuntimeError, FileNotFoundError)) else 'invalid local inspection data'}", file=sys.stderr)
-        return 2
+        message = str(error) if isinstance(error, (RuntimeError, FileNotFoundError)) else "invalid local inspection data"
+        if options.json:
+            print(json.dumps({"ok": False, "failures": [message]}, indent=2))
+        else:
+            print(f"{'FAIL' if isinstance(error, CheckFailure) else 'ERROR'} {message}", file=sys.stderr)
+        return 1 if isinstance(error, CheckFailure) else 2
 
 
 if __name__ == "__main__":

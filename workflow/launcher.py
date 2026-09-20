@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import uuid
+from candidate_source import source_identity
 from host_runtime import executable, legacy_entry, lead_permissions, process_cwd, prefer_managed_commands
 from collections.abc import Iterator
 
@@ -75,24 +76,25 @@ def shared_scope(left: tuple[str, str], right: tuple[str, str]) -> bool:
 @contextmanager
 def project_lock(scope: tuple[str, str]) -> Iterator[None]:
     """Reserve both resources; unrelated projects acquire different locks."""
-    directory = STATE / "launch-locks"
-    directory.mkdir(parents=True, exist_ok=True)
-    handles = []
-    try:
-        for value in sorted(set(scope)):
-            handle = (directory / (hashlib.sha256(value.encode()).hexdigest() + ".lock")).open("a")
-            handles.append(handle)
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise ValueError("Another OMC launch/session owns this repository or team-state directory.") from error
-        marker = HOME / ".config/claude-omc/release-in-progress.json"
-        if marker.exists() or marker.is_symlink():
-            raise ValueError("A shared runtime release is in progress; wait for it to finish.")
-        yield
-    finally:
-        for handle in reversed(handles):
-            handle.close()
+    with release.maintenance_lock(HOME / ".config/claude-omc/release-in-progress.json", shared=True):
+        directory = STATE / "launch-locks"
+        directory.mkdir(parents=True, exist_ok=True)
+        handles = []
+        try:
+            for value in sorted(set(scope)):
+                handle = (directory / (hashlib.sha256(value.encode()).hexdigest() + ".lock")).open("a")
+                handles.append(handle)
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise ValueError("Another OMC launch/session owns this repository or team-state directory.") from error
+            marker = HOME / ".config/claude-omc/release-in-progress.json"
+            if marker.exists() or marker.is_symlink():
+                raise ValueError("A shared runtime release is in progress; wait for it to finish.")
+            yield
+        finally:
+            for handle in reversed(handles):
+                handle.close()
 
 
 def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -> release.RuntimeSnapshot:
@@ -158,7 +160,7 @@ def pair_blockers(snapshot: release.RuntimeSnapshot) -> list[str]:
     return sorted(set(blockers))
 
 
-def verify_candidate(manifest: dict) -> None:
+def verify_candidate(manifest: dict, *, require_current_source: bool = False, check_baseline: bool = True) -> None:
     root = Path(manifest["root"])
     if not root.is_absolute() or not root.is_dir():
         raise ValueError("B runtime is missing; rebuild the staged candidate.")
@@ -171,19 +173,31 @@ def verify_candidate(manifest: dict) -> None:
     prompt = root / "coordinator.txt"
     if not prompt.is_file() or hashlib.sha256(prompt.read_bytes()).hexdigest() != manifest["coordinator_sha256"]:
         raise ValueError("B coordinator instructions changed after validation.")
-    for path_text, expected in manifest.get("baseline_files", {}).items():
+    for path_text, expected in (manifest.get("baseline_files", {}) if check_baseline else {}).items():
         path = Path(path_text)
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise ValueError(f"A changed since B was staged: {path.name}. Reconcile the candidates before comparing.")
+    if require_current_source and manifest.get("source_files") != source_identity(KIT):
+        raise ValueError("Active candidate does not match OMC source. Finish OMC sessions, then run "
+                         "python3 workflow/build_candidate.py from the OMC repository before starting new work.")
 
 
 def inspect_shared_runtime() -> dict:
     """Require installed profile behavior, not merely a source-level effort declaration."""
     result = subprocess.run([str(HOME / ".local/bin/omc-check"), "--json"],
                             capture_output=True, text=True, timeout=120)
-    if result.returncode:
-        raise ValueError("Shared worker runtime check failed; run omc-check to inspect it.")
-    facts = json.loads(result.stdout)
+    try:
+        facts = json.loads(result.stdout)
+    except ValueError:
+        facts = None
+    if not isinstance(facts, dict):
+        raise ValueError("Shared worker runtime check returned no diagnostic; run `omc-check` in this terminal.")
+    if result.returncode or facts.get("ok") is not True:
+        failures = facts.get("failures")
+        if isinstance(failures, list) and failures and all(isinstance(item, str) for item in failures):
+            # Only forward the checker's sanitized diagnostics, never raw stderr.
+            raise ValueError("Shared runtime check failed:\n" + "\n".join(failures))
+        raise ValueError("Shared worker runtime check failed; run `omc-check` in this terminal.")
     expected = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
     if facts.get("ok") is not True or facts.get("lock_values", {}).get("config", {}).get("worker_profile_efforts") != expected:
         raise ValueError("Installed runtime lacks verified medium/high profiles; activate the kit before launching the effort trial.")
@@ -204,7 +218,7 @@ def describe() -> dict:
               "blockers": blockers, "project_scope": scope, "live_comparison_run": False}
     if MANIFEST.exists():
         manifest = release.object_at(MANIFEST)
-        verify_candidate(manifest)
+        verify_candidate(manifest, require_current_source=True)
         result.update(candidate_verified=True, behavioral_acceptance=manifest["behavioral_acceptance"],
                       activation_ready=manifest.get("activation_ready", False))
     else:
@@ -270,7 +284,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     if blockers:
         raise ValueError("\n".join(blockers) + "\nB was not started. Finish existing work first; nothing was stopped.")
     manifest = release.object_at(MANIFEST)
-    verify_candidate(manifest)
+    verify_candidate(manifest, require_current_source=True)
     if not manifest.get("activation_ready"):
         raise ValueError("B is staged, not launchable yet: candidate checks or launch-guard setup remain pending.")
     runtime_facts = inspect_shared_runtime()
@@ -329,6 +343,7 @@ def main() -> int:
                   "omc --worker-policy high-first [task] — supervised work with high effort.\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --check — verify the runtime without launching.\n"
+                  "omc team status/shutdown ...; omc step ... — supervised inspection and recovery.\n"
                   "omc --legacy [args] — explicit unsupervised fallback.\n"
                   "omc-pair remains a compatibility alias. Fast mode is disabled for all workers.")
             return 0
@@ -339,7 +354,7 @@ def main() -> int:
             return 0
         if args == ["--check"]:
             manifest = release.object_at(MANIFEST)
-            verify_candidate(manifest)
+            verify_candidate(manifest, require_current_source=True)
             inspect_shared_runtime()
             print("Supervised OMC runtime and shared worker profiles verified.")
             return 0
@@ -349,6 +364,15 @@ def main() -> int:
             return launch_b(args[2:], args[1])
         if args[:1] == ["team"] and is_launch(args):
             raise ValueError("Start supervised work with omc [task text]; raw team launch requires omc --legacy team [...].")
+        if args[:1] in (["team"], ["step"]):
+            # Cleanup must use the same lifecycle gate as supervised execution.
+            # Source edits or signed-out clients must not strand existing teams:
+            # verify frozen runtime integrity, without new-launch prerequisites.
+            manifest = release.object_at(MANIFEST)
+            verify_candidate(manifest, check_baseline=False)
+            runtime = str(Path(manifest["root"]) / "bin/omc-pair-runtime")
+            os.execv(runtime, [runtime, *args])
+            return 0
         if not is_launch(args):
             return baseline(args)
         if args[:1] == ["launch"]:

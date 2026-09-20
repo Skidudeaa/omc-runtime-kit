@@ -72,6 +72,8 @@ def file_hash(root, relative):
 
 
 def process_identity(pid):
+    if sys.platform == "linux" and not os.environ.get("OMC_TEAM_WORKER"):
+        return process_observer.identity(pid)
     observed = process_observer.request("identity", pid=pid)
     if observed is not None:
         return observed["data"]
@@ -151,10 +153,36 @@ class Native:
         return data
 
     def preflight(self, workspace):
-        return require_workspace_trust(workspace)
+        return {**require_workspace_trust(workspace), **process_observer.require_ready()}
 
     def task(self, binding):
         return self.api("read-task", {"team_name": binding["team"], "task_id": binding["task"]})["task"]
+
+    def bindable(self, binding) -> None:
+        config = json.loads((self.team_root(binding["team"]) / "config.json").read_text())
+        require(config.get("lifecycle_state") not in {"shutting_down", "stopped"},
+                "team is shutting down or stopped; preserve its recovery evidence")
+
+    def cleanup_required(self, team: str) -> dict:
+        """Inspect bindings while serializing with in-flight bind commits."""
+        root = self.team_root(team)
+        path = root.parent.parent / "pair-ledger/steps.sqlite3"
+        if not path.exists():
+            return {"preserve": False, "steps": []}
+        require(not any(p.is_symlink() for p in (path, *path.parents)), "ledger path is symlinked")
+        # No data is written. Wait for in-flight bind; its lifecycle check runs
+        # in the same transaction. The native stopped fence rejects later binds.
+        db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=15, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            steps = [json.loads(row[0]) for row in db.execute("SELECT body FROM steps")]
+            bound = [s for s in steps if s.get("binding", {}).get("team") == team]
+            config = json.loads((root / "config.json").read_text()) if bound else {}
+            held = [s["work_id"] for s in bound
+                    if config.get("lifecycle_state") != "stopped" or s["phase"] not in {"failed", "completed"}]
+            return {"preserve": bool(held), "steps": held}
+        finally:
+            db.close()
 
     def startup_failure(self, binding):
         directory = self.team_root(binding["team"]) / "workers" / binding["worker"] / "launch-attempts"
@@ -174,11 +202,15 @@ class Native:
                     and retired.get("worker_name") == binding["worker"], "retired launch identity mismatch")
         require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", attempt)), "invalid launch attempt")
         started = json.loads((directory / attempt / "provider-started.json").read_text())
-        terminal = json.loads((directory / attempt / "provider-started.json.terminal").read_text())
-        require(terminal.get("cleanup_verified") is True and terminal.get("attempt_id") == attempt
-                and terminal.get("pid") == started.get("pid") and process_identity(int(started["pid"])) is None,
-                "startup process termination is not proven")
-        return {"pid": started["pid"], "started": "terminated-launch:" + attempt, "launch_attempt": attempt, "effort": None, "terminal": terminal}
+        # Native writes `.terminal` for observed exits and `.termination-complete`
+        # for forced stops; either proves cleanup only for this exact launch.
+        receipts = [json.loads(p.read_text()) for suffix in ("terminal", "termination-complete")
+                    for p in [directory / attempt / f"provider-started.json.{suffix}"] if p.is_file()]
+        identity = ("attempt_id", "nonce", "team_name", "worker_name", "pid", "process_start_identity")
+        matching = [r for r in receipts if r.get("cleanup_verified") is True and r.get("attempt_id") == attempt
+                    and all(r.get(k) == started.get(k) for k in identity if k in started)]
+        require(bool(matching) and process_identity(int(started["pid"])) is None, "startup process termination is not proven")
+        return {"pid": started["pid"], "started": "terminated-launch:" + attempt, "launch_attempt": attempt, "effort": None, "terminal": matching[0]}
 
     def scaffolding(self, binding):
         backup = self.team_root(binding["team"]) / "workers" / binding["worker"] / "worktree-root-agents.json"
@@ -368,11 +400,13 @@ class Ledger:
                 if s["attempt"] and profile != s["binding"]["profile"]:
                     require(profile == "omc-routine" and s["failure"]["class"] == "reasoning", "only reasoning failures justify raising effort")
                 workspace = Path(args["workspace"]).resolve(strict=True)
+                self.native.preflight(Path(s["contract"]["workspace"]))
                 require(git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip() == s["contract"]["repository"], "binding is outside registered repository")
                 require(git(workspace, "rev-parse", "HEAD").decode().strip() == s["contract"]["baseline"], "binding baseline differs from fixed contract")
                 b = {k: args[k] for k in ("team", "task", "worker", "profile")}
                 require(bool(re.fullmatch(r"worker-\d+", b["worker"])), "invalid worker")
                 b.update(workspace=str(workspace), exception_reason=args.get("exception_reason"), recovery=args.get("recovery"))
+                self.native.bindable(b)
                 task = self.native.task(b)
                 require(task["status"] == "pending" and not task.get("claim"), "native task is already claimed or terminal")
                 self.db.execute("INSERT INTO bindings VALUES(?,?,?)", (b["team"], b["task"], s["work_id"]))
@@ -596,6 +630,7 @@ def main():
         if is_team_start(argv):
             try:
                 require_workspace_trust(Path.cwd())
+                process_observer.require_ready()
             except (OSError, ValueError) as error:
                 print(json.dumps({"ok": False, "error": str(error)}))
                 return 1
@@ -611,10 +646,15 @@ def main():
     try:
         args = json.loads(parsed.input)
         if parsed.operation == "preflight":
-            print(json.dumps({"ok": True, "data": require_workspace_trust(args.get("workspace", os.getcwd()))}))
+            print(json.dumps({"ok": True, "data": Native(Path.cwd()).preflight(args.get("workspace", os.getcwd()))}))
             return 0
+        if parsed.operation == "register":
+            Native(Path.cwd()).preflight(args["workspace"])
         leader = Path(os.environ.get("OMC_TEAM_LEADER_CWD") or os.getcwd())
         native = Native(leader)
+        if parsed.operation == "cleanup-check":
+            print(json.dumps({"ok": True, "data": native.cleanup_required(args["team"])}))
+            return 0
         ledger = Ledger(native.team_root("pair-ledger").parent.parent / "pair-ledger", native)
         result = ledger.gate_native(parsed.operation, args) if critical else ledger.execute(parsed.operation, args)
         print(json.dumps({"ok": True, "data": result}))

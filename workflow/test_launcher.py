@@ -15,12 +15,33 @@ import build_candidate
 
 
 class LauncherTests(unittest.TestCase):
+    def test_runtime_check_surfaces_authentication_and_drift_failures(self):
+        for code in (0, 1, 2):
+            for failure in ("Claude is not signed in. Run `claude auth login`.", "Worker wrapper differs from lock"):
+                result = subprocess.CompletedProcess([], code,
+                    stdout=json.dumps({"ok": False, "failures": [failure]}), stderr="private raw output")
+                with self.subTest(code=code, failure=failure), \
+                     mock.patch.object(launcher.subprocess, "run", return_value=result):
+                    with self.assertRaises(ValueError) as caught:
+                        launcher.inspect_shared_runtime()
+                    self.assertIn(failure, str(caught.exception))
+                    self.assertNotIn("private", str(caught.exception))
+
+    def test_runtime_check_rejects_malformed_diagnostics_without_echoing_output(self):
+        for output in ("private non-JSON output", "[]", '{"ok": false, "failures": "private malformed failures"}'):
+            result = subprocess.CompletedProcess([], 2, stdout=output, stderr="private raw output")
+            with self.subTest(output=output), mock.patch.object(launcher.subprocess, "run", return_value=result):
+                with self.assertRaises(ValueError) as caught:
+                    launcher.inspect_shared_runtime()
+                self.assertIn("omc-check", str(caught.exception))
+                self.assertNotIn("private", str(caught.exception))
+
     def test_public_command_defaults_to_supervised_and_legacy_is_explicit(self):
         for args, supervised, forwarded in [
             ([], True, []), (["fix the parser"], True, ["fix the parser"]),
             (["launch"], True, []), (["--legacy", "launch"], False, ["launch"]),
             (["--version"], False, ["--version"]),
-            (["team", "status", "fixture"], False, ["team", "status", "fixture"]),
+            (["--legacy", "team", "status", "fixture"], False, ["team", "status", "fixture"]),
         ]:
             with self.subTest(args=args), mock.patch.object(launcher.sys, "argv", ["omc", *args]), \
                  mock.patch.object(launcher, "launch_b", return_value=0) as pair, \
@@ -28,6 +49,24 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(launcher.main(), 0)
                 (pair if supervised else legacy).assert_called_once_with(forwarded)
                 (legacy if supervised else pair).assert_not_called()
+
+    def test_public_shutdown_and_recovery_never_fall_through_to_legacy(self):
+        for args in (["team", "shutdown", "fixture", "--force"],
+                     ["team", "status", "fixture"],
+                     ["step", "startup-failed", "--input", "{}"]):
+            with self.subTest(args=args), \
+                 mock.patch.object(launcher.sys, "argv", ["omc", *args]), \
+                 mock.patch.object(launcher, "baseline", return_value=0) as legacy, \
+                 mock.patch.object(launcher, "launch_b", return_value=0) as start, \
+                 mock.patch.object(launcher.release, "object_at", return_value={"root": "/frozen/runtime"}), \
+                 mock.patch.object(launcher, "verify_candidate") as verify, \
+                 mock.patch.object(launcher.os, "execv") as execute:
+                launcher.main()
+                legacy.assert_not_called()
+                start.assert_not_called()
+                execute.assert_called_once_with("/frozen/runtime/bin/omc-pair-runtime",
+                    ["/frozen/runtime/bin/omc-pair-runtime", *args])
+                verify.assert_called_once_with({"root": "/frozen/runtime"}, check_baseline=False)
 
     def test_raw_team_launch_cannot_silently_select_legacy(self):
         with mock.patch.object(launcher.sys, "argv", ["omc", "team", "2:codex", "work"]), \
@@ -56,6 +95,7 @@ class LauncherTests(unittest.TestCase):
             (candidate / "coordinator.txt").write_bytes(prompt)
             manifest = root / "candidate.json"
             manifest.write_text(json.dumps({"root": str(candidate), "files": {}, "activation_ready": True,
+                "source_files": build_candidate.source_identity(launcher.KIT),
                 "coordinator_sha256": hashlib.sha256(prompt).hexdigest()}))
             projects = [root / "first", root / "second", root / "third"]
             for project in projects:
@@ -137,7 +177,7 @@ class LauncherTests(unittest.TestCase):
             baseline, candidate = root / "baseline", root / "candidate"
             source = candidate / "src/utils/omc-cli-rendering.ts"
             source.parent.mkdir(parents=True)
-            source.write_text("const PAIR_CLI = '__OMC_PAIR_RUNTIME__';")
+            source.write_text("const PAIR_CLI = '__OMC_PAIR_RUNTIME__';\nconst PAIR_RUNTIME_PATH = '__OMC_PAIR_RUNTIME_PATH__';")
             (candidate / "coordinator.txt").write_text("CURRENT EFFORT POLICY")
             for name in ("team", "autopilot"):
                 for base in (baseline, candidate):
@@ -168,6 +208,54 @@ class LauncherTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "lacks verified"):
                         launcher.inspect_shared_runtime()
 
+    def test_current_source_required_rejects_stale_and_unversioned_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "coordinator.txt").write_text("frozen")
+            manifest = {"root": directory, "files": {},
+                        "coordinator_sha256": hashlib.sha256(b"frozen").hexdigest()}
+            for identity in (None, {"workflow/runtime.patch": "stale"}):
+                manifest["source_files"] = identity
+                with self.assertRaisesRegex(ValueError, "does not match OMC source"):
+                    launcher.verify_candidate(manifest, require_current_source=True)
+            manifest["source_files"] = build_candidate.source_identity(launcher.KIT)
+            launcher.verify_candidate(manifest, require_current_source=True)
+
+    def test_candidate_activation_preserves_previous_and_refuses_unresolved_workers(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            lock = root / "runtime-lock.json"
+            lock.write_text("{}")
+            active = root / "candidate.json"
+            active.write_text('{"root":"previous"}')
+            staged = root / "stage/candidate.json"
+            staged.parent.mkdir()
+            staged.write_text('{"root":"new"}')
+            layout = SimpleNamespace(lock=lock, marker=root / ".config/claude-omc/release-in-progress.json")
+            layout.marker.parent.mkdir(parents=True)
+            with mock.patch.object(build_candidate, "STATE", root), \
+                 mock.patch.object(launcher, "STATE", root), \
+                 mock.patch.object(launcher, "HOME", root), \
+                 mock.patch.object(launcher, "verify_candidate"), \
+                 mock.patch.object(launcher.release, "production_layout", return_value=layout), \
+                 mock.patch.object(launcher.release, "inspect_runtime"), \
+                 mock.patch.object(launcher.release, "runtime_blockers", return_value=["Unresolved team startup"]) as blockers:
+                with self.assertRaisesRegex(ValueError, "Unresolved team startup"):
+                    build_candidate.activate_candidate(staged)
+                self.assertEqual(json.loads(active.read_text())["root"], "previous")
+                self.assertFalse(layout.marker.exists())
+                blockers.return_value = []
+                with launcher.project_lock(("repository", "team-state")):
+                    with self.assertRaises(BlockingIOError):
+                        build_candidate.activate_candidate(staged)
+                self.assertEqual(json.loads(active.read_text())["root"], "previous")
+                build_candidate.activate_candidate(staged)
+                self.assertEqual(json.loads(active.read_text())["root"], "new")
+                receipt = json.loads((staged.parent / "activation-receipt.json").read_text())
+                self.assertEqual(json.loads(Path(receipt["previous_manifest"]).read_text())["root"], "previous")
+                self.assertFalse(layout.marker.exists())
+
     def test_candidate_prompt_is_independent_of_working_copy(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -192,7 +280,7 @@ class LauncherTests(unittest.TestCase):
 
     def test_project_locks_allow_unrelated_projects_and_reject_shared_resources(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher, "STATE", Path(directory).resolve()), \
-             mock.patch.object(launcher, "HOME", Path(directory)):
+             mock.patch.object(launcher, "HOME", Path(directory).resolve()):
             with launcher.project_lock(("repo-a", "state-a")):
                 with launcher.project_lock(("repo-b", "state-b")):
                     pass
@@ -205,7 +293,7 @@ class LauncherTests(unittest.TestCase):
 
     def test_release_marker_blocks_all_project_launches(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher, "STATE", Path(directory).resolve()), \
-             mock.patch.object(launcher, "HOME", Path(directory)):
+             mock.patch.object(launcher, "HOME", Path(directory).resolve()):
             marker = Path(directory) / ".config/claude-omc/release-in-progress.json"
             marker.parent.mkdir(parents=True)
             marker.write_text("{}")
@@ -260,7 +348,7 @@ class LauncherTests(unittest.TestCase):
         for same_project in [False, True]:
             with self.subTest(same_project=same_project), tempfile.TemporaryDirectory() as directory, \
                  mock.patch.object(launcher, "STATE", Path(directory).resolve()), \
-                 mock.patch.object(launcher, "HOME", Path(directory)), \
+                 mock.patch.object(launcher, "HOME", Path(directory).resolve()), \
                  mock.patch.object(launcher, "project_scope", side_effect=lambda path: (str(path), str(path) + "/state")), \
                  mock.patch.object(launcher, "start_b", return_value="new-session") as start, \
                  mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": ""}):
@@ -281,7 +369,8 @@ class LauncherTests(unittest.TestCase):
         with mock.patch.object(launcher.sys, "argv", ["omc-pair", "--check"]), \
              mock.patch.object(launcher.release, "object_at", return_value={}), \
              mock.patch.object(launcher, "verify_candidate"), \
-             mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=1)) as run:
+             mock.patch.object(launcher.subprocess, "run", return_value=subprocess.CompletedProcess(
+                 [], 1, stdout="", stderr="legacy diagnostic")) as run:
             self.assertEqual(launcher.main(), 1)
             run.assert_called_once_with([str(launcher.HOME / ".local/bin/omc-check"), "--json"], capture_output=True, text=True, timeout=120)
 
@@ -371,6 +460,10 @@ class LauncherTests(unittest.TestCase):
             baseline.write_text("after")
             with self.assertRaisesRegex(ValueError, "A changed since B was staged"):
                 launcher.verify_candidate(manifest)
+            launcher.verify_candidate(manifest, check_baseline=False)
+            (root / "coordinator.txt").write_text("tampered")
+            with self.assertRaisesRegex(ValueError, "coordinator instructions changed"):
+                launcher.verify_candidate(manifest, check_baseline=False)
 
     def test_correlation_and_lease_rules_are_in_coordinator_instructions(self):
         text = Path(launcher.__file__).with_name("coordinator.txt").read_text()

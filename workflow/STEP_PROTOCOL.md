@@ -12,6 +12,8 @@ Before registration or team launch, run `R step preflight --input '{"workspace":
 
 Register before workers edit:
 
+On Linux, preflight also requires the live session observer. Its identity is carried by `OMC_PAIR_OBSERVER_SESSION`, independently of the launch, baseline, and worker directories. Keep this variable intact; do not copy old project observer markers or point the worker at an arbitrary directory. Registration, team dispatch, and binding recheck readiness. Workers receive access only to the session's validated private mailbox in addition to their normal workspace/team/ledger roots. macOS retains its existing process helper.
+
 ```json
 {"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[]}
 ```
@@ -46,6 +48,14 @@ For notifications the native send-message schema is `{"team_name":"team-name","f
 Supervised startup rollback stops the provider but retains the task, launch evidence and worker worktree. If launch dies before claiming, the lead uses `step startup-failed` with evidence before shutdown. It requires the native task still pending and the recorded provider terminal proof to show cleanup complete and the PID gone. It closes the ledger binding without inventing a native failed claim. A startup binding still consumes its launch attempt budget; report its effective effort as unavailable.
 
 After failure, stop the old team through native shutdown. `step bind` for the replacement requires the old process to be gone, a new unclaimed native task, `recovery` describing rollback or the retained validated changes, and remaining attempt budget. It preserves the contract and prior evidence. Raising effort additionally requires the recorded failure class to be reasoning and an exception_reason. New team/task IDs do not reset the two-attempt budget.
+
+### Unclaimed binding when shutdown is needed first
+
+If the provider is still running but cannot claim, use the supplied runtime's native `team shutdown <team> --force` deliberately to stop it. Force does not waive termination proof or ledger protection. After verified provider stop, shutdown returns `preserved` / `step_recovery_required` and retains even a clean worker worktree and its native launch records.
+
+Read the current step revision, then run `R step startup-failed --input '{"work_id":"fix-import","revision":2,"evidence":"Provider terminated; claim never succeeded; describe the actual startup fault."}' --json`, substituting the actual work ID and current revision. Only a successful transition to `failed` retires the binding. Repeat native shutdown to archive the receipts and perform final cleanup. If any proof is missing or cleanup is uncertain, leave the state intact.
+
+This does not refund an attempt or release scope to a new work ID. Resume the same work ID with its remaining budget and explicit recovery evidence. Old incidents already stripped of their launch receipts/workspace cannot be made valid by this repair; preserve those journals for recovery review rather than inventing state.
 
 After native authenticated worker recovery/adoption, the lead can use `step adopt` with work_id/revision, worker, profile, failure_class and recovery. This validates native adoption metadata and the replacement process launch, invalidates decisions and consumes the next attempt. If that proof is unavailable, hold rather than rewriting native state.
 

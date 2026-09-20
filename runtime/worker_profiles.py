@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tomllib
 from typing import Any
+from observer_session import SESSION_ENV, descriptor as observer_descriptor
 
 
 MODEL = "gpt-6-astra"
@@ -259,6 +260,11 @@ def worker_state_root(env: dict[str, str]) -> list[str]:
         if ledger.is_symlink() or not ledger.is_dir():
             raise ValueError("Pair step ledger must be a real directory")
         roots.append(str(ledger.resolve(strict=True)))
+    if sys.platform == "linux" and env.get(SESSION_ENV):
+        # Team cwd may differ from session launch cwd; grant only the validated
+        # private mailbox, never the original project or a caller-selected path.
+        observer = observer_descriptor(env, require_live=True)
+        roots.append(observer["directory"])
     return roots
 
 

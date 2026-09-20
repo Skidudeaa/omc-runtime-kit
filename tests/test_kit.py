@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import copy
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -27,6 +28,32 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux session mailbox')
+    def test_cross_workspace_observer_grant_is_only_the_validated_mailbox(self):
+        from observer_session import SESSION_ENV, process_start
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            team = home / 'baseline/.omc/state/team/example'
+            team.mkdir(parents=True)
+            session = 'a' * 32
+            owner = home / '.local/share/omc-pair/observers' / session
+            owner.mkdir(parents=True, mode=0o700)
+            mailbox = owner / 'mailbox'
+            mailbox.mkdir(mode=0o700)
+            record = owner / 'owner.json'
+            data = dict(schema_version=1, session=session, directory=str(mailbox),
+                        pid=os.getpid(), started=process_start(os.getpid()))
+            record.write_text(json.dumps(data))
+            record.chmod(0o600)
+            env = {'OMC_TEAM_WORKER': 'example/worker-1', 'OMC_TEAM_LEADER_CWD': str(home / 'baseline'),
+                   'OMC_TEAM_STATE_ROOT': str(team), SESSION_ENV: session}
+            with mock.patch.object(profiles.Path, 'home', return_value=home), \
+                 mock.patch.object(profiles, 'canonical_team_state_root', return_value=team):
+                self.assertEqual(profiles.worker_state_root(env), [str(team), str(mailbox)])
+                data['directory'] = str(home)
+                record.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                    profiles.worker_state_root(env)
     def test_step_ledger_grant_is_native_scoped_and_rejects_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -155,19 +182,22 @@ class KitTests(unittest.TestCase):
             root = Path(directory)
             entry = root / "omc"
             entry.write_text("reviewed Linux launcher")
+            node = root / "node"
+            node.symlink_to(entry)
             pinned["platforms"]["linux-x86_64"]["omc_entry_sha256"] = kit.release.sha256(entry.read_bytes())
             layout = SimpleNamespace(home=root, npm=root / "npm/oh-my-claude-sisyphus")
             with mock.patch.object(kit.sys, "platform", "linux"), \
                  mock.patch.object(kit.platform, "machine", return_value="x86_64"), \
                  mock.patch.object(kit.release, "production_layout", return_value=layout), \
                  mock.patch.object(kit, "read_json", side_effect=lambda _: copy.deepcopy(pinned)), \
-                 mock.patch.object(kit.shutil, "which", return_value=str(entry)), \
+                 mock.patch.object(kit.shutil, "which", side_effect=lambda name: str(node if name == "node" else entry)), \
                  mock.patch.object(kit.subprocess, "run") as subprocess_run, \
-                 mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.154.0",
-                     "codex-cli 0.154.0", "tmux 3.4", "5.4.0"]):
+                 mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.155.1",
+                     "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):
                 ctx = kit.context()
                 self.assertEqual(ctx["binary"], str(root / "npm/@openai/codex/bin/codex.js"))
                 self.assertIsNone(ctx["psPython"])
+                self.assertEqual(ctx["node"], str(node), "preserve the Node shim basename")
                 self.assertNotIn("process_helper_sha256", ctx["pinned"]["integrity"])
                 subprocess_run.assert_not_called()
                 entry.write_text("changed launcher")
@@ -178,8 +208,8 @@ class KitTests(unittest.TestCase):
                 saved = root / ".local/bin/omc-legacy"
                 saved.parent.mkdir(parents=True)
                 saved.write_text("reviewed Linux launcher")
-                with mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.154.0",
-                     "codex-cli 0.154.0", "tmux 3.4", "5.4.0"]):
+                with mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.155.1",
+                    "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):
                     self.assertEqual(kit.context()["legacyEntry"], str(saved))
 
     def test_worker_path_shim_is_mac_only(self) -> None:
@@ -355,6 +385,74 @@ class KitTests(unittest.TestCase):
 
 
 class RuntimeCheckTests(unittest.TestCase):
+    def test_claude_signed_out_status_is_actionable_even_with_exit_one(self) -> None:
+        for code in (0, 1):
+            result = subprocess.CompletedProcess([], code, json.dumps({
+                "loggedIn": False, "authMethod": "none", "apiProvider": "firstParty",
+                "subscriptionType": None, "email": "private-account@example.test"}), "private stderr")
+            with self.subTest(code=code), mock.patch.object(checker.subprocess, "run", return_value=result):
+                with self.assertRaises(checker.CheckFailure) as caught:
+                    checker.inspect_claude_auth("claude", {})
+                self.assertIn("claude auth login", str(caught.exception))
+                self.assertNotIn("private", str(caught.exception))
+
+    def test_claude_auth_fails_closed_without_disclosing_output(self) -> None:
+        cases = [(1, "private malformed output"), (0, "[]"), (0, '{"loggedIn": "false"}'),
+                 (2, '{"loggedIn": false}'), (1, '{"loggedIn": true}')]
+        for code, stdout in cases:
+            with self.subTest(code=code, stdout=stdout), mock.patch.object(checker.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], code, stdout, "private stderr")):
+                with self.assertRaises(RuntimeError) as caught:
+                    checker.inspect_claude_auth("claude", {})
+                self.assertIn("claude auth status", str(caught.exception))
+                self.assertNotIn("private", str(caught.exception))
+                self.assertNotIsInstance(caught.exception, checker.CheckFailure)
+
+    def test_claude_max_auth_is_allowlisted_and_other_accounts_block(self) -> None:
+        expected = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
+        for subscription in ("max", "pro", None):
+            raw = {**expected, "subscriptionType": subscription, "email": "private-account@example.test"}
+            with self.subTest(subscription=subscription), mock.patch.object(checker.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, json.dumps(raw), "")):
+                if subscription == "max":
+                    self.assertEqual(checker.inspect_claude_auth("claude", {}), expected)
+                else:
+                    with self.assertRaisesRegex(checker.CheckFailure, "expected Max subscription"):
+                        checker.inspect_claude_auth("claude", {})
+
+    def test_claude_auth_timeout_is_actionable_and_redacted(self) -> None:
+        with mock.patch.object(checker.subprocess, "run", side_effect=subprocess.TimeoutExpired(
+                ["claude", "auth", "status"], 25, output="private stdout", stderr="private stderr")):
+            with self.assertRaisesRegex(RuntimeError, "Claude auth status timed out") as caught:
+                checker.inspect_claude_auth("claude", {})
+            self.assertNotIn("private", str(caught.exception))
+
+    def test_inspection_failures_remain_machine_readable_and_do_not_rewrite_lock(self) -> None:
+        for error, expected_code, message in [
+            (checker.CheckFailure("Claude is not signed in. Run `claude auth login`."), 1,
+             "Claude is not signed in. Run `claude auth login`."),
+            (RuntimeError("Claude auth status inspection failed"), 2, "Claude auth status inspection failed"),
+            (ValueError("private data"), 2, "invalid local inspection data"),
+        ]:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                lock = root / "lock.json"
+                lock.write_text("unchanged lock")
+                output, stderr = io.StringIO(), io.StringIO()
+                previous = Path.cwd()
+                try:
+                    with mock.patch.object(checker.sys, "argv", ["omc-check", "--json", "--project", directory,
+                                                                  "--lock", str(lock)]), \
+                         mock.patch.object(checker, "RELEASE_MARKER", root / "marker.json"), \
+                         mock.patch.object(checker, "inspect_runtime", side_effect=error), \
+                         redirect_stdout(output), redirect_stderr(stderr):
+                        self.assertEqual(checker.main(), expected_code)
+                finally:
+                    kit.os.chdir(previous)
+                self.assertEqual(json.loads(output.getvalue()), {"ok": False, "failures": [message]})
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(lock.read_text(), "unchanged lock")
+
     def setUp(self) -> None:
         self.saved = {"omc_version": "5.4.0", "versions": {
             "omc_cli": "5.4.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},

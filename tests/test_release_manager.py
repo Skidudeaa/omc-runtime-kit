@@ -66,6 +66,18 @@ class ReleaseManagerTests(unittest.TestCase):
         self.fail_after_accept = False
         self.wrong_proposal = False
         self.manager = self.new_manager()
+        # A stable lock inode is coordination metadata, not a release artifact.
+        with release.maintenance_lock(self.layout.marker):
+            pass
+
+    def test_inflight_launch_blocks_activation_without_a_live_provider_yet(self) -> None:
+        digest = self.prepare()
+        before = self.installed()
+        with release.maintenance_lock(self.layout.marker, shared=True):
+            with self.assertRaises(BlockingIOError):
+                self.manager.activate(digest)
+        self.assertEqual(self.installed(), before)
+        self.assertFalse(self.layout.marker.exists())
 
     def tearDown(self) -> None:
         self.temp.cleanup()

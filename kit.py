@@ -216,7 +216,9 @@ def context() -> dict[str, Any]:
             break
     if sys.platform == "darwin" and ps_python is None:
         raise ValueError("A Python interpreter with psutil is required for sandboxed process identity")
-    return {"layout": layout, "pinned": pinned, "node": str(Path(node).resolve()),
+    # Multicall shims (e.g. Volta) dispatch by argv[0]; resolving node to the
+    # underlying volta-shim changes the command and fails before inspection.
+    return {"layout": layout, "pinned": pinned, "node": str(Path(node).absolute()),
             "legacyEntry": entry if sys.platform == "linux" else None,
             "python": str(Path(sys.executable).resolve()), "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
 
@@ -254,6 +256,12 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         raise ValueError("Immutable runtime cache differs; refusing to overwrite it")
     if not helper.exists():
         release.atomic_file(helper, content, 0o600)
+    observer_source = (ROOT / "runtime/observer_session.py").read_bytes()
+    observer_module = cache / "observer_session.py"
+    if observer_module.exists() and observer_module.read_bytes() != observer_source:
+        raise ValueError("Immutable observer helper cache differs")
+    if not observer_module.exists():
+        release.atomic_file(observer_module, observer_source, 0o600)
     entry_policy = cache / "entry_policy.py"
     entry_content = (ROOT / "runtime/entry_policy.py").read_bytes()
     if entry_policy.exists() and entry_policy.read_bytes() != entry_content:
@@ -321,14 +329,16 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         if sys.platform == "linux":
             expected["integrity"]["legacy_omc_entry_sha256"] = release.sha256(Path(ctx["legacyEntry"]).read_bytes())
     expected["integrity"]["entry_policy_sha256"] = release.sha256(entry_content)
+    expected["integrity"]["observer_session_sha256"] = release.sha256(observer_source)
     expected["integrity"].update(worker_wrapper_sha256=release.sha256(wrapper.read_bytes()),
         worker_profile_helper_sha256=release.sha256(content), worker_profiles_sha256=profiles)
     if ps is not None:
         expected["integrity"]["process_helper_sha256"] = release.sha256(ps.read_bytes())
     add("runtime-lock.json", "runtime-lock", release.encoded(expected), 0o600)
     release.atomic_file(payload / "worker_profiles.py", content, 0o600)
+    release.atomic_file(payload / "observer_session.py", observer_source, 0o600)
     recipe = {"schemaVersion": 1, "releaseId": "amo-omc-kit-" + manifest["version"].replace(".", "_"), "omcVersion": manifest["omcVersion"],
-              "artifacts": artifacts, "assets": ["payload/worker_profiles.py"]}
+              "artifacts": artifacts, "assets": ["payload/worker_profiles.py", "payload/observer_session.py"]}
     release.atomic_file(stage / "release-manifest.json", release.encoded(recipe), 0o600)
     manager = release.ReleaseManager(stage)
     plan = manager.prepare(stage / "release-manifest.json", project)

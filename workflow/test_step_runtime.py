@@ -25,6 +25,9 @@ class FakeNative:
     def preflight(self, workspace):
         return {"codex_trust": "trusted"}
 
+    def bindable(self, binding):
+        pass
+
     def task(self, b):
         return copy.deepcopy(self.tasks.setdefault((b['team'], b['task']), {'id': b['task'], 'status': 'pending', 'version': 1}))
 
@@ -121,6 +124,21 @@ class StepTests(unittest.TestCase):
                 self.register(work_id='untrusted')
         self.assertEqual([s['work_id'] for s in self.ledger.all()], ['fix-answer'])
         self.assertEqual(self.native.calls, 0)
+
+    def test_failed_readiness_does_not_spend_binding_attempt(self):
+        with mock.patch.object(self.native, 'preflight', side_effect=ValueError('process_observer_unavailable')):
+            with self.assertRaisesRegex(ValueError, 'process_observer_unavailable'):
+                self.call('bind', team='fixture', task='1', worker='worker-1',
+                          profile='omc-pair', workspace=str(self.repo))
+        state = self.ledger.read('fix-answer')
+        self.assertEqual((state['phase'], state['attempt'], state['revision']), ('registered', 0, 1))
+
+    def test_stopped_team_cannot_acquire_a_binding(self):
+        with mock.patch.object(self.native, 'bindable', side_effect=GateError('team is stopped')):
+            with self.assertRaisesRegex(GateError, 'stopped'):
+                self.call('bind', team='fixture', task='1', worker='worker-1',
+                          profile='omc-pair', workspace=str(self.repo))
+        self.assertEqual(self.ledger.read('fix-answer')['attempt'], 0)
 
     def test_full_acceptance_completion_and_persistence(self):
         self.ready()
@@ -280,6 +298,26 @@ class StepTests(unittest.TestCase):
             with self.assertRaisesRegex(GateError, 'ambiguous'):
                 native.startup_failure(binding)
 
+    def test_startup_failure_accepts_exact_forced_termination_receipt(self):
+        native = Native(self.repo)
+        team = self.root / 'team'
+        directory = team / 'workers/worker-1/launch-attempts'
+        attempt = directory / 'attempt-one'
+        attempt.mkdir(parents=True)
+        (directory / 'current.json').write_text(json.dumps({'attempt_id': 'attempt-one'}))
+        started = {'attempt_id': 'attempt-one', 'pid': 123, 'process_start_identity': '1',
+                   'nonce': 'owned', 'team_name': 'fixture', 'worker_name': 'worker-1'}
+        (attempt / 'provider-started.json').write_text(json.dumps(started))
+        proof = {**started, 'kind': 'worker_launch_termination_complete', 'cleanup_verified': True}
+        target = attempt / 'provider-started.json.termination-complete'
+        target.write_text(json.dumps(proof))
+        with mock.patch.object(native, 'team_root', return_value=team), \
+             mock.patch('pair_runtime.process_identity', return_value=None):
+            self.assertEqual(native.startup_failure({'team': 'fixture', 'worker': 'worker-1'})['launch_attempt'], 'attempt-one')
+            target.write_text(json.dumps({**proof, 'nonce': 'foreign'}))
+            with self.assertRaisesRegex(GateError, 'not proven'):
+                native.startup_failure({'team': 'fixture', 'worker': 'worker-1'})
+
     def test_missing_startup_evidence_has_actionable_hold_not_ledger_reset(self):
         native = Native(self.repo)
         with mock.patch.object(native, 'team_root', return_value=self.root/'missing-team'):
@@ -348,7 +386,8 @@ class StepTests(unittest.TestCase):
             'delegation': {'mode': 'auto', 'required_parallel_probe': True, 'skip_allowed_reason_required': True}})
         self.assertEqual(created['task']['id'], '1')
         self.ledger.native = native
-        with mock.patch.object(native, 'process', return_value={'pid': 123, 'started': 'fixture', 'effort': 'medium'}):
+        with mock.patch.object(native, 'process', return_value={'pid': 123, 'started': 'fixture', 'effort': 'medium'}), \
+             mock.patch('pair_runtime.require_workspace_trust', return_value={'codex_trust': 'trusted'}):
             self.ready()
             result = self.call('complete', as_worker=True)
         self.assertEqual(result['phase'], 'completed')

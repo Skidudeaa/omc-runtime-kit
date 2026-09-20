@@ -18,7 +18,10 @@ import sys
 import time
 import tarfile
 import os
+import fcntl
+import uuid
 from pathlib import Path
+from candidate_source import source_identity
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -35,7 +38,7 @@ PINNED = [
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
     "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
-    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "STEP_PROTOCOL.md",
+    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "STEP_PROTOCOL.md",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
@@ -98,6 +101,11 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
     if text.count(marker) != 1:
         raise ValueError("Candidate CLI rendering patch lacks its unique build parameter")
     source.write_text(text.replace(marker, json.dumps(shlex.quote(str(candidate / "bin/omc-pair-runtime")))))
+    text = source.read_text()
+    raw_marker = "'__OMC_PAIR_RUNTIME_PATH__'"
+    if text.count(raw_marker) != 1:
+        raise ValueError("Candidate cleanup gate lacks its unique build parameter")
+    source.write_text(text.replace(raw_marker, json.dumps(str(candidate / "bin/omc-pair-runtime"))))
     wrapper = candidate / "bin/omc-pair-runtime"
     text = wrapper.read_text()
     if text.count("__OMC_PAIR_PYTHON__") != 1:
@@ -113,10 +121,53 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
         (candidate / relative).write_text(original[:boundary] + "\n## OMC-pair supervised Codex override\n\n" + prompt + "\n" + original[boundary:])
 
 
+def activate_candidate(manifest_path: Path) -> None:
+    """Apply the shared maintenance gate and retain the previous selection."""
+    import launcher
+    release = launcher.release
+    layout = release.production_layout()
+    manifest = json.loads(manifest_path.read_text())
+    launcher.verify_candidate(manifest, require_current_source=True)
+    release.no_symlinks(layout.marker)
+    release.no_symlinks(layout.lock)
+    nonce = uuid.uuid4().hex
+    marker = {"nonce": nonce, "pid": os.getpid(), "operation": "candidate-activation"}
+    with release.maintenance_lock(layout.marker), layout.lock.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        descriptor = os.open(layout.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(descriptor, "w") as output:
+                json.dump(marker, output)
+            blockers = release.runtime_blockers(layout, KIT, release.inspect_runtime())
+            if blockers:
+                raise ValueError("Candidate activation refused: " + "; ".join(blockers))
+            launcher.verify_candidate(manifest, require_current_source=True)
+            active = STATE / "candidate.json"
+            release.no_symlinks(active)
+            backup = manifest_path.parent / ("previous-candidate-" + nonce + ".json")
+            if active.exists():
+                release.atomic_file(backup, active.read_bytes(), 0o600)
+            release.atomic_file(active, manifest_path.read_bytes(), 0o600)
+            release.atomic_file(manifest_path.parent / "activation-receipt.json",
+                                release.encoded({"state": "active", "nonce": nonce,
+                                    "root": manifest["root"], "previous_manifest": str(backup)}), 0o600)
+        finally:
+            if layout.marker.exists() and json.loads(layout.marker.read_text()) == marker:
+                layout.marker.unlink()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage-only", action="store_true", help="Build/test a new immutable candidate without changing the active manifest")
+    parser.add_argument("--activate-staged", type=Path, help="Verify and activate an already built candidate.json with maintenance guards")
     args = parser.parse_args()
+    if args.activate_staged:
+        if args.stage_only:
+            parser.error("--stage-only and --activate-staged are mutually exclusive")
+        activate_candidate(args.activate_staged.resolve(strict=True))
+        print(f"activated: {args.activate_staged}")
+        return 0
+    initial_source = source_identity(KIT)
     if not args.stage_only and live_b_sessions():
         sys.exit("build_candidate: a B session is live; finish it before rebuilding the runtime it executes from.")
     if not PLUGIN.is_dir():
@@ -128,6 +179,7 @@ def main() -> int:
         (stage / name / "node_modules").symlink_to(PLUGIN / "node_modules", target_is_directory=True)
     candidate = stage / "candidate"
     restore_kit_source(candidate)
+    shutil.copyfile(KIT / "runtime/observer_session.py", candidate / "observer_session.py")
     for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "STEP_PROTOCOL.md"):
         shutil.copyfile(HERE / name, candidate / name)
     run(["git", "apply", "--check", str(HERE / "runtime.patch")], candidate)
@@ -149,12 +201,15 @@ def main() -> int:
         "source_archive_sha256": sha(SOURCE_ARCHIVE),
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "patch_sha256": sha(HERE / "runtime.patch"),
+        "source_files": initial_source,
     }
+    if source_identity(KIT) != initial_source:
+        raise ValueError("OMC source changed during build; candidate was not activated")
     STATE.mkdir(parents=True, exist_ok=True)
     temporary = stage / "candidate.json"
     temporary.write_text(json.dumps(manifest, indent=2) + "\n")
     if not args.stage_only:
-        temporary.replace(STATE / "candidate.json")
+        activate_candidate(temporary)
     manifest_path = temporary if args.stage_only else STATE / "candidate.json"
     print(f"candidate built at {candidate}\nmanifest: {manifest_path}\nactivated: {not args.stage_only}")
     return 0

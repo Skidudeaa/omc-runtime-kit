@@ -375,6 +375,20 @@ def launch_cleanup_verified(attempt_root: Path, identity: JsonObject, started: J
     return False
 
 
+@contextmanager
+def maintenance_lock(marker: Path, *, shared: bool = False) -> Iterator[None]:
+    """One stable inode excludes maintenance from in-flight session creation."""
+    path = marker.with_name("maintenance.lock")
+    no_symlinks(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 Checker = Callable[[str, Path, Path | None, str], bytes]
 
 
@@ -582,32 +596,33 @@ class ReleaseManager:
 
     @contextmanager
     def _transaction(self, plan: JsonObject, operation: str) -> Iterator[str]:
-        project = Path(plan["project"])
-        self._require_stopped(project)
-        no_symlinks(self.layout.lock)
-        descriptor = os.open(self.layout.lock, os.O_RDONLY | os.O_NOFOLLOW)
-        nonce = uuid4().hex
-        marker: JsonObject = {"schemaVersion": 1, "releaseId": plan["releaseId"], "planDigest": plan["planDigest"],
-                              "nonce": nonce, "pid": os.getpid(), "operation": operation, "startedAt": now()}
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with maintenance_lock(self.layout.marker):
+            project = Path(plan["project"])
             self._require_stopped(project)
-            no_symlinks(self.layout.marker)
-            marker_fd = os.open(self.layout.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(marker_fd, "wb") as output:
-                output.write(encoded(marker))
-                output.flush()
-                os.fsync(output.fileno())
-            yield nonce
-        finally:
+            no_symlinks(self.layout.lock)
+            descriptor = os.open(self.layout.lock, os.O_RDONLY | os.O_NOFOLLOW)
+            nonce = uuid4().hex
+            marker: JsonObject = {"schemaVersion": 1, "releaseId": plan["releaseId"], "planDigest": plan["planDigest"],
+                                  "nonce": nonce, "pid": os.getpid(), "operation": operation, "startedAt": now()}
             try:
-                if self.layout.marker.exists() and object_at(self.layout.marker) == marker:
-                    receipt = object_at(self.receipt_path) if self.receipt_path.exists() else {}
-                    if receipt.get("nonce") == nonce and receipt.get("state") in ("active", "rolled-back"):
-                        self.layout.marker.unlink()
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._require_stopped(project)
+                no_symlinks(self.layout.marker)
+                marker_fd = os.open(self.layout.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(marker_fd, "wb") as output:
+                    output.write(encoded(marker))
+                    output.flush()
+                    os.fsync(output.fileno())
+                yield nonce
             finally:
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-                os.close(descriptor)
+                try:
+                    if self.layout.marker.exists() and object_at(self.layout.marker) == marker:
+                        receipt = object_at(self.receipt_path) if self.receipt_path.exists() else {}
+                        if receipt.get("nonce") == nonce and receipt.get("state") in ("active", "rolled-back"):
+                            self.layout.marker.unlink()
+                finally:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    os.close(descriptor)
 
     def _apply(self, plan: JsonObject, desired: str, prior: str, nonce: str) -> None:
         project = Path(plan["project"])

@@ -10,10 +10,14 @@ omc "fix the parser"       # start with a task
 omc --worker-policy high-first "fix the parser"
 omc --check                # verify installed runtime without calling models
 omc --status               # inspect project readiness
+omc team shutdown TEAM     # stop through the supervised recovery gate
+omc step status --input '{}'  # inspect the durable recovery ledger
 omc --legacy               # explicitly use the older unsupervised fallback
 ```
 
 `omc-pair` remains a compatibility alias. Reasoning effort is separate from supervision: the lead uses high, supervised workers default to medium, high is available when justified, and independent review can use xhigh. Every worker uses the default service tier with Fast mode disabled. Medium-first remains experimental; the first matched trial was inconclusive.
+
+If Claude is signed out, both `omc` and `omc-check` report it directly: run `claude auth login` in that terminal, then retry `omc`. An existing login in a different `CLAUDE_CONFIG_DIR` does not establish authentication for the current shell. Authentication failures do not change the runtime lock.
 
 Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing dirty files and security settings must be preserved.
 
@@ -36,6 +40,10 @@ PATH="$HOME/.local/bin:$PATH" python3 workflow/build_candidate.py
 ```
 
 On macOS, `python3 runtime/shell_routing.py --install` installs backed-up, marked routing blocks in `.zshenv` and `.zprofile`. This makes IDE command shells and login shells resolve the same managed `omc` and `codex` wrappers, while preserving the worker process-inspection helper. The supervised launcher also repairs its inherited PATH when invoked directly. On Linux, the same installer adds backed-up `.bashrc` functions for `omc`, `omc-pair`, and `omc-check` that remove `ANTHROPIC_API_KEY` only from those commands, preserving it for SDKs. Reload with `source ~/.bashrc`. The supervised lead also removes that key inside tmux so server environment inheritance cannot restore it. Direct `command omc-check` remains a strict raw-environment diagnostic; other provider overrides and settings-based credentials still fail validation.
+
+Candidate manifests record the shared source hashes. `omc --check` and new supervised launches reject a candidate built from older source. Keep the Mac and droplet on the same reviewed source; build and install separately on each host so credentials, paths, and platform pins remain local. `--stage-only` builds without activation; `python3 workflow/build_candidate.py --activate-staged` followed by the manifest path printed by the build verifies and activates that build after checking live sessions and unresolved startup evidence. The stage retains the previous candidate manifest for rollback. New-session creation and both installers share a stable maintenance lock, so installation cannot slip between a launch check and process creation.
+
+Recovery commands (`omc team ...` and `omc step ...`) use the frozen supervised runtime. They verify its own file hashes without requiring the working source or separately installed legacy plugin to match; a software update must not strand cleanup. `omc --legacy ...` is the explicit legacy route.
 
 Install activates the shared runtime and both command names transactionally. Rebuild the candidate only when its source/protocol changes and no supervised session is active. Runtime caches, pinned binaries, rollback transactions and old evaluation evidence retain their existing private paths under `~/.local/share/`; those are installation data, not additional source checkouts.
 

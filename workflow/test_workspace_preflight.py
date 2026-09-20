@@ -2,6 +2,10 @@ from pathlib import Path
 import json
 import tempfile
 import unittest
+import os
+import subprocess
+import sys
+import process_observer
 from workspace_preflight import require_workspace_trust, is_team_start
 
 
@@ -68,3 +72,24 @@ class WorkspacePreflightTests(unittest.TestCase):
     def test_only_launches_need_trust_not_diagnostics_or_shutdown(self):
         for args in [['team'],['team','1:codex:executor','brief']]:self.assertTrue(is_team_start(args))
         for args in [[],['version'],['team','api','read-task'],['team','shutdown','fixture'],['team','status','fixture'],['team','--help']]:self.assertFalse(is_team_start(args))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux observer admission')
+    def test_cli_rejects_missing_observer_before_state_and_accepts_cross_directory_session(self):
+        self.config([(self.repo, 'trusted')])
+        cli = Path(__file__).with_name('pair_runtime.py')
+        env = {**os.environ, 'CODEX_HOME': str(self.home)}
+        env.pop('OMC_PAIR_OBSERVER_SESSION', None)
+        for args in (['step', 'preflight', '--input', json.dumps({'workspace': str(self.repo)})],
+                     ['team', '1:codex:executor', 'never dispatched']):
+            result = subprocess.run([sys.executable, '-B', str(cli), *args], cwd=self.repo,
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('process_observer_unavailable', result.stdout)
+            self.assertFalse((self.repo / '.omc').exists())
+        with process_observer.observe(self.root):
+            env['OMC_PAIR_OBSERVER_SESSION'] = os.environ['OMC_PAIR_OBSERVER_SESSION']
+            result = subprocess.run([sys.executable, '-B', str(cli), 'step', 'preflight',
+                                     '--input', json.dumps({'workspace': str(self.repo)})],
+                                    cwd=self.repo, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)['data']['process_observer'], 'ready')

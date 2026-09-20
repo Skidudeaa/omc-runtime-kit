@@ -96,39 +96,43 @@
  ${bootstrapInstructions ? `## Role Context\n${bootstrapInstructions}\n` : ''}`;
 --- a/src/team/team-ops.ts
 +++ b/src/team/team-ops.ts
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,8 @@
  import { dirname, join } from 'node:path';
  
  import { TeamPaths, absPath } from './state-paths.js';
 +import { archiveTeamEvidence } from './team-evidence-archive.js';
++import { pairCleanupRequired } from '../utils/omc-cli-rendering.js';
  import { normalizeTeamManifest, resolveMaxWorkers } from './governance.js';
  import { normalizeTeamGovernance } from './governance.js';
  import { isValidPersistedMaxWorkers, migrateTeamConfigRevision, readRevisionedTeamConfig, saveTeamConfigAtRevision } from './monitor.js';
-@@ -299,7 +300,10 @@
+@@ -299,7 +301,11 @@
    return manifest ? normalizeTeamManifest(manifest) : null;
  }
  
 +export { archiveTeamEvidence };
 +
  export async function teamCleanup(teamName: string, cwd: string): Promise<void> {
++  if (pairCleanupRequired(teamName, cwd)) throw new Error('step_recovery_required');
 +  await archiveTeamEvidence(teamName, cwd);
    await rm(teamDir(teamName, cwd), { recursive: true, force: true });
  }
  
 --- a/src/team/monitor.ts
 +++ b/src/team/monitor.ts
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,8 @@
  import { WORKER_NAME_SAFE_PATTERN } from './contracts.js';
  
  import { TeamPaths, absPath } from './state-paths.js';
 +import { archiveTeamEvidence } from './team-evidence-archive.js';
++import { pairCleanupRequired } from '../utils/omc-cli-rendering.js';
  import { withProcessIdentityFileLock } from './process-identity-lock.js';
  import type {
    TeamConfig,
-@@ -1084,6 +1085,8 @@
+@@ -1084,6 +1086,9 @@
    const root = absPath(cwd, TeamPaths.root(teamName));
    const { rm } = await import('fs/promises');
    try {
++    if (pairCleanupRequired(teamName, cwd)) return false;
 +    // This is the path shutdownTeamV2 takes; archive here or the record is lost.
 +    await archiveTeamEvidence(teamName, cwd);
      await rm(root, { recursive: true, force: true });
@@ -136,7 +140,7 @@
    } catch {
 --- /dev/null
 +++ b/src/team/team-evidence-archive.ts
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,62 @@
 +/**
 + * Preserve the reviewable coordination record of a team before its state root
 + * is removed. Kept dependency-free (state-paths only) so both deletion paths —
@@ -149,9 +153,12 @@
 +
 +import { TeamPaths, absPath } from './state-paths.js';
 +
-+/** Evidence a post-run review needs. Everything else is runtime state and is not kept. */
-+const ENTRIES = ['config.json', 'events.jsonl', 'mailbox', 'tasks', 'dispatch', 'workers'] as const;
-+const WORKER_FILES = new Set(['status.json', 'inbox.md', 'AGENTS.md']);
++/** Retain recovery identity, but never bootstrap descriptors containing environment. */
++const ENTRIES = ['config.json', 'events.jsonl', 'mailbox', 'tasks', 'dispatch', 'workers', 'worktrees.json', 'startup-failure.json'] as const;
++const WORKER_FILES = new Set(['status.json', 'inbox.md', 'AGENTS.md', 'worktree-root-agents.json']);
++const LAUNCH_FILES = new Set(['expected.json', 'ack.json', 'decision.json', 'decision.json.retired',
++  'provider-started.json', 'provider-started.json.terminal', 'provider-started.json.termination-complete',
++  'transport-cleanup-complete.json']);
 +
 +export function teamArchiveRoot(teamRoot: string): string {
 +  return join(dirname(teamRoot), '..', 'team-archive');
@@ -159,8 +166,8 @@
 +
 +/**
 + * Copy the reviewable parts of a team's state root to `.omc/state/team-archive/<team>-<ts>/`.
-+ * Best effort: a failure must never block cleanup, but a successful archive is complete
-+ * before the live directory is removed. Returns the archive path or null.
++ * Supervised cleanup fails closed if recovery evidence cannot be retained.
++ * Legacy callers retain best-effort behavior. Returns the archive path or null.
 + */
 +export async function archiveTeamEvidence(teamName: string, cwd: string): Promise<string | null> {
 +  const source = absPath(cwd, TeamPaths.root(teamName));
@@ -177,7 +184,9 @@
 +          recursive: true,
 +          filter: (path) => {
 +            const rel = path.slice(from.length).split(/[\\/]/).filter(Boolean);
-+            return rel.length <= 1 || (rel.length === 2 && WORKER_FILES.has(rel[1]));
++            return rel.length <= 1 || (rel.length === 2 && WORKER_FILES.has(rel[1]))
++              || (rel[1] === 'launch-attempts' && (rel.length <= 3
++                || (rel.length === 4 && LAUNCH_FILES.has(rel[3]))));
 +          },
 +        });
 +        continue;
@@ -189,6 +198,7 @@
 +    }, null, 2));
 +    return target;
 +  } catch (error) {
++    if (process.env.OMC_PAIR_ACTIVE === '1') throw error;
 +    process.stderr.write(`[team] evidence archive failed for ${teamName}: ${error instanceof Error ? error.message : String(error)}\n`);
 +    return null;
 +  }
@@ -289,7 +299,7 @@
      const first = await requeueRecoveredTask(recoveryInput, d);
 --- /dev/null
 +++ b/src/team/__tests__/team-cleanup-archive.test.ts
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,91 @@
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 +import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 +import { tmpdir } from 'node:os';
@@ -319,6 +329,9 @@
 +  writeFileSync(join(root, 'workers/worker-1/status.json'), JSON.stringify({ state: 'done' }));
 +  writeFileSync(join(root, 'workers/worker-1/heartbeat.json'), JSON.stringify({ pid: 1 }));
 +  writeFileSync(join(root, 'workers/worker-1/launch-attempts/current.json'), '{}');
++  mkdirSync(join(root, 'workers/worker-1/launch-attempts/a1'));
++  writeFileSync(join(root, 'workers/worker-1/launch-attempts/a1/provider-started.json.terminal'), '{"cleanup_verified":true}');
++  writeFileSync(join(root, 'workers/worker-1/launch-attempts/a1/bootstrap.json'), '{"environment":"do-not-archive"}');
 +  writeFileSync(join(root, 'checkpoints/task-1/1.json'), '{}');
 +});
 +
@@ -337,7 +350,8 @@
 +    expect(existsSync(join(target!, 'tasks/task-1.json'))).toBe(true);
 +    expect(existsSync(join(target!, 'workers/worker-1/status.json'))).toBe(true);
 +    expect(existsSync(join(target!, 'workers/worker-1/heartbeat.json'))).toBe(false);
-+    expect(existsSync(join(target!, 'workers/worker-1/launch-attempts'))).toBe(false);
++    expect(readFileSync(join(target!, 'workers/worker-1/launch-attempts/a1/provider-started.json.terminal'), 'utf8')).toContain('cleanup_verified');
++    expect(existsSync(join(target!, 'workers/worker-1/launch-attempts/a1/bootstrap.json'))).toBe(false);
 +    expect(existsSync(join(target!, 'checkpoints'))).toBe(false);
 +    expect(JSON.parse(readFileSync(join(target!, 'archived.json'), 'utf8')).team).toBe(team);
 +  });
@@ -362,18 +376,52 @@
 +  it('is a no-op for a team that does not exist', async () => {
 +    expect(await archiveTeamEvidence('missing-team', cwd)).toBeNull();
 +  });
++
++  it('preserves live state when a supervised recovery archive cannot be written', async () => {
++    const previous = process.env.OMC_PAIR_ACTIVE;
++    process.env.OMC_PAIR_ACTIVE = '1';
++    try {
++      const root = absPath(cwd, TeamPaths.root(team));
++      const archiveRoot = join(root, '..', '..', 'team-archive');
++      writeFileSync(archiveRoot, 'block archive directory creation');
++      expect(await cleanupTeamState(team, cwd)).toBe(false);
++      expect(existsSync(root)).toBe(true);
++    } finally {
++      if (previous === undefined) delete process.env.OMC_PAIR_ACTIVE; else process.env.OMC_PAIR_ACTIVE = previous;
++    }
++  });
 +});
 --- a/src/utils/omc-cli-rendering.ts
 +++ b/src/utils/omc-cli-rendering.ts
-@@ -1,6 +1,7 @@
+@@ -1,11 +1,27 @@
  import { spawnSync } from 'child_process';
  
  const OMC_CLI_BINARY = 'omc';
 +const PAIR_CLI = '__OMC_PAIR_RUNTIME__';
++const PAIR_RUNTIME_PATH = '__OMC_PAIR_RUNTIME_PATH__';
  const OMC_PLUGIN_BRIDGE_PREFIX = 'node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs';
  
  export interface OmcCliRenderOptions {
-@@ -18,6 +19,7 @@
+   env?: NodeJS.ProcessEnv;
+   omcAvailable?: boolean;
++}
++
++export function pairCleanupRequired(team: string, cwd: string): boolean {
++  if (process.env.OMC_PAIR_ACTIVE !== '1') return false;
++  const result = spawnSync(PAIR_RUNTIME_PATH, [
++    'step', 'cleanup-check', '--input', JSON.stringify({ team }), '--json',
++  ], { cwd, encoding: 'utf8', timeout: 20_000,
++    env: { ...process.env, OMC_TEAM_LEADER_CWD: cwd } });
++  if (result.status !== 0) throw new Error('step_cleanup_inspection_failed');
++  const reply = JSON.parse(result.stdout);
++  if (reply.ok !== true || typeof reply.data?.preserve !== 'boolean') {
++    throw new Error('step_cleanup_inspection_invalid');
++  }
++  return reply.data.preserve;
+ }
+ 
+ function commandExists(command: string, env: NodeJS.ProcessEnv): boolean {
+@@ -18,6 +34,7 @@
  }
  
  export function resolveOmcCliPrefix(options: OmcCliRenderOptions = {}): string {
@@ -534,7 +582,26 @@
        'Read .omc/state/team/example/workers/worker-1/inbox.md, execute now, report concrete progress.',
 --- a/src/team/runtime-v2.ts
 +++ b/src/team/runtime-v2.ts
-@@ -721,7 +721,7 @@
+@@ -117,7 +117,8 @@
+   normalizeTeamWorktreeMode,
+   type TeamWorktreeMode,
+ } from './git-worktree.js';
+-import { formatOmcCliInvocation } from '../utils/omc-cli-rendering.js';
++import { formatOmcCliInvocation, pairCleanupRequired } from '../utils/omc-cli-rendering.js';
++import { archiveTeamEvidence } from './team-evidence-archive.js';
+ import { createSwallowedErrorLogger } from '../lib/swallowed-error.js';
+ import type { CanonicalTeamRole, PluginConfig, RoleAssignment, TeamRoleAssignmentSpec } from '../shared/types.js';
+ import { CANONICAL_TEAM_ROLES } from '../shared/types.js';
+@@ -532,7 +533,7 @@
+ 
+ export type ShutdownTeamV2Result =
+   | { outcome: 'cleaned' }
+-  | { outcome: 'preserved'; reason: 'config_missing_cleanup_evidence' | 'provider_cleanup_unverified' | 'worker_panes_alive' | 'worker_pane_liveness_unknown' | 'worktrees_preserved'; workers: string[] }
++  | { outcome: 'preserved'; reason: 'config_missing_cleanup_evidence' | 'provider_cleanup_unverified' | 'worker_panes_alive' | 'worker_pane_liveness_unknown' | 'worktrees_preserved' | 'step_recovery_required'; workers: string[] }
+   | { outcome: 'failed'; reason: 'tmux_cleanup_failed' | 'worktree_cleanup_failed' | 'state_cleanup_failed'; detail: string };
+ 
+ interface ShutdownGateCounts {
+@@ -721,7 +722,7 @@
   * Build the initial task instruction for v2 workers.
   * Workers use `omc team api` CLI commands for all lifecycle transitions.
   */
@@ -543,7 +610,7 @@
    teamName: string,
    workerName: string,
    task: { subject: string; description: string },
-@@ -729,6 +729,21 @@
+@@ -729,6 +730,21 @@
    agentType: CliAgentType,
    cliOutputContract?: string,
  ): string {
@@ -565,7 +632,7 @@
    const claimTaskCommand = formatOmcCliInvocation(
      `team api claim-task --input '${JSON.stringify({ team_name: teamName, task_id: taskId, worker: workerName })}' --json`,
      {},
-@@ -793,6 +808,7 @@
+@@ -793,6 +809,7 @@
    workerIndex: number;
    agentType: CliAgentType;
    launchDescriptor: WorkerLaunchDescriptor;
@@ -573,7 +640,7 @@
    task: { subject: string; description: string };
    taskId: string;
    cwd: string;
-@@ -1171,6 +1187,7 @@
+@@ -1171,6 +1188,7 @@
      launchBootstrapPath: resolveRuntimeCliPath(),
      launchStateCwd: opts.cwd,
      launchContext: { kind: 'initial' },
@@ -581,7 +648,17 @@
    };
    const startupContext: StartupPaneContext = await spawnOwnedWorkerInPane(
      opts.sessionName,
-@@ -3065,6 +3082,13 @@
+@@ -1435,6 +1453,9 @@
+   const promptMode = isPromptModeAgent(agentType);
+   const providerEnv = {
+     ...getModelWorkerEnv(input.teamName, sagaInput.workerName, agentType),
++    ...(process.env.OMC_PAIR_ACTIVE === '1' ? { OMC_PAIR_ACTIVE: '1' } : {}),
++    ...(process.env.OMC_PAIR_OBSERVER_SESSION
++      ? { OMC_PAIR_OBSERVER_SESSION: process.env.OMC_PAIR_OBSERVER_SESSION } : {}),
+     OMC_TEAM_STATE_ROOT: teamStateRoot(input.cwd, input.teamName),
+     OMC_TEAM_LEADER_CWD: input.cwd,
+     ...(worker.worktree_path ? { OMC_TEAM_WORKTREE_PATH: worker.worktree_path } : {}),
+@@ -3065,6 +3086,13 @@
      }, null, 2), 'utf-8');
    };
  
@@ -595,7 +672,7 @@
    if (!safety.hasEvidence) {
      try {
        await writeFailureMarker();
-@@ -3607,6 +3631,16 @@
+@@ -3607,6 +3635,16 @@
        workerIndex,
        agentType: prepared.agentType,
        launchDescriptor: prepared.descriptor,
@@ -612,7 +689,7 @@
        task,
        taskId,
        cwd: leaderCwd,
-@@ -3619,11 +3653,10 @@
+@@ -3619,11 +3657,10 @@
  
      if (workerLaunch.paneId) {
        if (workerLaunch.startupAssigned) workerPaneIds.push(workerLaunch.paneId);
@@ -628,7 +705,7 @@
        {
          workerInfo.pane_id = workerLaunch.paneId;
          workerInfo.assigned_tasks = workerLaunch.startupAssigned ? [taskId] : [];
-@@ -4743,11 +4776,26 @@
+@@ -4743,11 +4780,26 @@
    const providerCleanupFailures: string[] = [];
    const paneCleanupAlive: string[] = [];
    const paneCleanupUnknown: string[] = [];
@@ -659,7 +736,7 @@
      // Legacy v2 workers may have pane_id but no launch_attempt_id.
      // Attempt ownership-safe pane cleanup without provider termination.
      if (!worker.launch_attempt_id) {
-@@ -4823,6 +4871,9 @@
+@@ -4823,6 +4875,9 @@
          else paneCleanupUnknown.push(worker.name);
          return false;
        } catch {
@@ -669,6 +746,25 @@
          paneCleanupUnknown.push(worker.name);
          return false;
        }
+@@ -4923,6 +4978,18 @@
+   await finalizeAutoMerge();
+ 
+   await commitStoppedFence();
++  try {
++    if (pairCleanupRequired(sanitized, cwd)) {
++      return { outcome: 'preserved', reason: 'step_recovery_required', workers: [] };
++    }
++    // Persist recovery receipts before removing even a clean worktree.
++    if (process.env.OMC_PAIR_ACTIVE === '1' && !await archiveTeamEvidence(sanitized, cwd)) {
++      throw new Error('required recovery archive is missing');
++    }
++  } catch (error) {
++    return { outcome: 'failed', reason: 'state_cleanup_failed',
++      detail: error instanceof Error ? error.message : String(error) };
++  }
+   // 6. Clean up state. If worktree cleanup preserved dirty worktrees, keep the
+   // team state directory too; it contains the metadata and root AGENTS.md backups
+   // needed for a later safe cleanup attempt.
 --- /dev/null
 +++ b/src/team/__tests__/pair-startup.test.ts
 @@ -0,0 +1,20 @@
@@ -694,10 +790,11 @@
 +});
 --- a/src/team/__tests__/runtime-v2.shutdown.test.ts
 +++ b/src/team/__tests__/runtime-v2.shutdown.test.ts
-@@ -84,6 +84,39 @@
+@@ -83,6 +83,100 @@
+ 
    afterEach(() => {
      rmSync(repoDir, { recursive: true, force: true });
-   });
++  });
 +
 +  it.each(['valid', 'wrong-receipt', 'wrong-attempt', 'missing-current', 'unknown-pane'])(
 +    'reconciles partial startup config only with verified launch evidence: %s', async mode => {
@@ -731,10 +828,70 @@
 +        expect(tmuxMocks.killTeamSession).not.toHaveBeenCalled();
 +      }
 +    });
++
++  it('retains an unclaimed binding through forced shutdown, then cleans after startup-failed', async () => {
++    const previous = process.env.OMC_PAIR_ACTIVE;
++    process.env.OMC_PAIR_ACTIVE = '1';
++    try {
++      const teamName = 'shutdown-bound';
++      const teamRoot = join(repoDir, '.omc/state/team', teamName);
++      const worktree = createWorkerWorktree(teamName, 'worker-1', repoDir);
++      const attempt = await prepareAcceptedLaunch(repoDir, teamName, 'worker-1', '%42');
++      const expected = JSON.parse(readFileSync(attempt.expectedPath, 'utf8'));
++      writeFileSync(attempt.startedPath, JSON.stringify({ ...expected, kind: 'worker_launch_provider_started',
++        pid: 999_999, process_start_identity: '1', process_group_id: 999_999,
++        written_at: new Date().toISOString() }));
++      writeFileSync(join(teamRoot, 'config.json'), JSON.stringify({
++        name: teamName, task: 'unclaimed fixture', agent_type: 'claude', worker_launch_mode: 'interactive',
++        worker_count: 1, max_workers: 20, created_at: new Date().toISOString(), next_task_id: 2,
++        tmux_session: `${teamName}:0`, leader_pane_id: '%1',
++        workers: [{ name: 'worker-1', index: 1, role: 'executor', assigned_tasks: ['1'], worker_cli: 'claude',
++          pane_id: '%42', launch_attempt_id: attempt.attempt_id, worktree_path: worktree.path,
++          worktree_created: true, working_dir: worktree.path }],
++      }));
++      mkdirSync(join(teamRoot, 'tasks'), { recursive: true });
++      writeFileSync(join(teamRoot, 'tasks/task-1.json'), JSON.stringify({
++        id: '1', subject: 'fixture', status: 'pending', version: 1, created_at: new Date().toISOString(),
++      }));
++      const runGate = (operation: string) => JSON.parse(execFileSync('python3', ['-B', '-c', `
++import json,sys
++from pathlib import Path
++sys.path.insert(0,sys.argv[1])
++from pair_runtime import Native,Ledger
++repo,workspace,team,operation=sys.argv[2:]
++native=Native(Path(repo),Path(sys.argv[1]))
++native.preflight=lambda workspace: {"codex_trust":"trusted"}
++ledger=Ledger(Path(repo)/".omc/state/pair-ledger",native)
++if operation=="setup":
++    s=ledger.register({"work_id":"fixture","workspace":repo,"scope":["main.txt"],
++        "brief":"fixture","rollback":"unchanged","external_effects":[],
++        "acceptance_files":["README.md"],"acceptance_argv":["python3","-c","pass"]})
++    s=ledger.execute("bind",{"work_id":"fixture","revision":s["revision"],"team":team,
++        "task":"1","worker":"worker-1","profile":"omc-pair","workspace":workspace})
++else:
++    s=ledger.read("fixture")
++    s=ledger.execute("startup-failed",{"work_id":"fixture","revision":s["revision"],"evidence":"fixture provider terminal receipt"})
++print(json.dumps({"phase":s["phase"],"attempt":s["attempt"]}))
++ledger.db.close()
++`, process.cwd(), repoDir, worktree.path, teamName, operation], { encoding: 'utf8' }));
++      expect(runGate('setup')).toEqual({ phase: 'bound', attempt: 1 });
++      const { shutdownTeamV2 } = await import('../runtime-v2.js');
++      expect(await shutdownTeamV2(teamName, repoDir, { force: true, timeoutMs: 0 }))
++        .toMatchObject({ outcome: 'preserved', reason: 'step_recovery_required' });
++      expect(existsSync(worktree.path)).toBe(true);
++      expect(existsSync(`${attempt.startedPath}.terminal`)).toBe(true);
++      expect(runGate('retire')).toEqual({ phase: 'failed', attempt: 1 });
++      expect(await shutdownTeamV2(teamName, repoDir, { force: true, timeoutMs: 0 }))
++        .toEqual({ outcome: 'cleaned' });
++      expect(existsSync(worktree.path)).toBe(false);
++      expect(existsSync(teamRoot)).toBe(false);
++    } finally {
++      if (previous === undefined) delete process.env.OMC_PAIR_ACTIVE; else process.env.OMC_PAIR_ACTIVE = previous;
++    }
+   });
  
    it('removes dormant team-created worktrees during normal shutdown', async () => {
-     const teamName = 'shutdown-team';
-@@ -237,6 +270,59 @@
+@@ -237,6 +331,59 @@
      const inbox = readFileSync(join(teamRoot, 'workers', 'worker-wt', 'inbox.md'), 'utf-8');
      expect(inbox).toContain('$OMC_TEAM_STATE_ROOT/workers/worker-wt/shutdown-ack.json');
      expect(inbox).not.toContain(`Write your ack to: .omc/state/team/${teamName}`);
@@ -968,11 +1125,16 @@
  }
  
  /** Shells known to support the `-lc 'exec "$@"'` invocation pattern. */
-@@ -1513,6 +1515,7 @@
+@@ -1513,8 +1515,12 @@
      ...(config.launchContext ? { context: config.launchContext } : {}),
    });
    try {
 +    await config.onLaunchPrepared?.(attempt);
      const launchEnv: Record<string, string> = {
        ...config.envVars,
++      ...(process.env.OMC_PAIR_ACTIVE === '1' ? { OMC_PAIR_ACTIVE: '1' } : {}),
++      ...(process.env.OMC_PAIR_OBSERVER_SESSION
++        ? { OMC_PAIR_OBSERVER_SESSION: process.env.OMC_PAIR_OBSERVER_SESSION } : {}),
        OMC_WORKER_LAUNCH_ATTEMPT_ID: attempt.attempt_id,
+     };
+     if (launchEnv.OMC_RECOVERY_GATE_SPEC) {

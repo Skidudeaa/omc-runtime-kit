@@ -149,8 +149,8 @@
     "linux-x86_64": {
       "omc_entry_sha256": "841b261a67e87825bad5c7862553663565052f7912bf1a0be15c2a668f4d09b3",
       "versions": {
-        "codex_npm": "codex-cli 0.154.0",
-        "codex_worker": "codex-cli 0.154.0",
+        "codex_npm": "codex-cli 0.155.1",
+        "codex_worker": "codex-cli 0.155.1",
         "tmux": "tmux 3.4"
       }
     }

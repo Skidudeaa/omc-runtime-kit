@@ -13,36 +13,36 @@ import time
 import uuid
 import threading
 from host_runtime import linux_descendants
+if (Path(__file__).resolve().parent.parent / 'runtime/observer_session.py').is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'runtime'))
+from observer_session import SESSION_ENV, descriptor, process_start, session_path
 
 
 def identity(pid):
-    try:
-        # Linux start ticks distinguish PID reuse and are namespace independent.
-        fields = Path(f'/proc/{int(pid)}/stat').read_text().rsplit(')', 1)[1].split()
-        return fields[19]
-    except (FileNotFoundError, ProcessLookupError):
-        return None
+    return process_start(int(pid))
 
 
 def marker(leader=None):
-    return Path(leader or os.environ.get('OMC_TEAM_LEADER_CWD') or os.getcwd()) / '.omc/pair-process-observer.json'
+    if os.environ.get(SESSION_ENV):
+        return session_path(os.environ[SESSION_ENV]) / 'owner.json'
+    return Path(leader or os.getcwd()) / '.omc/pair-process-observer.json'
 
 
 def request(operation, **args):
     """None means a host-side standalone invocation; workers must have an observer."""
     if sys.platform != 'linux':
         return None
-    path = marker()
-    if not path.exists():
+    if not os.environ.get(SESSION_ENV):
         if os.environ.get('OMC_TEAM_WORKER'):
             raise RuntimeError('Linux worker process observer unavailable; restart through supervised OMC')
         return None
-    directory = Path(json.loads(path.read_text())['directory'])
+    owner = descriptor(os.environ)
+    directory = Path(owner['directory'])
     key = uuid.uuid4().hex
     query = directory / (key + '.request')
     reply = directory / (key + '.response')
     staging = directory / (key + '.tmp')
-    data = dict(operation=operation, namespace=os.readlink('/proc/self/ns/pid'),
+    data = dict(operation=operation, session=owner['session'], namespace=os.readlink('/proc/self/ns/pid'),
                 caller=os.getpid(), caller_started=identity(os.getpid()), **args)
     try:
         staging.write_text(json.dumps(data))
@@ -54,12 +54,27 @@ def request(operation, **args):
                 raise RuntimeError('Process observer did not respond; preserve state and restart the session')
             time.sleep(.05)
         result = json.loads(reply.read_text())
+        if result.get('session') != owner['session'] or result.get('started') != owner['started']:
+            raise RuntimeError('Process observer response identity mismatch')
         if not result.get('ok'):
             raise RuntimeError('Process observer: ' + str(result.get('error')))
         return result
     finally:
         for file in (staging, query, reply):
             file.unlink(missing_ok=True)
+
+
+def require_ready() -> dict:
+    """Check Linux supervision before dispatch or allocating an attempt."""
+    if sys.platform != 'linux':
+        return {'process_observer': 'not_required'}
+    try:
+        owner = descriptor(os.environ, require_live=True)
+        if not request('caller'):
+            raise RuntimeError('process observer unavailable')
+        return {'process_observer': 'ready', 'observer_session': owner['session']}
+    except (OSError, ValueError, RuntimeError) as error:
+        raise ValueError(f'process_observer_unavailable: {error}. No worker attempt was allocated.') from error
 
 
 def resolve_pid(pid, namespace, started=None):
@@ -100,22 +115,16 @@ def observe(leader, candidate=None, journal=None):
     if sys.platform != 'linux':
         yield
         return
-    record = marker(leader)
-    record.parent.mkdir(parents=True, exist_ok=True)
-    if record.exists():
-        old = json.loads(record.read_text())
-        if identity(old['pid']) == old['started']:
-            raise RuntimeError('This project already has a live process observer')
-    if journal is None:
-        from pair_runtime import Native
-        native = Native(Path(leader), Path(candidate) if candidate else Path(__file__).resolve().parent)
-        journal = native.team_root('pair-ledger').parent.parent / 'pair-ledger'
-    journal = Path(journal)
-    journal.mkdir(parents=True, exist_ok=True)
-    if journal.is_symlink():
-        raise RuntimeError('Process observer journal must not be symlinked')
-    # Reuse only the existing narrow journal write grant; no sandbox expansion.
-    directory = journal / ('process-observer-' + uuid.uuid4().hex)
+    previous = os.environ.get(SESSION_ENV)
+    if previous:
+        descriptor(os.environ, require_live=True)
+        raise RuntimeError('This session already has a live process observer')
+    session = uuid.uuid4().hex
+    root = session_path(session)
+    root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root.mkdir(mode=0o700)
+    record = root / 'owner.json'
+    directory = root / 'mailbox'
     directory.mkdir(mode=0o700)
     stopped = threading.Event()
     def serve():
@@ -125,9 +134,12 @@ def observe(leader, candidate=None, journal=None):
                     if query.is_symlink() or query.stat().st_size > 8192:
                         raise ValueError('invalid metadata query')
                     data = json.loads(query.read_text())
+                    if data.get('session') != session:
+                        raise ValueError('observer session mismatch')
                     result = {'ok': True, 'data': dispatch(data)}
                 except Exception as error:
                     result = {'ok': False, 'error': str(error)}
+                result.update(session=session, started=identity(os.getpid()))
                 temporary = query.with_suffix('.tmp-response')
                 temporary.write_text(json.dumps(result))
                 temporary.chmod(0o600)
@@ -135,19 +147,25 @@ def observe(leader, candidate=None, journal=None):
                 query.unlink(missing_ok=True)
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    content = json.dumps({'directory': str(directory), 'pid': os.getpid(), 'started': identity(os.getpid())})
+    content = json.dumps({'schema_version': 1, 'session': session, 'directory': str(directory),
+                          'pid': os.getpid(), 'started': identity(os.getpid())})
     try:
         record.write_text(content)
         record.chmod(0o600)
+        os.environ[SESSION_ENV] = session
         yield
     finally:
+        if previous is None:
+            os.environ.pop(SESSION_ENV, None)
+        else:
+            os.environ[SESSION_ENV] = previous
         if record.exists() and record.read_text() == content:
             record.unlink()
         stopped.set()
         thread.join(timeout=6)
         if not thread.is_alive():
             import shutil
-            shutil.rmtree(directory)
+            shutil.rmtree(root)
 
 
 if __name__ == '__main__':
