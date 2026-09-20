@@ -69,6 +69,17 @@ class TripwireTests(unittest.TestCase):
         self.assertNotEqual(output[0]['output'], output[1]['output'])
         self.assertEqual(output[0]['output_sha256'], tripwire.sha(Path(output[0]['output'])))
 
+    def test_provider_symlink_is_preserved_and_repo_runner_is_rebased(self):
+        provider = self.root / 'provider-python'
+        provider.symlink_to(sys.executable)
+        contract = tripwire.prepare(self.repo, ['accept.py'], [str(provider), 'accept.py'], [], 'answer')
+        self.assertEqual(contract['checks'][0]['argv'][0], str(provider))
+        script = self.repo / 'verify.sh'
+        script.write_text('#!/bin/sh\nexit 0\n'); script.chmod(0o755)
+        contract = tripwire.prepare(self.repo, ['accept.py'], ['./verify.sh'], [], 'answer')
+        self.assertEqual(contract['checks'][0]['argv'][0], './verify.sh')
+        self.assertIn('verify.sh', contract['protected_hashes'])
+
     def test_new_test_configuration_cannot_silently_change_the_judge(self):
         state = self.ledger.read('fix-answer')
         (self.repo / 'conftest.py').write_text('def pytest_collection_modifyitems(items): items.clear()')
@@ -178,6 +189,13 @@ class CageTests(unittest.TestCase):
         self.assertTrue(self.call('Write', {'file_path':str(self.runtime / 'cage.py')}))
         self.assertTrue(self.call('Bash', {'command':'cp /tmp/replacement tests/fixed.py'}))
         self.assertTrue(self.call('Bash', {'command':"python3 -c \"open('tests/fixed.py','w').write('pass')\""}))
+
+    def test_launch_brief_and_read_redirects_are_not_write_targets(self):
+        command = "R=/frozen/bin/omc-pair-runtime; cd " + str(self.root) + "; $R team 1:codex:executor 'Do not edit tests/fixed.py; write code only' > /tmp/launch.log 2>&1"
+        self.assertEqual(self.call('Bash', {'command':command}), {})
+        self.assertEqual(self.call('Bash', {'command':'ls tests 2>/dev/null; cat tests/fixed.py'}), {})
+        self.assertTrue(self.call('Bash', {'command':'cat /tmp/replacement > tests/fixed.py'}))
+        self.assertTrue(self.call('Bash', {'command':"bash -c 'echo pass > tests/fixed.py'"}))
 
     def test_parent_deletion_and_journal_tamper_are_denied(self):
         self.assertTrue(self.call('Bash', {'command':'rm -rf tests'}))

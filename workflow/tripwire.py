@@ -76,12 +76,15 @@ def prepare(root, acceptance_files, acceptance_argv, falsifiers, brief):
         # Freeze executable selection before a worker can alter PATH. Repo scripts
         # must themselves be in the fixed inputs; shell argv remains reviewable.
         executable = check['argv'][0]
-        resolved = str((root / executable).resolve()) if '/' in executable else shutil.which(executable)
+        resolved = os.path.abspath(root / executable) if '/' in executable else shutil.which(executable)
         if not resolved or not Path(resolved).is_file():
             raise ValueError('verification executable unavailable: ' + executable)
-        check['argv'][0] = resolved
-        if Path(resolved).is_relative_to(root):
-            pinned.add(relative_file(root, str(Path(resolved).relative_to(root))))
+        check['argv'][0] = resolved  # Preserve provider symlinks across updates.
+        if Path(resolved).is_relative_to(root) and str(Path(resolved).relative_to(root)) in names(root):
+            relative = relative_file(root, str(Path(resolved).relative_to(root)))
+            pinned.add(relative)
+            # Run repository scripts in the bound worker, not the old baseline.
+            check['argv'][0] = './' + relative
     sentinels = set(CONFIG_NAMES) | set(INFRA)
     for check in checks:
         for name in check['files']:

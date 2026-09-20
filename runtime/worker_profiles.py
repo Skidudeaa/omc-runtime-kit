@@ -341,7 +341,7 @@ def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str
         if not candidate.is_absolute() or candidate.resolve() != candidate or manifest.get('root') != str(candidate):
             raise ValueError('OMC cage candidate identity differs')
         for relative in ('codex_cage.py', 'cage.py', 'tripwire.py', 'pair_runtime.py', 'host_runtime.py',
-                         'process_observer.py', 'workspace_preflight.py'):
+                         'process_observer.py', 'workspace_preflight.py', *(['python_runtime.py'] if (candidate / 'python_runtime.py').exists() else [])):
             path = candidate / relative
             if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != manifest['files'].get(relative):
                 raise ValueError('OMC cage candidate integrity differs: ' + relative)

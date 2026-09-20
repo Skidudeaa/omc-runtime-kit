@@ -25,6 +25,7 @@ if not (KIT / "runtime/release_manager.py").is_file():
     sys.exit(f"omc-pair: OMC runtime kit not found at {KIT}; set OMC_KIT to its path.")
 sys.path.insert(0, str(KIT / "runtime"))
 import release_manager as release  # noqa: E402
+from python_runtime import select_python
 import worker_profiles as profiles  # noqa: E402
 
 profiles.NODE_BINARY = Path(executable("node"))
@@ -319,7 +320,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
         str(CLAUDE), *lead_permissions(), "--model", "claude-fable-5-1[1m]", "--effort", "high",
         "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
-            "hooks": [{"type": "command", "command": shlex.join([sys.executable, str(root / 'cage.py')]), "timeout": 10}]}]}}),
+            "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
         "--append-system-prompt", instructions, *([" ".join(args)] if args else []),
     ])
     # tmux has a bounded command-message size. Keep the full prompt/settings in

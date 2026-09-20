@@ -12,6 +12,11 @@ import shlex
 import subprocess
 import sys
 import time
+try:
+    from python_runtime import select_python
+except ModuleNotFoundError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
+    from python_runtime import select_python
 
 
 def toml(value):
@@ -68,7 +73,7 @@ def list_hooks(real, cwd, overrides):
 
 
 def overrides(real, cwd, runtime):
-    command = shlex.join([sys.executable, str(runtime / 'cage.py')])
+    command = shlex.join([select_python(), str(runtime / 'cage.py')])
     groups = [{'matcher':'Bash|apply_patch', 'hooks':[{'type':'command', 'command':command, 'timeout':10}]}]
     base = ['hooks.PreToolUse=' + toml(groups)]
     hooks = list_hooks(real, cwd, base)

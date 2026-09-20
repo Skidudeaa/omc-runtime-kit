@@ -65,8 +65,8 @@ def evaluate(data, steps, runtime, worker=False, journal_paths=()):
                     protected.add((root / name).resolve())
             scopes.append((root, step))
 
-    def is_protected(name):
-        path = (cwd / name).resolve()
+    def is_protected(name, base=cwd):
+        path = (base / name).expanduser().resolve()
         if path in correctable and path not in protected:
             return False
         if path.is_relative_to(runtime) or any(path == p or p.is_relative_to(path) or (p.is_dir() and path.is_relative_to(p)) for p in protected):
@@ -120,22 +120,88 @@ def evaluate(data, steps, runtime, worker=False, journal_paths=()):
             if 'commit' in flags:
                 if worker:
                     return deny('workers hand back the checked diff; integration commits belong to the lead')
-    interpreters = {'python', 'python3', 'node', 'ruby'}
-    mutators = MUTATORS - interpreters
-    if 'sed' in tokens and not any(t == '-i' or t.startswith('-i') and not t.startswith('--') for t in tokens):
-        mutators = mutators - {'sed'}
-    mutates = any(Path(t).name in mutators or t in {'>', '>>', 'restore', 'checkout', 'reset'} for t in tokens)
-    mutates = mutates or (any(Path(t).name in interpreters for t in tokens)
-                          and bool(re.search(r'write|unlink|remove|rename|rmtree|open\([^)]*,\s*[\"\'][wax]', cmd)))
-    if mutates:
-        for token in tokens:
-            if is_protected(token):
-                return deny('shell call targets a fixed acceptance or gate input')
-        # Literal interpreter programs may contain paths inside one token.
-        for path in protected or any(p.is_relative_to(path) for p in protected):
-            if str(path) in cmd or any(str(path.relative_to(root)) in cmd for root, _ in scopes if path.is_relative_to(root)):
-                return deny('interpreter/shell call mentions a fixed input while mutating files')
+    # Inspect actual write operands. A redirect to a log does not make the
+    # command's task description, read operands, or preceding cd a write target.
+    for name, base in shell_write_targets(cmd, cwd):
+        if is_protected(name, base):
+            return deny('shell call writes a fixed acceptance, gate or journal input')
+
     return {}
+
+
+def shell_write_targets(command, cwd, depth=0):
+    if depth > 3:
+        return []
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|<>')
+    lexer.whitespace_split = True
+    tokens = list(lexer)
+    variables, segments, segment = {}, [], []
+    for token in tokens:
+        if token in {';', '&&', '||', '|', '&'}:
+            segments.append(segment)
+            segment = []
+        else:
+            segment.append(token)
+    segments.append(segment)
+    targets = []
+    def expand(value):
+        return re.sub(r'\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))',
+                      lambda m: variables.get(m[1] or m[2], m[0]), value)
+    for segment in segments:
+        words, index = [], 0
+        while index < len(segment):
+            token = segment[index]
+            if token in {'>', '>>', '>|'} and index + 1 < len(segment):
+                targets.append((expand(segment[index+1]), cwd))
+                index += 2
+                continue
+            if token in {'>&', '<&'} and index + 1 < len(segment):
+                index += 2  # file descriptor duplication
+                continue
+            match = re.fullmatch(r'([A-Za-z_]\w*)=(.*)', token, re.S)
+            if match and not words:
+                variables[match[1]] = expand(match[2])
+            else:
+                words.append(expand(token))
+            index += 1
+        if not words:
+            continue
+        program = Path(words[0]).name
+        args = words[1:]
+        if program == 'cd' and args:
+            cwd = (cwd / args[0]).expanduser().resolve()
+            continue
+        if program == 'env':
+            while args and ('=' in args[0] or args[0].startswith('-')):
+                args = args[1:]
+            if not args:
+                continue
+            program, args = Path(args[0]).name, args[1:]
+        paths = [a for a in args if not a.startswith('-')]
+        if program in {'rm','mv','truncate','tee','chmod','chattr','unlink','shred','touch'}:
+            targets.extend((a, cwd) for a in paths)
+        elif program in {'cp','ln','install','rsync'} and paths:
+            targets.append((paths[-1], cwd))
+        elif program in {'sed','perl'} and any(a.startswith('-i') for a in args):
+            targets.extend((a, cwd) for a in paths)
+        elif program == 'git':
+            if '-C' in args and args.index('-C') + 1 < len(args):
+                cwd = (cwd / args[args.index('-C')+1]).resolve()
+            if 'reset' in args and '--hard' in args:
+                targets.append(('.', cwd))
+            elif any(a in args for a in ('restore','checkout','rm','mv')):
+                targets.extend((a, cwd) for a in paths)
+        elif program in {'sh','bash','zsh'} and '-c' in args:
+            pos = args.index('-c') + 1
+            if pos < len(args):
+                targets.extend(shell_write_targets(args[pos], cwd, depth+1))
+        elif re.fullmatch(r'python(?:3(?:\.\d+)?)?|node|ruby', program):
+            # Common inline writes are recognizable; arbitrary programs are not.
+            # Never interpret the natural-language arguments to the OMC CLI.
+            code = ' '.join(args)
+            if re.search(r'write|unlink|remove|rename|rmtree|UPDATE|DELETE|open\([^)]*,\s*[\"\'][wax]', code):
+                targets.extend((m[1], cwd) for m in re.finditer(r"['\"]([^'\"]+)['\"]", code))
+    return targets
 
 
 def main():

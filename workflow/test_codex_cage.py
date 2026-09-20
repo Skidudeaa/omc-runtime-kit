@@ -5,6 +5,11 @@ import codex_cage
 
 
 class CodexCageTests(unittest.TestCase):
+    def setUp(self):
+        self.python = mock.patch.object(codex_cage, 'select_python', return_value=codex_cage.sys.executable)
+        self.python.start()
+        self.addCleanup(self.python.stop)
+
     def inventory(self):
         return [dict(key='omc', source='sessionFlags', eventName='preToolUse',
                      command=codex_cage.shlex.join([codex_cage.sys.executable, '/frozen/cage.py']),

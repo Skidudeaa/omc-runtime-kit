@@ -30,6 +30,7 @@ class EvaluationObserverTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {'TMUX_PANE': '%1', 'CLAUDECODE': '1', 'ANTHROPIC_API_KEY': 'test-key'}), \
                  mock.patch.object(effort_eval, 'observe', observer), \
                  mock.patch.object(effort_eval, 'executable', return_value='/fake/claude'), \
+                 mock.patch.object(effort_eval, 'select_python', return_value='/usr/bin/python3'), \
                  mock.patch.object(effort_eval, 'command', return_value=mock.Mock(stdout='fixture-session')), \
                  mock.patch.object(effort_eval.subprocess, 'Popen', return_value=process) as popen:
                 effort_eval.lead(str(spec))
