@@ -209,7 +209,9 @@ def context() -> dict[str, Any]:
             pinned["versions"][key] = observed
         elif observed != pinned["versions"][key]:
             raise ValueError(f"Version mismatch: {key}; restore the pinned base client before installing this kit")
-    candidates = [sys.executable, shutil.which("python3")]
+    # The invoking shell may have an unrelated project's virtualenv active.
+    # Prefer its base interpreter for shared OMC launchers.
+    candidates = [getattr(sys, '_base_executable', sys.executable), sys.executable, shutil.which("python3")]
     shim = layout.home / ".local/omc-worker-bin/ps"
     if shim.is_file():
         for line in shim.read_text().splitlines():

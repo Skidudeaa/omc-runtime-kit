@@ -20,7 +20,8 @@ def select_python(candidates=None, *, psutil=False):
     probe = 'import sys, sqlite3, tomllib; assert sys.version_info >= (3, 11)'
     if psutil:
         probe += '; import psutil; psutil.Process().pid'
-    choices = [p for c in (candidates or [sys.executable]) if c for p in entrypoints(c)]
+    defaults = [getattr(sys, '_base_executable', sys.executable), sys.executable]
+    choices = [p for c in (candidates or defaults) if c for p in entrypoints(c)]
     for path in dict.fromkeys(choices):
         try:
             result = subprocess.run([path, '-c', probe], capture_output=True, timeout=10)

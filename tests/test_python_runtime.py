@@ -39,6 +39,17 @@ class PythonRuntimeTests(unittest.TestCase):
         self.assertEqual(select_python(['/does-not-exist/python3', sys.executable]),
                          select_python([sys.executable]))
 
+    def test_default_launcher_outlives_invoking_project_virtualenv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            venv = Path(temp) / 'project-venv'
+            subprocess.run([sys.executable, '-m', 'venv', '--without-pip', str(venv)], check=True)
+            code = ('import sys; sys.path.insert(0, ' + repr(str(Path(__file__).resolve().parents[1] / 'runtime'))
+                    + '); from python_runtime import select_python; print(select_python())')
+            selected = subprocess.check_output([str(venv / 'bin/python'), '-c', code], text=True).strip()
+            self.assertNotIn(str(venv), selected)
+            (venv / 'bin/python').unlink()
+            subprocess.run([selected, '-c', 'import sqlite3,tomllib'], check=True)
+
     def test_never_falls_back_to_disposable_cellar_path(self):
         with mock.patch('python_runtime.subprocess.run', side_effect=FileNotFoundError):
             with self.assertRaisesRegex(ValueError, 'stable Python'):
