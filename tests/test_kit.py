@@ -232,6 +232,35 @@ class KitTests(unittest.TestCase):
                     "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):
                     self.assertEqual(kit.context()["legacyEntry"], str(saved))
 
+    def test_installed_worker_wrapper_survives_removal_of_invoking_venv(self) -> None:
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entry = root / "omc"
+            entry.write_text("reviewed Linux launcher")
+            pinned["platforms"]["linux-x86_64"]["omc_entry_sha256"] = kit.release.sha256(entry.read_bytes())
+            layout = SimpleNamespace(home=root, npm=root / "npm/oh-my-claude-sisyphus")
+            helper = root / "helper.py"
+            helper.write_text('import sqlite3, tomllib; print("worker-ready")\n')
+            wrapper = root / "worker-wrapper"
+            with tempfile.TemporaryDirectory(dir=root) as project:
+                venv = Path(project) / "venv"
+                subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+                python = str(venv / "bin/python")
+                with mock.patch.object(kit.sys, "platform", "linux"), \
+                     mock.patch.object(kit.sys, "executable", python), \
+                     mock.patch.object(kit.platform, "machine", return_value="x86_64"), \
+                     mock.patch.object(kit.release, "production_layout", return_value=layout), \
+                     mock.patch.object(kit, "read_json", side_effect=lambda _: copy.deepcopy(pinned)), \
+                     mock.patch.object(kit.shutil, "which", side_effect=lambda name: python if name == "python3" else str(entry)), \
+                     mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.155.1",
+                         "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):
+                    wrapper.write_bytes(kit.render("codex.sh", kit.context(), helper))
+            result = subprocess.run(["/bin/sh", str(wrapper), "--version"],
+                env={"OMC_TEAM_WORKER": "example/worker-1"}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "worker-ready")
+
     def test_worker_path_shim_is_mac_only(self) -> None:
         env = {"PATH": "/usr/local/bin:/usr/bin"}
         with tempfile.TemporaryDirectory() as directory:
