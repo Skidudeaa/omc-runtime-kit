@@ -1,5 +1,7 @@
 # Current OMC handoff
 
+Latest repair: [gitlink acceptance fixed and active on Mac; staged on DigitalOcean](HANDOFF-2026-09-20-GITLINK-ACCEPTANCE.md). This supersedes the earlier Mac activation path and documents the exact existing baseline that is now trusted.
+
 Latest evidence: [active DigitalOcean runtime completed a live worker cycle — 2026-09-20](VERIFICATION-2026-09-20-ACTIVE-RUNTIME.md).
 
 For operating paths and repair details, read [Python routing, worktree trust, and verified host state — 2026-09-20](HANDOFF-2026-09-20-PYTHON-ROUTING.md). Earlier handoffs are historical evidence; their runtime paths and activation status are superseded by these documents.
