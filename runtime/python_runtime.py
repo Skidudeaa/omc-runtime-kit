@@ -1,0 +1,32 @@
+"""Choose a capability-checked Python entry point that survives package upgrades."""
+from pathlib import Path
+import subprocess
+import sys
+
+
+def entrypoints(executable):
+    path = Path(executable).absolute()  # Preserve provider/venv symlinks.
+    if 'Cellar' not in path.parts:
+        return [str(path)]
+    index = path.parts.index('Cellar')
+    prefix = Path(*path.parts[:index])
+    formula = path.parts[index + 1]
+    # A resolved Homebrew keg is disposable. Neither launchers nor shebangs
+    # may pin it, even when it happens to exist during installation.
+    return [str(prefix / 'bin/python3'), str(prefix / 'opt' / formula / 'bin' / path.name)]
+
+
+def select_python(candidates=None, *, psutil=False):
+    probe = 'import sys, sqlite3, tomllib; assert sys.version_info >= (3, 11)'
+    if psutil:
+        probe += '; import psutil; psutil.Process().pid'
+    choices = [p for c in (candidates or [sys.executable]) if c for p in entrypoints(c)]
+    for path in dict.fromkeys(choices):
+        try:
+            result = subprocess.run([path, '-c', probe], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return path
+    capability = ' with psutil process inspection' if psutil else ''
+    raise ValueError(f'No stable Python 3.11+ entry point{capability}; checked: {choices}')

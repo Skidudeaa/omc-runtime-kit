@@ -222,7 +222,8 @@ class LauncherTests(unittest.TestCase):
             wrapper.write_text('#!/bin/sh\nexec __OMC_PAIR_PYTHON__ "$@"\n')
             build_candidate.finalize_candidate(candidate, baseline)
             self.assertNotIn("__OMC_PAIR_PYTHON__", wrapper.read_text())
-            self.assertIn(str(Path(build_candidate.sys.executable).resolve()), wrapper.read_text())
+            self.assertIn(build_candidate.select_python(), wrapper.read_text())
+            self.assertNotIn('/Cellar/', wrapper.read_text())
             self.assertIn(str(candidate / "bin/omc-pair-runtime"), source.read_text())
             self.assertNotIn("__OMC_PAIR_RUNTIME__", source.read_text())
             for name in ("team", "autopilot"):

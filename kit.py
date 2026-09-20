@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "runtime"))
 import release_manager as release
 import storage
+from python_runtime import select_python
 
 BEGIN = "<!-- amo-omc-kit:begin -->"
 END = "<!-- amo-omc-kit:end -->"
@@ -191,7 +192,7 @@ def context() -> dict[str, Any]:
         raise ValueError("Node.js is required")
     probes = {"claude": ["claude", "--version"], "codex_worker": [str(binary), "--version"],
               "codex_npm": [str(layout.npm.parent / "@openai/codex/bin/codex.js"), "--version"],
-              "tmux": ["tmux", "-V"], "omc_cli": ["omc", "--version"]}
+              "tmux": ["tmux", "-V"], "omc_cli": [node, str(layout.npm / 'bridge/cli.cjs'), "--version"]}
     for key, command in probes.items():
         observed = run(command)
         if key == "claude":
@@ -217,21 +218,13 @@ def context() -> dict[str, Any]:
             words = shlex.split(line) if line.strip().startswith("exec ") else []
             if len(words) > 1 and Path(words[1]).is_absolute() and "python" in Path(words[1]).name:
                 candidates.append(words[1])
-    ps_python = None
-    for candidate in dict.fromkeys(candidates) if sys.platform == "darwin" else ():
-        if not candidate:
-            continue
-        probe = subprocess.run([candidate, "-c", "import psutil; print(psutil.__version__)"], capture_output=True, text=True, timeout=10)
-        if probe.returncode == 0:
-            ps_python = candidate
-            break
-    if sys.platform == "darwin" and ps_python is None:
-        raise ValueError("A Python interpreter with psutil is required for sandboxed process identity")
+    python = select_python(candidates)
+    ps_python = select_python(candidates, psutil=True) if sys.platform == 'darwin' else None
     # Multicall shims (e.g. Volta) dispatch by argv[0]; resolving node to the
     # underlying volta-shim changes the command and fails before inspection.
     return {"layout": layout, "pinned": pinned, "node": str(Path(node).absolute()),
             "legacyEntry": entry if sys.platform == "linux" else None,
-            "python": str(Path(sys.executable).resolve()), "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
+            "python": python, "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
 
 
 def render(name: str, ctx: dict[str, Any], helper: Path) -> bytes:

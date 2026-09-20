@@ -210,6 +210,7 @@ class KitTests(unittest.TestCase):
                  mock.patch.object(kit.release, "production_layout", return_value=layout), \
                  mock.patch.object(kit, "read_json", side_effect=lambda _: copy.deepcopy(pinned)), \
                  mock.patch.object(kit.shutil, "which", side_effect=lambda name: str(node if name == "node" else entry)), \
+                 mock.patch.object(kit, 'select_python', return_value='/usr/bin/python3'), \
                  mock.patch.object(kit.subprocess, "run") as subprocess_run, \
                  mock.patch.object(kit, "run", side_effect=["2.1.276 (Claude Code)", "codex-cli 0.155.1",
                      "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):

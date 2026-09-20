@@ -30,6 +30,7 @@ STATE = HOME / ".local/share/omc-pair"
 KIT = Path(os.environ.get("OMC_KIT", HERE.parent)).expanduser()
 sys.path.insert(0, str(KIT / 'runtime'))
 import storage
+from python_runtime import select_python
 SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
@@ -113,7 +114,7 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
     text = wrapper.read_text()
     if text.count("__OMC_PAIR_PYTHON__") != 1:
         raise ValueError("Candidate wrapper lacks its Python build parameter")
-    wrapper.write_text(text.replace("__OMC_PAIR_PYTHON__", shlex.quote(str(Path(sys.executable).resolve()))))
+    wrapper.write_text(text.replace("__OMC_PAIR_PYTHON__", shlex.quote(select_python())))
     prompt = (candidate / "coordinator.txt").read_text()
     for name in ("team", "autopilot"):
         relative = Path("skill-bodies") / name / "SKILL.md"
