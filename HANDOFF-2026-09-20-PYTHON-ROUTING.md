@@ -1,5 +1,7 @@
 # OMC handoff — Python routing and cross-host verification
 
+Later validation at 15:22 CDT: the active DigitalOcean runtime completed a fresh first-attempt Fable/Astra cycle, passed independent checkpoint review, and stopped its worker processes. See [the live proof](VERIFICATION-2026-09-20-ACTIVE-RUNTIME.md). This supersedes the earlier statement below that no afternoon live trial had been run; the Mac live-trial and long-session limits remain.
+
 Verified September 20, 2026, after the afternoon repair. Both installed runtimes pass readiness checks, project admission, and actual worker-wrapper execution. Keep using `omc` from the project directory; `omc-pair` remains an alias. `omc --check` checks readiness without launching workers, and `omc --status` reports session blockers.
 
 ## What is published and active
