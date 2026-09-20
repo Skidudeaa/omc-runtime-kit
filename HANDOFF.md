@@ -1,5 +1,7 @@
 # Current OMC handoff
 
+Latest integration: [native Redline charter, tripwire and Fable/Astra cage](HANDOFF-2026-09-20-NATIVE-REDLINE.md). The Mac release is active; the droplet release is staged while existing sessions remain open.
+
 Latest repair: [gitlink acceptance fixed and active on Mac; staged on DigitalOcean](HANDOFF-2026-09-20-GITLINK-ACCEPTANCE.md). This supersedes the earlier Mac activation path and documents the exact existing baseline that is now trusted.
 
 Latest evidence: [active DigitalOcean runtime completed a live worker cycle — 2026-09-20](VERIFICATION-2026-09-20-ACTIVE-RUNTIME.md).
