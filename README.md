@@ -2,7 +2,9 @@
 
 One installation for supervised Fable–Astra collaboration on Apple Silicon macOS and Ubuntu x86_64. The former runtime-kit and pair repositories are now together in `~/jan25/omc`.
 
-From the project you want to work on:
+## Everyday use
+
+Open a terminal in the project you want to work on and run `omc`. You don't need to work from the OMC source folder. On DigitalOcean, first connect with `ssh digitalocean`, then enter your project directory.
 
 ```sh
 omc                        # start or reattach to supervised work
@@ -19,9 +21,35 @@ omc --legacy               # explicitly use the older unsupervised fallback
 
 If Claude is signed out, both `omc` and `omc-check` report it directly: run `claude auth login` in that terminal, then retry `omc`. An existing login in a different `CLAUDE_CONFIG_DIR` does not establish authentication for the current shell. Authentication failures do not change the runtime lock.
 
-Runtime checks apply to new-session admission, never to ordinary prompts or stop hooks. Codex client updates are reported as notices after actual capability/safeguard checks; they do not require daily lock repairs. Managed configuration and integrity checks remain strict, and `omc team ...` / `omc step ...` recovery continues through the frozen supervised runtime. See [the runtime policy](RUNTIME.md).
-
 Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing dirty files and security settings must be preserved.
+
+## What updates and shutdown mean for you
+
+- Compatible Codex updates no longer trigger the version-lock freeze during continuation or shutdown. You don't need to repair the lock every day.
+- New sessions still check compatibility and runtime integrity. A genuinely incompatible update can prevent a new launch, with a diagnostic explaining why.
+- Installations reuse matching runtimes and archive unused copies automatically.
+- Shutdown can preserve unfinished or uncommitted work. A preservation message does not necessarily mean workers are still running; check the reported shutdown reason before treating it as a frozen session.
+
+Recovery commands (`omc team ...` and `omc step ...`) continue through the saved supervised runtime. See [the runtime policy](RUNTIME.md) for the technical details.
+
+## Where your files live
+
+| Purpose | Mac | DigitalOcean |
+|---|---|---|
+| Canonical OMC source | `/Users/thomasamosson/jan25/omc` | `/root/jan25/omc` |
+| Installed runtimes, backups, archives | `/Users/thomasamosson/.local/share/omc-runtime-kit` | `/root/.local/share/omc-runtime-kit` |
+| Session records and compatibility state | `/Users/thomasamosson/.local/share/omc-pair` | `/root/.local/share/omc-pair` |
+| Command launchers | `/Users/thomasamosson/.local/bin/` | `/root/.local/bin/` |
+
+Inside the managed runtime directory, `active.json` identifies the active and previous releases; `archive/index.json` lists archived copies. You normally use `omc` rather than opening or choosing one of those runtime folders yourself.
+
+Small integration files remain under each host's `.claude/`, `.codex/`, and `.config/claude-omc/` directories in its home folder. Those files connect the tools to OMC; they aren't competing source checkouts.
+
+Project-specific worker state, worktrees, and recovery journals live under that project's `.omc/` directory. Older paths referenced by recovery records remain deliberately preserved. Don't manually delete them just because they look old; the retention policy checks their references before archiving them.
+
+The GitHub source is [Skidudeaa/omc-runtime-kit](https://github.com/Skidudeaa/omc-runtime-kit). When OMC's runtime source or protocol changes, update the source and run the installer/build on each host, with supervised sessions stopped. Each host keeps its own credentials, paths, and built runtime. Ordinary compatible Codex updates don't require daily lock repairs or OMC rebuilds. README-only edits don't require rebuilding the runtime.
+
+See [storage layout and retention](STORAGE.md) for the full map and archive inspection/restore commands.
 
 ## Source layout
 
