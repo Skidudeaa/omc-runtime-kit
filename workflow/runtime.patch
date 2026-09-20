@@ -38,14 +38,17 @@
      ].join('\n');
  
    return `# Team Worker Protocol
-@@ -253,6 +259,46 @@
+@@ -253,6 +259,49 @@
  - While a task is claimed, publish an authenticated checkpoint before a risky operation, before handoff, and before stopping: \`${checkpointTaskCommand}\`.
  - The resume payload must describe a completed safe boundary and the exact next action; never include credentials or future recovery IDs.
  - Checkpoint publication is worker guidance only. Recovery activation is enforced by the runtime wrapper, not by prompt compliance.
 +${supervisedCodex ? `
 +## Supervised Collaboration — B (omc-pair)
 +The Fable lead owns overall direction; you own evidence and implementation within the approved step.
-+Step lifecycle and acceptance are gated. This is not a per-tool enforcement gate.
++Step lifecycle and acceptance are gated; an OMC tool hook also rejects recognizable gate bypass and protected-file edits. Hooks are guardrails, not a hostile-code sandbox.
++Ground decisions in the raw failure and actual source. Discard contradicted theories. Fix the structural bottleneck within the approved scope; skip speculative validation, defensive boilerplate and ornamental polish. Act decisively on routine implementation choices.
++The fixed acceptance contract is your tripwire. Existing falsifiers and verification configuration are immutable; do not weaken assertions, replace test discovery, bypass hooks or set override variables. A contradiction requires a consult and audited lead amendment. New in-scope plain tests may be added; they never replace the pinned checks.
++A passing step check on the unchanged tree is required for finish. Your own passing run or explanation is not completion. Preserve the diff and evidence for independent review.
 +
 +### Start and checkpoints
 +- Claim, send startup ACK, and gather a short read-only orientation. Before substantial implementation, send a consultation with your understanding, evidence, proposed first step, and expected proof.
@@ -54,12 +57,12 @@
 +- A material obstacle, contradicted assumption, cross-worker conflict, or scope/architecture change requires consultation immediately. Do not try a chain of speculative fixes.
 +
 +### Two-strike cap (hard stop)
-+- You get at most TWO attempts at any one micro-problem (a failing assertion, a flaky command, a formatting fight, a parse error). If both fail, a third attempt in this step is forbidden. Consult instead, with a blocked_record: {"blocked_at":"<exact thing>","attempts":["<method 1 + result>","<method 2 + result>"],"cost_so_far":"<minutes>"}. Leave it broken and stop.
++- The durable step has at most TWO implementation attempts. Routine command syntax corrections do not create another counter. If two implementation hypotheses fail, a third private approach is forbidden. Consult instead, with a blocked_record: {"blocked_at":"<exact thing>","attempts":["<method 1 + result>","<method 2 + result>"],"cost_so_far":"<minutes>"}. Leave it broken and stop.
 +- No third attempt is allowed in the durable step budget, even across teams. Hold or fail when it is exhausted.
 +- Hyper-focus destroys your sense of whether the next attempt is worth it; the cap exists so that judgment is made outside your head. Do not "just try one more thing".
 +
 +### Definition of done
-+- Every step has a named done-artifact from the lead (a specific file, assertion, ranked list, reproduction, or measurement). When that artifact exists, the step is finished: send step_ready and stop. No unauthorized polishing, refactoring, or side quests.
++- Every step has a named done-artifact from the lead (a specific file, assertion, ranked list, reproduction, or measurement). When that artifact exists, send step_ready and pause for the fixed checks; completion requires passing proof and the native transition. No unauthorized polishing, refactoring, or side quests.
 +- If your brief lacks a concrete done-artifact ("investigate", "clean up", "optimize", "diagnose" with no stopping point), do not start. Consult first and ask the lead to name the artifact.
 +
 +### External check-ins
@@ -235,13 +238,13 @@
 +      expect(overlay).toContain('NEW consultation/decision');
 +      expect(overlay).toContain('invalidate prior decisions');
 +      expect(overlay).toContain('known long-running command');
-+      expect(overlay).toContain('not a per-tool enforcement gate');
++      expect(overlay).toContain('Hooks are guardrails, not a hostile-code sandbox');
 +    });
 +
 +    it('imposes a two-strike cap, a named done-artifact, and external check-in handling on Codex workers', () => {
 +      const overlay = generateWorkerOverlay(baseParams);
-+      expect(overlay).toContain('at most TWO attempts');
-+      expect(overlay).toContain('third attempt in this step is forbidden');
++      expect(overlay).toContain('at most TWO implementation attempts');
++      expect(overlay).toContain('third private approach is forbidden');
 +      expect(overlay).toContain('blocked_record');
 +      expect(overlay).toContain('No third attempt is allowed');
 +      expect(overlay).toContain('STEP_PROTOCOL.md');

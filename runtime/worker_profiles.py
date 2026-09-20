@@ -308,7 +308,7 @@ def clean_args(args: list[str], profile: str) -> list[str]:
     return result
 
 
-def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str]) -> tuple[list[str], dict[str, str]]:
+def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str], real: str | None = None) -> tuple[list[str], dict[str, str]]:
     """Build pinned Codex argv and its process-helper PATH without running any model."""
     marker = Path.home() / ".config/claude-omc/release-in-progress.json"
     if marker.exists() or marker.is_symlink():
@@ -331,6 +331,26 @@ def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str
     pinned = ["--model", MODEL, "--approve-for-me"]
     for assignment in assignments(settings):
         pinned.extend(["-c", assignment])
+    # New managed sessions opt in through their immutable candidate. Existing
+    # sessions and ordinary worker profiles keep their original hook behavior.
+    if env.get('OMC_CAGE_RUNTIME'):
+        if not real:
+            raise ValueError('OMC cage admission needs the pinned Codex executable')
+        candidate = Path(env['OMC_CAGE_RUNTIME'])
+        manifest = read_object(candidate.parent / 'candidate.json')
+        if not candidate.is_absolute() or candidate.resolve() != candidate or manifest.get('root') != str(candidate):
+            raise ValueError('OMC cage candidate identity differs')
+        for relative in ('codex_cage.py', 'cage.py', 'tripwire.py', 'pair_runtime.py', 'host_runtime.py',
+                         'process_observer.py', 'workspace_preflight.py'):
+            path = candidate / relative
+            if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != manifest['files'].get(relative):
+                raise ValueError('OMC cage candidate integrity differs: ' + relative)
+        admission = subprocess.run([sys.executable, str(candidate / 'codex_cage.py'), real], cwd=cwd,
+                                   env=env, capture_output=True, text=True, timeout=35)
+        if admission.returncode:
+            raise ValueError('OMC cage admission failed: ' + admission.stderr.strip())
+        for assignment in json.loads(admission.stdout):
+            pinned.extend(['-c', assignment])
     # The existing checker uses this documented unquoted spelling in its argv probe.
     pinned.extend(["-c", "shell_environment_policy.inherit=all"])
     worker_env = dict(env)
@@ -365,7 +385,7 @@ def main() -> int:
                 raise ValueError("Worker launch requires OMC_TEAM_WORKER")
             home = Path(env.get("CODEX_HOME", str(Path.home() / ".codex")))
             trailing = args.args[1:] if args.args[:1] == ["--"] else args.args
-            argv, worker_env = launch_args(home, Path.cwd(), env, trailing)
+            argv, worker_env = launch_args(home, Path.cwd(), env, trailing, args.real)
             os.execve(args.real, [args.real, *argv], worker_env)
         return 0
     except (OSError, ValueError, TypeError) as error:

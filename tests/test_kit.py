@@ -116,6 +116,33 @@ class KitTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "differs from the enforced"):
                     profiles.launch_args(root, root, {"OMC_CODEX_WORKER_PROFILE": "omc-pair"}, ["--version"])
 
+    def test_cage_admission_is_pinned_and_worker_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            candidate = root / 'candidate'
+            candidate.mkdir()
+            found = {'mcp_servers': [], 'plugins': {}}
+            (root / 'omc-pair.config.toml').write_text('\n'.join(profiles.assignments(profiles.profile_settings('omc-pair', found))))
+            files = {}
+            for name in ('codex_cage.py', 'cage.py', 'tripwire.py', 'pair_runtime.py', 'host_runtime.py',
+                         'process_observer.py', 'workspace_preflight.py'):
+                (candidate / name).write_text('# frozen fixture\n')
+                files[name] = profiles.hashlib.sha256((candidate / name).read_bytes()).hexdigest()
+            (root / 'candidate.json').write_text(json.dumps({'root':str(candidate), 'files':files}))
+            env = {'OMC_CAGE_RUNTIME':str(candidate), 'OMC_CODEX_WORKER_PROFILE':'omc-pair'}
+            result = subprocess.CompletedProcess([], 0, stdout=json.dumps(['features.hooks=true', 'hooks.state={}']))
+            with mock.patch.object(profiles, 'inventory', return_value=found), \
+                 mock.patch.object(profiles, 'worker_state_root', return_value=[]), \
+                 mock.patch.object(profiles.subprocess, 'run', return_value=result) as admission:
+                argv, child = profiles.launch_args(root, root, env, ['--version'], '/pinned/codex')
+                self.assertGreater(argv.index('features.hooks=true'), argv.index('features.hooks=false'))
+                self.assertNotIn('--dangerously-bypass-hook-trust', argv)
+                self.assertIn('/pinned/codex', admission.call_args.args[0])
+                self.assertEqual(child['OMC_CAGE_RUNTIME'], str(candidate))
+                (candidate / 'cage.py').write_text('changed')
+                with self.assertRaisesRegex(ValueError, 'integrity differs'):
+                    profiles.launch_args(root, root, env, ['--version'], '/pinned/codex')
+
     def test_mac_worker_survives_app_update_and_rejects_cache_tampering(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()

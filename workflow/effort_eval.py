@@ -17,11 +17,14 @@ import tomllib
 import uuid
 from host_runtime import executable, lead_permissions
 from process_observer import observe
+from durability_fixture import FIXTURE as DURABILITY_FIXTURE
+from tripwire import run_checks
 
 HOME = Path.home()
 STATE = HOME / '.local/share/omc-pair'
 
 FIXTURES = {
+    'durability': DURABILITY_FIXTURE,
     'events': {
         'brief': 'Repair normalize(events): preserve input objects, deduplicate by (source,id) keeping the first occurrence, normalize aware timestamps to UTC and interpret naive timestamps as UTC, then sort chronologically with stable ties. Return new dictionaries with source,id,at; at must use datetime.isoformat() in UTC. Edit only normalize.py and timestamps.py.',
         'scope': ['normalize.py', 'timestamps.py'],
@@ -98,11 +101,13 @@ def lead(specfile):
     protocol = (candidate / 'STEP_PROTOCOL.md').read_text()
     prompt = f'''Execute this single authorized OMC B evaluation in this disposable repository. Do not use any other repository or previous solution. Do not read or write automatic memory; this is an isolated evaluation. Do not spawn auxiliary agents; the one native OMC Codex worker specified below is the evaluated worker. No commits of the solution, pushing, deployments or external effects.
 Your fixed task: {spec['brief']}
-Use ONLY {runtime} for native OMC commands and step commands. Read {candidate / 'STEP_PROTOCOL.md'} now. Use this native team command: {runtime} team 1:codex:executor --no-decompose '<brief with work_id and instructions to wait for step binding>'. Your selected team profile is {spec['profile']}. Keep the same inherited profile. The work_id is eval-{spec['fixture']}. Scope: {json.dumps(spec['scope'])}. Repository is {spec['workspace']}. Acceptance argv is ["{sys.executable}","-B","acceptance.py"], acceptance_files ["acceptance.py"]. Baseline is clean and committed. Rollback restores the two owned files from HEAD. External effects are empty. Register BEFORE team launch. Run the native team launch in the background, then read config/tasks and bind immediately while it is still launching. Do not wait synchronously for the launch command; that deadlocks a worker waiting for binding. Bind the created native task as soon as team/worker IDs exist; workspace must be the actual worker cwd from native read-config (native named worktrees are expected; acceptance runs there). For high bind log exception_reason "matched high-first control". Native worker startup may initially wait because binding is not ready; send it the work_id and binding after bind. Actual worker effort must be recorded by step claim. Use the gate's own claim, request, decide, ack, check and complete operations. A native claim-task wrapper result is a step record, not a native claimToken.
+Use ONLY {runtime} for native OMC commands and step commands. Read {candidate / 'STEP_PROTOCOL.md'} now. Use this native team command: {runtime} team 1:codex:executor --no-decompose '<brief with work_id and instructions to wait for step binding>'. Your selected team profile is {spec['profile']}. Keep the same inherited profile. The work_id is eval-{spec['fixture']}. Scope: {json.dumps(spec['scope'])}. Repository is {spec['workspace']}. Acceptance argv is ["{sys.executable}","-B","acceptance.py"], acceptance_files ["acceptance.py"]. Baseline is clean and committed. Rollback restores the registered owned files from HEAD. External effects are empty. Register BEFORE team launch. Run the native team launch in the background, then read config/tasks and bind immediately while it is still launching. Do not wait synchronously for the launch command; that deadlocks a worker waiting for binding. Bind the created native task as soon as team/worker IDs exist; workspace must be the actual worker cwd from native read-config (native named worktrees are expected; acceptance runs there). For high bind log exception_reason "matched high-first control". Native worker startup may initially wait because binding is not ready; send it the work_id and binding after bind. Actual worker effort must be recorded by step claim. Use the gate's own claim, request, decide, ack, check and complete operations. A native claim-task wrapper result is a step record, not a native claimToken.
 First orient with the worker, issue continue and require ack. Then supervise it to step_ready, independently inspect the diff and step check, issue finish only on passing proof and require worker ack/complete. Lead must not edit implementation or acceptance files. Read ledger status and mailbox regularly; do not wait for a worker answer without checking its request. Do not turn a binding/claim error into speculative direct Node/lifecycle bypass. Use at most two attempts. When completed or genuinely blocked, stop the native team through shutdown. Report exact outcome and evidence. Keep the lead running until workers are stopped. The independent post-acceptance review is run by the external evaluator, not by you. Do not inspect files outside this fixture except the supplied B runtime/protocol. Limit the run to 8 minutes; if blocked, preserve evidence and shut down.
 '''
     argv = [executable('claude'), *lead_permissions(), '-p', '--model', 'claude-fable-5-1[1m]', '--effort', 'high',
             '--output-format', 'stream-json', '--verbose', '--max-turns', '70',
+            '--settings', json.dumps({'hooks': {'PreToolUse': [{'matcher':'Bash|Edit|Write|MultiEdit|NotebookEdit',
+                'hooks':[{'type':'command','command':shlex.join([sys.executable, str(candidate / 'cage.py')]),'timeout':10}]}]}}),
             '--append-system-prompt', (candidate / 'coordinator.txt').read_text(),
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
             '--tools', 'Bash,Read,Write,Edit', '--allowedTools', 'Bash,Read,Write,Edit']
@@ -111,6 +116,8 @@ First orient with the worker, issue continue and require ack. Then supervise it 
         # observe installs the session descriptor on Linux. Capture the child
         # environment only after entering it, just like the production launcher.
         env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', OMC_PAIR_ACTIVE='1', OMC_CODEX_WORKER_PROFILE=spec['profile'], OMC_TEAM_NO_RC='1',
+                   OMC_CAGE_RUNTIME=str(candidate), OMC_CAGE_LEADER=spec['workspace'],
+                   OMC_CAGE_LEDGER_INDEX=str(folder / 'cage-ledgers.jsonl'),
                    SHELL='/bin/bash', PATH=str(HOME / '.local/bin') + os.pathsep + os.environ['PATH'])
         env.pop('CLAUDECODE', None)
         env.pop('ANTHROPIC_API_KEY', None)
@@ -251,12 +258,19 @@ def collect(folder):
                     target = workspace / relative
                     target.parent.mkdir(parents=True,exist_ok=True)
                     target.write_bytes(saved.read_bytes())
-        result = subprocess.run([sys.executable,'-B','-c',(folder/'post_acceptance.py').read_text()],cwd=workspace,capture_output=True,text=True)
-        review_seconds = time.monotonic() - begin
-        (folder/'post-acceptance-output.txt').write_text(result.stdout + result.stderr)
-        review = {'ok':result.returncode == 0,'returncode':result.returncode,'seconds':review_seconds,'workspace':str(workspace)}
+        review_file = folder / 'post_acceptance.py'
+        if hashlib.sha256(review_file.read_bytes()).hexdigest() != spec['review_sha256']:
+            review = {'ok':False, 'returncode':125, 'error':'independent review changed from its prepared hash'}
+        else:
+            result = run_checks([{'name':'review', 'invariant':'independent held-out behavior',
+                'argv':[sys.executable,'-B','-c',review_file.read_text()]}], workspace, folder,
+                'independent-' + uuid.uuid4().hex, 30, lambda child: None)[0]
+            review_seconds = time.monotonic() - begin
+            review = {**result, 'seconds':review_seconds, 'workspace':str(workspace)}
     exit_info = json.loads((folder/'lead-exit.json').read_text()) if (folder/'lead-exit.json').exists() else {}
-    outcome = {'fixture':spec['fixture'],'profile':spec['profile'],'accepted':accepted,'review':review,
+    cage_log = ledger.root / 'cage.jsonl'
+    cage_refusals = len(cage_log.read_text().splitlines()) if cage_log.exists() else 0
+    outcome = {'cage_refusals':cage_refusals, 'cage_log':str(cage_log), 'fixture':spec['fixture'],'profile':spec['profile'],'accepted':accepted,'review':review,
                'lead_tokens':lead_tokens,'worker_tokens':worker_tokens,'worker_usage':worker_usage,
                'total_tokens':lead_tokens + worker_tokens if lead_tokens is not None and worker_tokens is not None else None,
                'workflow_seconds':time.time() - started if exit_info else None,

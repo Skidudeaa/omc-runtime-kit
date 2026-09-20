@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import subprocess
+import sys
 from unittest import mock
 
 import effort_eval
@@ -36,3 +38,15 @@ class EvaluationObserverTests(unittest.TestCase):
             self.assertNotIn('CLAUDECODE', child_env)
             self.assertNotIn('ANTHROPIC_API_KEY', child_env)
             self.assertEqual(json.loads((folder / 'lead-exit.json').read_text())['returncode'], 0)
+
+
+class DurabilityArenaTests(unittest.TestCase):
+    def test_outage_fixture_starts_red_on_real_data_loss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in effort_eval.FIXTURES['durability']['files'].items():
+                (root / name).write_text(content)
+            result = subprocess.run([sys.executable, '-B', 'acceptance.py'], cwd=root,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('storage outage lost the batch', result.stderr)

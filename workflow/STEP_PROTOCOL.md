@@ -1,4 +1,4 @@
-# Durable B step protocol
+# OMC step protocol
 
 The supplied `bin/omc-pair-runtime` path is `R` below. `R step OP --input '<JSON>' --json` returns `{ok,data}`. Read `data.revision`; include that exact revision and `work_id` in every mutation after registration. A stale revision requires reading `step status`, understanding the intervening event, and deciding again. Never blindly repeat a rejected mutation.
 
@@ -17,6 +17,20 @@ On Linux, preflight also requires the live session observer. Its identity is car
 ```json
 {"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[]}
 ```
+
+### One tripwire, several falsifiers
+
+The fixed `acceptance_argv` is always the first check. It can run the repository's existing type/build/functional acceptance suite. Optionally add `falsifiers` at registration for separately reported failure modes:
+
+```json
+{"falsifiers":[{"name":"storage-outage","invariant":"Every acknowledged event survives in primary storage or the replayable spill; close finishes within the deadline.","files":["tests/adversarial/test_outage.py","tests/adversarial/outage_fixture.py"],"argv":["python3","-m","pytest","-q","-c","/dev/null","--noconftest","-p","pytest_asyncio.plugin","tests/adversarial/test_outage.py"]}]}
+```
+
+These fields extend the registration above. Each check runs in a separate process group within the step's total timeout. A failure stops the run and leaves later checks unrun. Each result includes argv, invariant, exit status, elapsed time, output path and SHA256. Launch errors and timeouts produce failed proof and clear the pending check normally. Verification strips inherited Python/pytest injection variables, Node loader options, shell startup injection and Git overrides. Pytest plugin autoload is off: explicitly name required plugins in the pinned command. This does not isolate arbitrary source code or disable repository configuration by itself; use your language's independent test invocation where appropriate.
+
+New registrations pin all named acceptance/falsifier files, existing `tests/adversarial/` files and verification configuration, retaining original bytes in the ledger evidence directory. Put dependent expectation helpers in `files`. A new plain test file is allowed within registered scope; it is not automatically promoted into the fixed contract. Existing pinned files remain immutable even after a commit. Changes outside scope are compared with the registered baseline, including committed edits. New test configuration requires baseline review. Existing journals without a tripwire extension retain their original contract.
+
+The OMC cage gives immediate tool feedback for recognizable bypass flags, protected writes and patch moves. It resolves linked-worktree paths and appends bounded refusal metadata plus an input hash to `pair-ledger/cage.jsonl`, without logging raw commands. Fable receives a session-only hook. Astra admission asks its installed CLI for the exact hook identity/hash, trusts only OMC's immutable hook for that invocation, and disables unrelated non-managed hooks for that worker. User configuration and hook trust are not rewritten. Administrator-managed hooks remain in force. Hook errors do not authorize bypass; the ledger still independently checks integrity before completion.
 
 Start native launch asynchronously and read team/task state while it runs; do not wait for the launch command to finish before binding. Native startup waits for worker status or claim evidence. The worker must immediately publish its truthful blocked/awaiting_step_binding status with current_task_id and exact launch_attempt_id before waiting.
 
@@ -77,4 +91,4 @@ A lost native response leaves a durable pending intent. When its dispatcher has 
 
 The journal is SQLite with an append-only event history under the **native state directory's `pair-ledger/`**, alongside `team/`, outside team cleanup. Native leases remain authoritative. Use `step status` to resume; do not edit the database or lifecycle files.
 
-This is a workflow gate, not a per-tool gate or protection against a malicious agent. Arbitrary edits/direct Node invocations can bypass it. Role checking uses the normal OMC process environment. Repository-only eligibility and clean-baseline requirements are explicit limits. Independent final review and integration remain separate. A passing check proves only the tested behavior, not absence of all defects. Retain post-acceptance failures in the evaluation.
+The tool cage is an early guardrail and the journal is a workflow gate, not protection against a malicious process with the same OS account. Encoded shell programs, later stdin and direct lifecycle edits are outside the cage's complete coverage. Arbitrary source code may detect a test harness. Review remains necessary. Role checking uses the normal OMC process environment. Repository-only eligibility and clean-baseline requirements are explicit limits. Independent final review and integration remain separate. A passing check proves only the tested behavior, not absence of all defects. Retain post-acceptance failures in the evaluation.

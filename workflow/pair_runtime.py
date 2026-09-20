@@ -7,6 +7,7 @@ Node calls and arbitrary edits bypass it. All B lifecycle commands use this gate
 from __future__ import annotations
 
 import argparse
+import tripwire
 import process_observer
 from workspace_preflight import require_workspace_trust, is_team_start
 import hashlib
@@ -323,6 +324,21 @@ class Ledger:
     def __init__(self, root, native):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        # A lead may register work in a separate baseline clone. Remember the
+        # journal through native resolution instead of guessing it from hook cwd.
+        index = os.environ.get('OMC_CAGE_LEDGER_INDEX')
+        if index and not os.environ.get('OMC_TEAM_WORKER'):
+            index_path = Path(index)
+            require(index_path.is_absolute() and not index_path.is_symlink(), 'invalid cage journal index')
+            index_path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps(str(self.root.resolve())) + '\n'
+            prior = index_path.read_text().splitlines() if index_path.exists() else []
+            if line.strip() not in prior:
+                fd = os.open(index_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                try:
+                    os.write(fd, line.encode())
+                finally:
+                    os.close(fd)
         self.native = native
         self.db = sqlite3.connect(self.root / "steps.sqlite3", timeout=10, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -383,10 +399,15 @@ class Ledger:
     def contract_ok(self, s):
         root = self.workspace(s)
         require(all(any(p == scope or p.startswith(scope + "/") for scope in s["contract"]["scope"])
-                    for p in changed_files(root) - set(s.get("scaffolding", {}))), "workspace changes exceed registered scope")
+                    for p in (changed_files(root) | {os.fsdecode(n) for n in git(root, "diff", s["contract"]["baseline"], "HEAD", "--name-only", "-z").split(b"\0") if n}) - set(s.get("scaffolding", {}))), "workspace changes exceed registered scope")
         require(all(file_hash(root, p) == h for p,h in s.get("scaffolding", {}).items()), "native worktree scaffolding changed")
         require(all(file_hash(root, p) == h for p, h in s["contract"]["acceptance_hashes"].items()),
                 "fixed acceptance changed; restore it before checking or completing")
+
+        try:
+            tripwire.verify(root, s['contract'].get('tripwire'))
+        except (OSError, ValueError) as error:
+            raise GateError(str(error)) from error
 
     def checkpoint(self, s, label):
         root = self.workspace(s)
@@ -455,6 +476,11 @@ class Ledger:
         s['amendments'] = [{'at': stamp(), 'reason': args['reason'], 'previous_contract': old,
                             'checkpoint': str(checkpoint), 'closure': closure, 'baseline': baseline}]
         s['contract'] = {**old, 'baseline': baseline, 'acceptance_hashes': hashes, 'rollback': args['rollback']}
+        if old.get('tripwire'):
+            updated = dict(old['tripwire'])
+            updated['protected_hashes'] = {**updated['protected_hashes'], **hashes}
+            tripwire.verify(root, updated)
+            s['contract']['tripwire'] = updated
         s.update(proof=None, request=None, decision=None)
         # Keep failed phase, binding, failure, attempt and every event. Normal
         # replacement binding consumes attempt two and requires fresh decisions.
@@ -478,12 +504,21 @@ class Ledger:
                         repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
                         acceptance_hashes={p: file_hash(root, p) for p in files}, timeout_seconds=int(args.get("timeout_seconds", 300)))
         require(1 <= contract["timeout_seconds"] <= 900, "acceptance timeout must be 1..900 seconds")
+        contract['tripwire'] = tripwire.prepare(root, files, argv, args.get('falsifiers', []), args['brief'])
         with self.transaction():
             require(not self.db.execute("SELECT 1 FROM steps WHERE id=?", (work_id,)).fetchone(), "work_id already exists; resume its journal")
             for other in self.all():
                 if other["phase"] == "completed" or other["contract"]["repository"] != contract["repository"]:
                     continue
                 require(not any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for a in scope for b in other["contract"]["scope"]), "scope overlaps existing logical work; resume that work_id")
+            snapshot = self.root / 'evidence' / work_id / ('contract-' + uuid.uuid4().hex)
+            snapshot.mkdir(parents=True)
+            for name in contract['tripwire']['protected_hashes']:
+                target = snapshot / 'inputs' / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((root / name).read_bytes())
+            (snapshot / 'contract.json').write_text(json.dumps(contract, indent=2) + '\n')
+            contract['tripwire']['snapshot'] = str(snapshot)
             s = {"work_id": work_id, "revision": 0, "contract": contract, "phase": "registered", "attempt": 0, "history": []}
             return self.save(s, "register")
 
@@ -701,28 +736,35 @@ class Ledger:
 
     def check(self, s):
         folder = Path(s["checkpoint"])
-        output = folder / ("acceptance-" + s["pending"]["id"] + ".txt")
         started = time.monotonic()
-        with output.open("wb") as handle:
-            child = subprocess.Popen(s["contract"]["acceptance_argv"], cwd=self.workspace(s), stdout=handle,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
+        checks = s['contract'].get('tripwire', {}).get('checks') or [{
+            'name': 'acceptance', 'invariant': s['contract']['brief'], 'argv': s['contract']['acceptance_argv']}]
+
+        def child_started(child):
+            nonlocal s
             with self.transaction():
                 latest = self.read(s["work_id"])
+                require(latest['revision'] == s['revision'], 'step changed during acceptance')
                 latest["pending"]["child"] = {"pid": child.pid, "started": process_identity(child.pid)}
                 s = self.save(latest, "check-started")
-            try:
-                rc = child.wait(timeout=s["contract"]["timeout_seconds"])
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait()
-                rc = 124
+
+        results = tripwire.run_checks(checks, self.workspace(s), folder, s['pending']['id'],
+                                     s['contract']['timeout_seconds'], child_started,
+                                     lambda: self.contract_ok(s), clean_environment=bool(s['contract'].get('tripwire')))
         with self.transaction():
             latest = self.read(s["work_id"])
             require(latest["revision"] == s["revision"], "step changed during acceptance")
-            unchanged = tree_hash(self.workspace(s)) == s["check_tree"]
-            self.contract_ok(s)
-            latest.update(proof={"ok": rc == 0 and unchanged, "returncode": rc, "tree": s["check_tree"], "unchanged": unchanged,
-                                 "output": str(output), "seconds": time.monotonic() - started, "at": stamp()}, pending=None, needs_retry=rc != 0 or not unchanged)
+            integrity_error = None
+            try:
+                unchanged = tree_hash(self.workspace(s)) == s["check_tree"]
+                self.contract_ok(s)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                unchanged, integrity_error = False, str(error)
+            rc = next((r['returncode'] for r in results if r['returncode']), 0)
+            ok = rc == 0 and unchanged and len(results) == len(checks)
+            latest.update(proof={"ok": ok, "returncode": rc, "tree": s["check_tree"], "unchanged": unchanged,
+                                 "output": results[0]['output'], 'checks': results, 'integrity_error': integrity_error,
+                                 "seconds": time.monotonic() - started, "at": stamp()}, pending=None, needs_retry=not ok)
             return self.save(latest, "check-result")
 
     def gate_native(self, op, args):

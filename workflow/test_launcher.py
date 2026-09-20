@@ -180,7 +180,11 @@ class LauncherTests(unittest.TestCase):
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "medium")
                     environment = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first, "#{pane_start_command}"], capture_output=True, text=True, check=True).stdout
-                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-pair", environment)
+                    launch_file = root / 'state/sessions' / (first + '.sh')
+                    self.assertIn(str(launch_file), environment)
+                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-pair", launch_file.read_text())
+                    self.assertIn('cage.py', launch_file.read_text())
+                    self.assertEqual(launch_file.stat().st_mode & 0o777, 0o700)
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]

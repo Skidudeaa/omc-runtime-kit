@@ -42,7 +42,7 @@ PINNED = [
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
     "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
-    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "STEP_PROTOCOL.md",
+    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
@@ -200,7 +200,7 @@ def build(args) -> int:
     candidate = stage / "candidate"
     restore_kit_source(candidate)
     shutil.copyfile(KIT / "runtime/observer_session.py", candidate / "observer_session.py")
-    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "STEP_PROTOCOL.md"):
+    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md"):
         shutil.copyfile(HERE / name, candidate / name)
     run(["git", "apply", "--check", str(HERE / "runtime.patch")], candidate)
     run(["git", "apply", str(HERE / "runtime.patch")], candidate)

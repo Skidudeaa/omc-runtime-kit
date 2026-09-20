@@ -312,13 +312,22 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     command = shlex.join([
         "env", "-u", "ANTHROPIC_API_KEY", "OMC_PAIR_ACTIVE=1", "SHELL=/bin/bash", "OMC_TEAM_NO_RC=1",
         "OMC_CODEX_WORKER_PROFILE=" + worker_profile,
+        "OMC_CAGE_LEADER=" + str(Path.cwd()),
+        "OMC_CAGE_RUNTIME=" + str(root),
+        "OMC_CAGE_LEDGER_INDEX=" + str(record.with_suffix(".ledgers.jsonl")),
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
         str(CLAUDE), *lead_permissions(), "--model", "claude-fable-5-1[1m]", "--effort", "high",
+        "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
+            "hooks": [{"type": "command", "command": shlex.join([sys.executable, str(root / 'cage.py')]), "timeout": 10}]}]}}),
         "--append-system-prompt", instructions, *([" ".join(args)] if args else []),
     ])
+    # tmux has a bounded command-message size. Keep the full prompt/settings in
+    # a private session launch file rather than sending them through its socket.
+    launch_file = record.with_suffix('.sh')
+    release.atomic_file(launch_file, ('#!/bin/bash\nexec ' + command + '\n').encode(), 0o700)
     result = subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", str(Path.cwd()),
-                             "/bin/bash", "--noprofile", "--norc", "-c", "exec " + command], env=child_env)
+                             "/bin/bash", "--noprofile", "--norc", str(launch_file)], env=child_env)
     if result.returncode:
         raise ValueError("B tmux launch failed; no other session was touched.")
     subprocess.run(["tmux", "set-option", "-t", name, "mouse", "on"], check=True)
