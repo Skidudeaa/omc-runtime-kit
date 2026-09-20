@@ -15,6 +15,21 @@ import build_candidate
 
 
 class LauncherTests(unittest.TestCase):
+    def test_review_worktree_can_stage_but_cannot_activate_as_canonical(self):
+        from types import SimpleNamespace
+        for stage_only in (True, False):
+            with self.subTest(stage_only=stage_only), \
+                 mock.patch.object(build_candidate, 'KIT', Path('/review/worktree')), \
+                 mock.patch.object(build_candidate, 'PLUGIN', Path('/missing/omc-plugin')), \
+                 mock.patch.object(build_candidate, 'linked_repository', return_value=Path('/canonical/source')), \
+                 mock.patch.object(build_candidate.storage, 'canonical_source') as canonical, \
+                 mock.patch.object(build_candidate, 'source_identity', return_value={}), \
+                 mock.patch.object(build_candidate, 'live_b_sessions', return_value=[]):
+                with self.assertRaisesRegex(SystemExit, 'plugin not found'):
+                    build_candidate.build(SimpleNamespace(stage_only=stage_only, activate_staged=None, rebuild=True))
+                canonical.assert_called_once_with(build_candidate.HOME,
+                    Path('/canonical/source') if stage_only else Path('/review/worktree'), register=not stage_only)
+
     def test_matching_active_runtime_is_reused_without_creating_another_stage(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory:

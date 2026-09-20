@@ -22,6 +22,7 @@ import fcntl
 import uuid
 from pathlib import Path
 from candidate_source import source_identity
+from workspace_preflight import linked_repository
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -159,7 +160,11 @@ def activate_candidate(manifest_path: Path) -> None:
 
 
 def build(args) -> int:
-    storage.canonical_source(HOME, KIT, register=True)
+    # Review branches may build immutable candidates while the canonical
+    # checkout and running sessions stay on their current release. Activation
+    # still requires the canonical source and an idle runtime.
+    source = linked_repository(KIT) if args.stage_only else None
+    storage.canonical_source(HOME, source or KIT, register=source is None)
     if args.activate_staged:
         if args.stage_only:
             raise ValueError("--stage-only and --activate-staged are mutually exclusive")

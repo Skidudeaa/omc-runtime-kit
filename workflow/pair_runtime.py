@@ -257,6 +257,48 @@ class Native:
     def stopped(self, process):
         return process_identity(process["pid"]) != process["started"]
 
+    def closed_attempt(self, s):
+        """Verify the exact failed task and launch, including archived shutdowns."""
+        b, process = s['binding'], s['process']
+        require(self.stopped(process), 'old worker is still live')
+        root = self.team_root(b['team'])
+        roots = [root] if root.exists() else sorted((root.parent.parent / 'team-archive').glob(b['team'] + '-*'))
+        proofs = []
+        for folder in roots:
+            def read(relative):
+                path = folder / relative
+                require(not any(p.is_symlink() for p in (path, *path.parents)), 'closure evidence is symlinked')
+                return json.loads(path.read_text())
+            if folder != root:
+                archived = read('archived.json')
+                require(archived.get('team') == b['team'] and archived.get('source') == str(root),
+                        'archive belongs to a different team root')
+            config = read('config.json')
+            task = read(f'tasks/task-{b["task"]}.json')
+            require(config.get('lifecycle_state') == 'stopped', 'native shutdown is not complete')
+            require(task.get('id') == b['task'] and task.get('owner') == b['worker']
+                    and task.get('status') == 'failed' and not task.get('claim'), 'native failed claim is not closed')
+            terminal = json.loads(task.get('error', '{}'))
+            require(terminal.get('work_id') == s['work_id'] and terminal.get('attempt') == s['attempt']
+                    and terminal.get('evidence') == s['checkpoint'], 'native terminal evidence differs')
+            attempt = process.get('launch_attempt', '')
+            require(bool(re.fullmatch(r'[A-Za-z0-9_-]+', attempt)), 'missing launch identity')
+            relative = f'workers/{b["worker"]}/launch-attempts/{attempt}/provider-started.json'
+            started = read(relative)
+            require(started.get('attempt_id') == attempt and started.get('team_name') == b['team']
+                    and started.get('worker_name') == b['worker']
+                    and started.get('pid') == process.get('supervisor_pid'), 'launch identity differs')
+            receipts = [read(relative + '.' + suffix) for suffix in ('terminal', 'termination-complete')
+                        if (folder / (relative + '.' + suffix)).exists()]
+            keys = ('attempt_id', 'nonce', 'team_name', 'worker_name', 'pid', 'process_start_identity')
+            matching = [r for r in receipts if r.get('cleanup_verified') is True
+                        and all(r.get(k) == started.get(k) for k in keys)]
+            require(matching and process_identity(started['pid']) != started.get('process_start_identity'),
+                    'provider termination is not proven')
+            proofs.append({'root': str(folder), 'task': task, 'termination': matching[0]})
+        require(proofs, 'native closure evidence is missing; preserve the journal')
+        return proofs
+
 
 class Ledger:
     def __init__(self, root, native):
@@ -344,8 +386,59 @@ class Ledger:
             dest = folder / "untracked" / os.fsdecode(name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(p.read_bytes())
-        (folder / "record.json").write_text(json.dumps({"label": label, "step": s}, indent=2))
+        (folder / "record.json").write_text(json.dumps({"label": label, "step": s,
+            "head": git(root, 'rev-parse', 'HEAD').decode().strip()}, indent=2))
         return str(folder)
+
+    def amend_contract(self, s, args):
+        self.actor(leader=True)
+        require(s['phase'] == 'failed' and s['attempt'] == 1 and not s.get('amendments'),
+                'one contract amendment is allowed after the first failed attempt only')
+        require(s.get('failure', {}).get('class') == 'ambiguity', 'amendment requires an acceptance ambiguity')
+        require(args.get('reason') and args.get('rollback'), 'reviewed correction reason and rollback required')
+        old = s['contract']
+        checkpoint = Path(s['checkpoint'])
+        require(checkpoint.resolve().is_relative_to((self.root / 'evidence' / s['work_id']).resolve()),
+                'checkpoint is outside this journal')
+        require(not any(p.is_symlink() for p in (checkpoint, *checkpoint.parents))
+                and not any(p.is_symlink() for p in checkpoint.rglob('*')), 'checkpoint is symlinked')
+        record = json.loads((checkpoint / 'record.json').read_text())
+        require(record.get('label') == 'fail' and record.get('step', {}).get('contract') == old
+                and record['step'].get('binding') == s['binding']
+                and record['step'].get('attempt') == s['attempt'], 'failure checkpoint differs')
+        require(record.get('head') == old['baseline'],
+                'checkpoint does not prove the original HEAD; historical evidence needs separate recovery review')
+        require(not (checkpoint / 'tracked.patch').read_bytes(), 'worker edited tracked files before amendment')
+        for path in (checkpoint / 'untracked').rglob('*'):
+            if path.is_file():
+                name = str(path.relative_to(checkpoint / 'untracked'))
+                require(digest(path.read_bytes()) == s.get('scaffolding', {}).get(name),
+                        'worker created files before amendment')
+        # A prior checkpoint with edits also makes the correction ineligible.
+        for row in self.db.execute('SELECT body FROM events WHERE work_id=?', (s['work_id'],)):
+            past = json.loads(row[0])
+            if (past.get('decision') or {}).get('decision') in {'continue', 'revise', 'finish'} or past.get('proof'):
+                raise GateError('implementation or acceptance was already authorized; amendment is not eligible')
+        closure = self.native.closed_attempt(s)
+        root = Path(old['workspace']).resolve(strict=True)
+        require(git(root, 'rev-parse', '--show-toplevel').decode().strip() == str(root), 'workspace must be Git root')
+        require(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip() == old['repository'],
+                'corrected baseline is outside the original repository')
+        require(not changed_files(root), 'commit the correction on a clean baseline first')
+        baseline = git(root, 'rev-parse', 'HEAD').decode().strip()
+        require(args.get('baseline') == baseline, 'reviewed baseline differs from HEAD')
+        git(root, 'merge-base', '--is-ancestor', old['baseline'], baseline)
+        changes = {os.fsdecode(p) for p in git(root, 'diff', '--name-only', '-z', old['baseline'], baseline).split(b'\0') if p}
+        require(changes and changes <= set(old['acceptance_hashes']), 'correction must change only pinned acceptance files')
+        hashes = {p: file_hash(root, p) for p in old['acceptance_hashes']}
+        for path, expected in old['acceptance_hashes'].items():
+            require(digest(git(root, 'show', old['baseline'] + ':' + path)) == expected, 'original acceptance provenance differs')
+        s['amendments'] = [{'at': stamp(), 'reason': args['reason'], 'previous_contract': old,
+                            'checkpoint': str(checkpoint), 'closure': closure, 'baseline': baseline}]
+        s['contract'] = {**old, 'baseline': baseline, 'acceptance_hashes': hashes, 'rollback': args['rollback']}
+        s.update(proof=None, request=None, decision=None)
+        # Keep failed phase, binding, failure, attempt and every event. Normal
+        # replacement binding consumes attempt two and requires fresh decisions.
 
     def register(self, args):
         self.actor(leader=True)
@@ -386,7 +479,9 @@ class Ledger:
             s = self.read(args["work_id"])
             require(args.get("revision") == s["revision"], f'stale revision; read status (current {s["revision"]})')
             require(not s.get("pending") or op in {"reconcile", "cancel-check"}, "native transition/check uncertain; reconcile before proceeding")
-            if op == "bind":
+            if op == 'amend-contract':
+                self.amend_contract(s, args)
+            elif op == "bind":
                 self.actor(leader=True)
                 require(s["phase"] in {"registered", "failed"}, "step already bound or completed")
                 require(s["attempt"] < 2, "two-attempt budget exhausted")
@@ -401,6 +496,7 @@ class Ledger:
                     require(profile == "omc-routine" and s["failure"]["class"] == "reasoning", "only reasoning failures justify raising effort")
                 workspace = Path(args["workspace"]).resolve(strict=True)
                 self.native.preflight(Path(s["contract"]["workspace"]))
+                self.native.preflight(workspace)
                 require(git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip() == s["contract"]["repository"], "binding is outside registered repository")
                 require(git(workspace, "rev-parse", "HEAD").decode().strip() == s["contract"]["baseline"], "binding baseline differs from fixed contract")
                 b = {k: args[k] for k in ("team", "task", "worker", "profile")}

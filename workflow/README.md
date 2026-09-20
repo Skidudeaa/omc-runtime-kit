@@ -7,7 +7,7 @@ This is the default behind `omc`. Historical A/B terminology below refers to the
 The supervised workflow is `omc` (also `omc-pair`); the legacy fallback is `omc --legacy`. Independent projects may run concurrently.
 Launch locks cover both Git common-directory and native OMC team-state identity. Sessions sharing either resource are blocked, including linked worktrees; same-repository concurrency requires further explicit isolation.
 `omc-pair` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. Unclassifiable live runtimes block launch.
-Shared runtime upgrades keep the machine-wide maintenance guard. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
+Shared runtime upgrades keep the machine-wide maintenance guard. A registered Git worktree of the canonical OMC source may build with `--stage-only` while sessions run; activation still requires merging into canonical source and passing the idle-runtime gate. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
 
 ## What B changes
 - `pair_runtime.py` gates B lifecycle commands with a durable SQLite step journal: fixed acceptance, owned scope, native claim identity, revision checks, decisions/acknowledgements, and a cumulative two-attempt budget. See [STEP_PROTOCOL.md](STEP_PROTOCOL.md).
@@ -45,7 +45,7 @@ Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; 
 python3 build_candidate.py            # refuses while a B session is live
 ```
 Copies the installed plugin (node_modules symlinked), restores the kit checksum-verified source archive, applies `runtime.patch`, builds the bridge
-bundles and `dist/`, runs the targeted vitest suites, and atomically publishes `~/.local/share/omc-pair/candidate.json`. Each candidate freezes its coordinator, protocol, gate and throttle, binds runtime commands to its own directory, and embeds that same policy in its team/autopilot instructions. Working-copy edits do not invalidate the active snapshot; rebuild to publish them.
+bundles and `dist/`, runs the targeted vitest suites, and atomically publishes `~/.local/share/omc-pair/candidate.json`. Each candidate freezes its coordinator, protocol, gate and throttle, binds runtime commands to its own directory, and embeds that same policy in its team/autopilot instructions. Existing sessions retain their frozen snapshot. New launches require the active candidate to match canonical source, so keep review changes in a Git worktree until the staged release can be activated.
 
 ## Test
 ```sh

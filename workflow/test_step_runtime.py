@@ -40,6 +40,11 @@ class FakeNative:
     def stopped(self, process):
         return self.dead
 
+    def closed_attempt(self, s):
+        if not self.dead or self.task(s['binding'])['status'] != 'failed':
+            raise GateError('closure is not proven')
+        return [{'termination': 'fixture'}]
+
     def api(self, op, args):
         self.calls += 1
         t = self.tasks[(args['team_name'], args['task_id'])]
@@ -132,6 +137,94 @@ class StepTests(unittest.TestCase):
                           profile='omc-pair', workspace=str(self.repo))
         state = self.ledger.read('fix-answer')
         self.assertEqual((state['phase'], state['attempt'], state['revision']), ('registered', 0, 1))
+
+    def correction(self):
+        self.claimed()
+        self.request('consult')
+        self.decide('hold')
+        self.ack()
+        self.call('fail', as_worker=True, failure_class='ambiguity', evidence='lead acceptance contradicts its brief')
+        (self.repo / 'accept.py').write_text('from main import answer\nassert answer == 43\n')
+        subprocess.run(['git', '-C', self.repo, 'add', 'accept.py'], check=True)
+        subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                        '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'correct check'], check=True)
+        return {'baseline': subprocess.check_output(['git', '-C', self.repo, 'rev-parse', 'HEAD'], text=True).strip(),
+                'reason': 'reviewed contradictory lead-owned assertion', 'rollback': 'restore original implementation'}
+
+    def test_amendment_preserves_failure_and_consumes_normal_remaining_attempt(self):
+        args = self.correction()
+        old = self.ledger.read('fix-answer')
+        result = self.call('amend-contract', **args)
+        self.assertEqual((result['phase'], result['attempt']), ('failed', 1))
+        self.assertEqual(result['failure'], old['failure'])
+        self.assertEqual(result['amendments'][0]['previous_contract'], old['contract'])
+        self.assertEqual(result['contract']['baseline'], args['baseline'])
+        self.assertIsNone(result['decision'])
+        self.call('bind', team='replacement', task='1', worker='worker-1', profile='omc-pair',
+                  workspace=str(self.repo), recovery='original implementation unchanged; corrected acceptance committed')
+        self.assertEqual(self.ledger.read('fix-answer')['attempt'], 2)
+        with self.assertRaisesRegex(GateError, 'first failed attempt'):
+            self.call('amend-contract', **args)
+
+    def test_amendment_rejects_live_worker_and_stale_revision_without_mutation(self):
+        args = self.correction()
+        old = self.ledger.read('fix-answer')
+        self.native.dead = False
+        with self.assertRaisesRegex(GateError, 'closure'):
+            self.call('amend-contract', **args)
+        self.assertEqual(self.ledger.read('fix-answer'), old)
+        with self.assertRaisesRegex(GateError, 'stale revision'):
+            self.call('amend-contract', revision=old['revision'] - 1, **args)
+
+    def test_amendment_rejects_worker_edit_or_missing_historical_head(self):
+        args = self.correction()
+        old = self.ledger.read('fix-answer')
+        checkpoint = Path(old['checkpoint'])
+        (checkpoint / 'tracked.patch').write_text('implementation changed')
+        with self.assertRaisesRegex(GateError, 'worker edited'):
+            self.call('amend-contract', **args)
+        (checkpoint / 'tracked.patch').write_bytes(b'')
+        record = json.loads((checkpoint / 'record.json').read_text())
+        record.pop('head')
+        (checkpoint / 'record.json').write_text(json.dumps(record))
+        with self.assertRaisesRegex(GateError, 'historical evidence'):
+            self.call('amend-contract', **args)
+        self.assertEqual(self.ledger.read('fix-answer'), old)
+
+    def test_amendment_rejects_changed_implementation_in_new_baseline(self):
+        args = self.correction()
+        (self.repo / 'main.py').write_text('answer = 43\n')
+        subprocess.run(['git', '-C', self.repo, 'add', 'main.py'], check=True)
+        subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                        '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'implementation'], check=True)
+        args['baseline'] = subprocess.check_output(['git', '-C', self.repo, 'rev-parse', 'HEAD'], text=True).strip()
+        with self.assertRaisesRegex(GateError, 'only pinned acceptance'):
+            self.call('amend-contract', **args)
+
+    def test_amendment_rejects_worker_actor_and_second_amendment(self):
+        args = self.correction()
+        with self.assertRaisesRegex(GateError, 'leader operation'):
+            self.call('amend-contract', as_worker=True, **args)
+        self.call('amend-contract', **args)
+        with self.assertRaisesRegex(GateError, 'one contract amendment'):
+            self.call('amend-contract', **args)
+
+    def test_amendment_rejects_prior_implementation_authorization(self):
+        self.claimed()
+        self.request('consult')
+        self.decide('continue')
+        self.ack()
+        self.call('fail', as_worker=True, failure_class='ambiguity', evidence='invalid check found after editing was authorized')
+        with self.assertRaisesRegex(GateError, 'already authorized'):
+            self.call('amend-contract', baseline='unused', reason='correct check', rollback='restore')
+
+    def test_amendment_rejects_untracked_implementation(self):
+        args = self.correction()
+        checkpoint = Path(self.ledger.read('fix-answer')['checkpoint'])
+        (checkpoint / 'untracked').mkdir(exist_ok=True)
+        (checkpoint / 'untracked/new.py').write_text('answer = 43')
+        with self.assertRaisesRegex(GateError, 'worker created files'):
+            self.call('amend-contract', **args)
 
     def test_stopped_team_cannot_acquire_a_binding(self):
         with mock.patch.object(self.native, 'bindable', side_effect=GateError('team is stopped')):
@@ -393,6 +486,67 @@ class StepTests(unittest.TestCase):
         self.assertEqual(result['phase'], 'completed')
         self.assertEqual(native.task(result['binding'])['status'], 'completed')
         self.assertEqual(native.task(result['binding'])['delegation_compliance']['status'], 'skipped')
+
+
+class ClosedAttemptTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.live = self.root / 'team/fixture'
+        self.archive = self.root / 'team-archive/fixture-timestamp'
+        self.native = Native(self.root)
+        self.step = {'work_id': 'fix-answer', 'attempt': 1, 'checkpoint': '/saved/checkpoint',
+                     'binding': {'team': 'fixture', 'task': '1', 'worker': 'worker-1'},
+                     'process': {'pid': 123, 'started': 'old', 'supervisor_pid': 124, 'launch_attempt': 'launch-1'}}
+        self.receipt = {'attempt_id': 'launch-1', 'nonce': 'nonce-1', 'team_name': 'fixture',
+                        'worker_name': 'worker-1', 'pid': 124, 'process_start_identity': 'old-supervisor'}
+        self.relative = 'workers/worker-1/launch-attempts/launch-1/provider-started.json'
+        self.put('archived.json', {'team': 'fixture', 'source': str(self.live)})
+        self.put('config.json', {'lifecycle_state': 'stopped'})
+        self.put('tasks/task-1.json', {'id': '1', 'owner': 'worker-1', 'status': 'failed',
+                 'error': json.dumps({'work_id': 'fix-answer', 'attempt': 1, 'evidence': '/saved/checkpoint'})})
+        self.put(self.relative, self.receipt)
+        self.put(self.relative + '.termination-complete', {**self.receipt, 'cleanup_verified': True})
+        for patcher in (mock.patch.object(self.native, 'team_root', return_value=self.live),
+                        mock.patch('pair_runtime.process_identity', return_value=None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def put(self, path, value):
+        target = self.archive / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(value))
+
+    def test_archived_exact_launch_closure_is_accepted_read_only(self):
+        before = {str(p): p.read_bytes() for p in self.archive.rglob('*') if p.is_file()}
+        proof = self.native.closed_attempt(self.step)
+        self.assertEqual(proof[0]['root'], str(self.archive))
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.archive.rglob('*') if p.is_file()})
+
+    def test_wrong_launch_or_unverified_termination_is_rejected(self):
+        for extra in ({'nonce': 'different'}, {'cleanup_verified': False}):
+            self.put(self.relative + '.termination-complete', {**self.receipt, 'cleanup_verified': True, **extra})
+            with self.assertRaisesRegex(GateError, 'termination'):
+                self.native.closed_attempt(self.step)
+
+    def test_live_team_cannot_fall_back_to_old_archive(self):
+        self.live.mkdir(parents=True)
+        (self.live / 'config.json').write_text('{"lifecycle_state":"running"}')
+        (self.live / 'tasks').mkdir()
+        (self.live / 'tasks/task-1.json').write_text((self.archive / 'tasks/task-1.json').read_text())
+        with self.assertRaisesRegex(GateError, 'shutdown'):
+            self.native.closed_attempt(self.step)
+
+    def test_claim_or_foreign_archive_is_rejected(self):
+        task = json.loads((self.archive / 'tasks/task-1.json').read_text())
+        self.put('tasks/task-1.json', {**task, 'claim': {'owner': 'worker-1'}})
+        with self.assertRaisesRegex(GateError, 'claim'):
+            self.native.closed_attempt(self.step)
+        self.put('tasks/task-1.json', task)
+        self.put('archived.json', {'team': 'fixture', 'source': '/another/team/fixture'})
+        with self.assertRaisesRegex(GateError, 'different team'):
+            self.native.closed_attempt(self.step)
 
 
 if __name__ == '__main__':

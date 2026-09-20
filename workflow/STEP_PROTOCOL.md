@@ -8,7 +8,7 @@ The supplied `bin/omc-pair-runtime` path is `R` below. `R step OP --input '<JSON
 
 Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. This gate supports **repository-only, mechanically checkable changes**; external effects require a separate workflow. It does not silently waive eligibility for a high profile. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
 
-Before registration or team launch, run `R step preflight --input '{"workspace":"/absolute/git/root"}' --json` against the actual baseline. It reads Codex user-config trust and never changes it. An untrusted clone is rejected before consuming a worker attempt. A trust decision belongs to the user at that exact repository; do not answer the dialog with tmux or broadly trust temporary directories. Prefer an isolated baseline under an already trusted, user-controlled parent rather than an arbitrary temporary directory. Keep the original journal and attempt history after any failure.
+Before registration or team launch, run `R step preflight --input '{"workspace":"/absolute/git/root"}' --json` against the actual baseline. It reads Codex user-config trust and never changes it. An untrusted clone is rejected before consuming a worker attempt. A trust decision belongs to the user at that exact repository; do not answer the dialog with tmux or broadly trust temporary directories. For new work, prefer `git worktree add --detach /absolute/baseline HEAD` from an explicitly trusted repository. Preflight verifies the Git registration and backlink before using the main checkout trust; it never grants a new trust entry. Explicit distrust on the worktree still blocks. A separate clone does not inherit its parent or origin trust. Reuse the existing baseline and journal when resuming; creating a worktree is not a recovery escape. Keep the original journal and attempt history after any failure.
 
 Register before workers edit:
 
@@ -48,6 +48,18 @@ For notifications the native send-message schema is `{"team_name":"team-name","f
 Supervised startup rollback stops the provider but retains the task, launch evidence and worker worktree. If launch dies before claiming, the lead uses `step startup-failed` with evidence before shutdown. It requires the native task still pending and the recorded provider terminal proof to show cleanup complete and the PID gone. It closes the ledger binding without inventing a native failed claim. A startup binding still consumes its launch attempt budget; report its effective effort as unavailable.
 
 After failure, stop the old team through native shutdown. `step bind` for the replacement requires the old process to be gone, a new unclaimed native task, `recovery` describing rollback or the retained validated changes, and remaining attempt budget. It preserves the contract and prior evidence. Raising effort additionally requires the recorded failure class to be reasoning and an exception_reason. New team/task IDs do not reset the two-attempt budget.
+
+### Correcting a contradictory acceptance test
+
+If the first worker finds a lead-owned acceptance contradiction during its read-only consult, hold, acknowledge, fail as `ambiguity`, and verify native shutdown. Commit the reviewed correction on the **same baseline checkout**, changing only already pinned acceptance files. Then use:
+
+```sh
+R step amend-contract --input '{"work_id":"fix-import","revision":9,"baseline":"FULL_CORRECTED_COMMIT","reason":"Describe the contradiction and why this correction preserves the requested behavior","rollback":"Restore implementation from the corrected baseline"}' --json
+```
+
+Use the actual current revision and commit. The gate verifies the saved original HEAD, empty worker diff, absence of implementation authorization, closed native claim, matching launch termination receipts, and an acceptance-only descendant commit. It keeps the old contract, hashes, failure, checkpoint and closure evidence in an amendment event. Scope, brief and acceptance argv cannot change. The step stays failed at attempt one; normal replacement binding consumes attempt two. Old decisions and proof do not carry forward. Only one amendment is allowed. It never marks the failed trial successful or refunds an attempt.
+
+Older checkpoints without a saved HEAD cannot prove this eligibility and remain blocked for separate recovery review. Do not insert a HEAD into old evidence, edit the database, reset a ledger, invent a successor work ID, or use an ungated implementation to evade this boundary.
 
 ### Unclaimed binding when shutdown is needed first
 

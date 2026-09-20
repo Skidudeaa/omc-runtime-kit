@@ -41,6 +41,10 @@ Recovery commands (`omc team ...` and `omc step ...`) continue through the saved
 | Session records and compatibility state | `/Users/thomasamosson/.local/share/omc-pair` | `/root/.local/share/omc-pair` |
 | Command launchers | `/Users/thomasamosson/.local/bin/` | `/root/.local/bin/` |
 
+If a worker says the repository is untrusted, the lead cannot order it past that check. For new isolated work, use a **Git worktree of your trusted checkout**; OMC verifies the link and uses that repository's trust without editing Codex settings. A separate clone needs its own Codex trust review, even under a trusted parent. Reuse existing baselines when continuing a session. The lead runs `step preflight` before launching, and binding checks the actual worker directory too.
+
+If the lead wrote a contradictory acceptance test and the worker catches it before implementation, `step amend-contract` provides an audited correction and the normal remaining attempt. It preserves the failed trial and old test hashes. See [the exact recovery procedure](workflow/STEP_PROTOCOL.md#correcting-a-contradictory-acceptance-test). Old incidents missing required evidence still need review; this does not rewrite their history.
+
 Inside the managed runtime directory, `active.json` identifies the active and previous releases; `archive/index.json` lists archived copies. You normally use `omc` rather than opening or choosing one of those runtime folders yourself.
 
 Small integration files remain under each host's `.claude/`, `.codex/`, and `.config/claude-omc/` directories in its home folder. Those files connect the tools to OMC; they aren't competing source checkouts.

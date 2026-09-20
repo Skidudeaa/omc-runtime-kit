@@ -69,6 +69,50 @@ class WorkspacePreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'workspace_trust_required'):
             require_workspace_trust(self.repo,self.home)
 
+    def linked_worktree(self):
+        subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'baseline'], check=True)
+        worktree = self.root / 'isolated'
+        subprocess.run(['git', '-C', str(self.repo), 'worktree', 'add', '--detach', str(worktree)],
+                       check=True, capture_output=True)
+        return worktree
+
+    def test_registered_worktree_uses_main_checkout_trust_without_config_edits(self):
+        worktree = self.linked_worktree()
+        before = self.config([(self.repo, 'trusted')])
+        result = require_workspace_trust(worktree, self.home)
+        self.assertEqual(result['trust_boundary'], str(self.repo))
+        self.assertEqual(result['trust_source'], [str(self.repo)])
+        self.assertEqual((self.home / 'config.toml').read_text(), before)
+
+    def test_worktree_explicit_denial_overrides_main_checkout(self):
+        worktree = self.linked_worktree()
+        self.config([(self.repo, 'trusted'), (worktree, 'untrusted')])
+        with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+            require_workspace_trust(worktree, self.home)
+
+    def test_copied_or_symlinked_git_pointer_cannot_inherit_trust(self):
+        worktree = self.linked_worktree()
+        self.config([(self.repo, 'trusted')])
+        fake = self.root / 'fake'
+        fake.mkdir()
+        (fake / '.git').write_bytes((worktree / '.git').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+            require_workspace_trust(fake, self.home)
+        (fake / '.git').unlink()
+        (fake / '.git').symlink_to(worktree / '.git')
+        with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+            require_workspace_trust(fake, self.home)
+
+    def test_real_clone_does_not_inherit_source_trust(self):
+        self.linked_worktree()
+        clone = self.root / 'clone'
+        subprocess.run(['git', 'clone', '-q', str(self.repo), str(clone)], check=True)
+        self.config([(self.repo, 'trusted')])
+        with self.assertRaisesRegex(ValueError, 'workspace_trust_required'):
+            require_workspace_trust(clone, self.home)
+
     def test_only_launches_need_trust_not_diagnostics_or_shutdown(self):
         for args in [['team'],['team','1:codex:executor','brief']]:self.assertTrue(is_team_start(args))
         for args in [[],['version'],['team','api','read-task'],['team','shutdown','fixture'],['team','status','fixture'],['team','--help']]:self.assertFalse(is_team_start(args))
