@@ -35,6 +35,9 @@ SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
 PINNED = [
+    "src/team/governance.ts", "dist/team/governance.js", "src/cli/team.ts", "dist/cli/team.js",
+    "src/cli/commands/team.ts", "dist/cli/commands/team.js", "src/cli/__tests__/multi-team-admission.test.ts",
+    "src/cli/__tests__/team.test.ts", "src/cli/commands/__tests__/team.test.ts", "src/team/__tests__/governance-enforcement.test.ts",
     "src/team/verification-receipts.ts", "dist/team/verification-receipts.js",
     "src/team/state/tasks.ts", "dist/team/state/tasks.js", "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
     "src/team/worker-launch-ack.ts", "dist/team/worker-launch-ack.js",
@@ -50,8 +53,10 @@ PINNED = [
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
 ]
-BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p and p not in {"src/team/verification-receipts.ts", "src/team/__tests__/verification-receipts.test.ts"}]
+BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p and p not in {"src/team/verification-receipts.ts", "src/team/__tests__/verification-receipts.test.ts", "src/cli/__tests__/multi-team-admission.test.ts"}]
 VITEST = [
+    "src/cli/__tests__/multi-team-admission.test.ts", "src/cli/__tests__/team.test.ts",
+    "src/cli/commands/__tests__/team.test.ts", "src/team/__tests__/governance-enforcement.test.ts",
     "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/__tests__/pair-startup.test.ts",

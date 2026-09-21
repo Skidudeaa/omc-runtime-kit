@@ -291,6 +291,29 @@ class StepTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, 'overlaps'):
             self.register(work_id='new-id-does-not-reset-budget')
 
+    def test_failed_team_does_not_block_disjoint_teams_or_share_claim_authority(self):
+        self.claimed()
+        failed = self.call('fail', as_worker=True, failure_class='ambiguity', evidence='preserve the broken contract')
+        for suffix in ('b', 'c'):
+            workspace = self.root / ('worktree-' + suffix)
+            subprocess.run(['git', '-C', self.repo, 'worktree', 'add', '--detach', '-q', workspace, 'HEAD'], check=True)
+            work_id, team = 'independent-' + suffix, 'team-' + suffix
+            step = self.register(work_id=work_id, workspace=str(workspace), scope=[suffix + '.py'])
+            step = self.ledger.execute('bind', {'work_id': work_id, 'revision': step['revision'],
+                'team': team, 'task': '1', 'worker': 'worker-1', 'profile': 'omc-pair', 'workspace': str(workspace)})
+            with mock.patch.dict(os.environ, {'OMC_TEAM_WORKER': team + '/worker-1'}):
+                step = self.ledger.execute('claim', {'work_id': work_id, 'revision': step['revision'], 'expected_version': 1})
+            self.assertEqual((step['phase'], step['attempt']), ('claimed', 1))
+            with self.assertRaisesRegex(GateError, 'overlaps'):
+                self.register(work_id='overlap-' + suffix, workspace=str(workspace), scope=['main.py'])
+        self.assertEqual(self.ledger.read('fix-answer'), failed)
+        before = self.ledger.read('independent-c')
+        with mock.patch.dict(os.environ, {'OMC_TEAM_WORKER': 'team-b/worker-1'}):
+            with self.assertRaises(GateError):
+                self.ledger.execute('request', {'work_id': 'independent-c', 'revision': before['revision'],
+                    'kind': 'consult', 'evidence': 'wrong team, same worker name'})
+        self.assertEqual(self.ledger.read('independent-c'), before)
+
     def test_same_claim_retry_consumes_budget(self):
         self.claimed()
         for attempt in (1, 2):

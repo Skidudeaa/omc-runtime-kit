@@ -14,6 +14,8 @@ Independent review uses a read-only `kind=review` step and preserves the exact s
 
 For sensitive-data work, OMC's lead and worker instructions now put redaction **before serialization** in the first acceptance design. Tests must reach the case they claim to cover and catch the prior defect or a targeted mutant. Review records track exact commits, concrete findings and cost; even a test-only follow-up needs review of its new commit. These are [planning and review requirements](workflow/STEP_PROTOCOL.md#privacy-boundaries-and-test-validity), not an automatic redactor or an extra gate. They take effect with the next activated runtime and new session on each host.
 
+Fable can run multiple independent Astra teams concurrently. A held or failed team keeps its recovery evidence while unrelated teams continue; you do not need to discard a worker's dirty worktree to free a slot. Each team keeps its own claims and mailbox, and overlapping work still waits. See [concurrent teams](workflow/STEP_PROTOCOL.md#concurrent-independent-teams) and the [repair and rollout handoff](HANDOFF-2026-09-21-CONCURRENT-TEAMS.md). This change also requires activation and a new session on each host.
+
 ## Everyday use
 
 Open a terminal in the project you want to work on and run `omc`. You don't need to work from the OMC source folder. On DigitalOcean, first connect with `ssh digitalocean`, then enter your project directory.

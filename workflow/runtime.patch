@@ -448,7 +448,7 @@
 +
 +You are Fable 5.1, the active technical lead. This session tests supervised Astra collaboration, not autonomous dispatch-and-wait. Preserve the user's model, effort, permissions, source-edit ownership, and independent verification/integration rules. This adds no authorization to commit, deploy, or expand scope.
 +
-+This is a new work item. Do not resume, duplicate, or re-run the A comparison task. Do not launch the other variant concurrently. Use only the B CLI path supplied by the launcher for OMC operations; an installed A plugin or an older example does not override this path or this collaboration protocol.
++Use only the supervised CLI path supplied by the launcher for OMC operations; an installed legacy plugin or older example does not override this path or protocol. Resume existing work from its journal when requested. Independent teams may run concurrently under the same lead with disjoint scopes and separate claims. Comparison variants run only when explicitly requested.
 +
 +Give each Astra worker one bounded next step, explicit file ownership, a hypothesis to test, expected evidence, and a checkpoint. Prefer two workers only for genuinely disjoint useful assignments; no invented busywork. First ask for a short read-only orientation and proposed approach. Approve or revise it before substantial implementation.
 +
@@ -529,7 +529,7 @@
 +
 +You are Fable 5.1, the active technical lead. This session tests supervised Astra collaboration, not autonomous dispatch-and-wait. Preserve the user's model, effort, permissions, source-edit ownership, and independent verification/integration rules. This adds no authorization to commit, deploy, or expand scope.
 +
-+This is a new work item. Do not resume, duplicate, or re-run the A comparison task. Do not launch the other variant concurrently. Use only the B CLI path supplied by the launcher for OMC operations; an installed A plugin or an older example does not override this path or this collaboration protocol.
++Use only the supervised CLI path supplied by the launcher for OMC operations; an installed legacy plugin or older example does not override this path or protocol. Resume existing work from its journal when requested. Independent teams may run concurrently under the same lead with disjoint scopes and separate claims. Comparison variants run only when explicitly requested.
 +
 +Give each Astra worker one bounded next step, explicit file ownership, a hypothesis to test, expected evidence, and a checkpoint. Prefer two workers only for genuinely disjoint useful assignments; no invented busywork. First ask for a short read-only orientation and proposed approach. Approve or revise it before substantial implementation.
 +
@@ -1489,3 +1489,160 @@
    });
 
    it('reads legacy tasks/1.json and writes canonical task-1.json on claim', async () => {
+--- a/src/team/governance.ts
++++ b/src/team/governance.ts
+@@ -20,7 +20,7 @@
+   delegation_only: false,
+   plan_approval_required: false,
+   nested_teams_allowed: false,
+-  one_team_per_leader_session: true,
++  one_team_per_leader_session: false,
+   cleanup_requires_all_workers_inactive: true,
+ };
+
+--- a/src/cli/team.ts
++++ b/src/cli/team.ts
+@@ -180,6 +180,11 @@
+     }
+     return;
+   }
++
++  // Supervised OMC owns independent work through durable per-team bindings.
++  // A preserved failed team is recovery evidence, not a global dispatch lock.
++  // Check worker nesting above before applying the leader-only policy.
++  if (env.OMC_PAIR_ACTIVE === '1') return;
+
+   const activeTeams = await findActiveTeamsV2(cwd);
+   for (const activeTeam of activeTeams) {
+--- a/src/cli/commands/team.ts
++++ b/src/cli/commands/team.ts
+@@ -341,6 +341,11 @@
+     }
+     return;
+   }
++
++  // Supervised OMC owns independent work through durable per-team bindings.
++  // A preserved failed team is recovery evidence, not a global dispatch lock.
++  // Check worker nesting above before applying the leader-only policy.
++  if (env.OMC_PAIR_ACTIVE === '1') return;
+
+   const activeTeams = await findActiveTeamsV2(cwd);
+   for (const activeTeam of activeTeams) {
+--- /dev/null
++++ b/src/cli/__tests__/multi-team-admission.test.ts
+@@ -0,0 +1,115 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
++import { join } from 'node:path';
++import { tmpdir } from 'node:os';
++import { execFileSync } from 'node:child_process';
++import { getOmcRoot } from '../../lib/worktree-paths.js';
++import { DEFAULT_TEAM_GOVERNANCE } from '../../team/governance.js';
++import { assertTeamSpawnAllowed } from '../commands/team.js';
++import { startTeamJob } from '../team.js';
++import { teamClaimTask, teamReadTask, teamSendMessage, teamListMailbox } from '../../team/team-ops.js';
++
++const mocks = vi.hoisted(() => ({ spawn: vi.fn(), tmuxExec: vi.fn(() => '') }));
++vi.mock('child_process', async (original) => ({ ...await original<typeof import('child_process')>(), spawn: mocks.spawn }));
++vi.mock('../tmux-utils.js', async (original) => ({ ...await original<typeof import('../tmux-utils.js')>(), tmuxExec: mocks.tmuxExec }));
++
++describe('supervised concurrent team admission', () => {
++  let cwd: string;
++  beforeEach(async () => {
++    cwd = await mkdtemp(join(tmpdir(), 'omc-multiple-teams-'));
++    execFileSync('git', ['init', '-q', cwd]);
++    vi.stubEnv('HOME', cwd);
++    vi.stubEnv('USERPROFILE', cwd);
++    vi.stubEnv('OMC_STATE_DIR', '');
++    vi.stubEnv('OMC_PAIR_ACTIVE', '1');
++    vi.stubEnv('OMC_TEAM_WORKER', '');
++    vi.stubEnv('OMX_TEAM_WORKER', '');
++    vi.stubEnv('OMC_JOBS_DIR', join(cwd, 'jobs'));
++    vi.stubEnv('OMC_WORKER_LAUNCH_ATTEMPT_ID', 'fixture-launch');
++    mocks.spawn.mockReset();
++    mocks.spawn.mockReturnValue({ pid: 4242, stdin: { write: vi.fn(), end: vi.fn() }, unref: vi.fn() });
++  });
++  afterEach(async () => {
++    vi.unstubAllEnvs();
++    await rm(cwd, { recursive: true, force: true });
++  });
++
++  async function fixture(team: string, oneTeam = true, failed = false) {
++    const root = join(getOmcRoot(cwd), 'state', 'team', team);
++    await mkdir(join(root, 'tasks'), { recursive: true });
++    const config = {
++      name: team, state_revision: 0, task: 'bounded fixture', agent_type: 'codex',
++      worker_launch_mode: 'interactive', governance: { ...DEFAULT_TEAM_GOVERNANCE, one_team_per_leader_session: oneTeam },
++      worker_count: 1, max_workers: 20, workers: [{ name: 'worker-1', index: 1, role: 'executor', assigned_tasks: [] }],
++      created_at: new Date().toISOString(), tmux_session: 'same-leader:0', next_task_id: 2,
++      leader_pane_id: '%0', hud_pane_id: null, resize_hook_name: null, resize_hook_target: null,
++    };
++    await writeFile(join(root, 'config.json'), JSON.stringify(config));
++    await writeFile(join(root, 'manifest.json'), JSON.stringify({ ...config, schema_version: 2,
++      leader: { session_id: 'same-leader', worker_id: 'leader-fixed', role: 'leader' },
++      policy: {}, permissions_snapshot: { approval_mode: 'default', sandbox_mode: 'workspace-write', network_access: false },
++    }));
++    await writeFile(join(root, 'tasks/task-1.json'), JSON.stringify({ id: '1', subject: 'bounded fixture', description: 'fixture',
++      status: failed ? 'failed' : 'pending', version: 1, created_at: new Date().toISOString() }));
++    return root;
++  }
++
++  it.each(['shorthand', 'job'])('admits B and C via %s while A retains failed work and dirty evidence', async (launchPath) => {
++    const a = await fixture('team-a', true, true);
++    await writeFile(join(a, 'saved-worker.patch'), 'uncommitted implementation evidence');
++    const before = await readFile(join(a, 'manifest.json'), 'utf8');
++    const jobs: string[] = [];
++    for (const team of ['team-b', 'team-c']) {
++      if (launchPath === 'shorthand') {
++        await expect(assertTeamSpawnAllowed(cwd)).resolves.toBeUndefined();
++      } else {
++        const job = await startTeamJob({ teamName: team, cwd, agentTypes: ['codex'], tasks: [{ subject: team, description: 'independent' }] });
++        jobs.push(job.jobId);
++      }
++      await fixture(team, false);
++    }
++    expect(new Set(jobs).size).toBe(launchPath === 'job' ? 2 : 0);
++    expect(mocks.spawn).toHaveBeenCalledTimes(launchPath === 'job' ? 2 : 0);
++    expect(await readFile(join(a, 'manifest.json'), 'utf8')).toBe(before);
++    expect(await readFile(join(a, 'saved-worker.patch'), 'utf8')).toBe('uncommitted implementation evidence');
++    expect((await teamReadTask('team-a', '1', cwd))?.status).toBe('failed');
++  });
++
++  it('keeps simultaneous claims and mailboxes separate for identical worker/task IDs in three teams', async () => {
++    const teams = ['team-a', 'team-b', 'team-c'];
++    for (const team of teams) await fixture(team, false);
++    const claims = await Promise.all(teams.map(team => teamClaimTask(team, '1', 'worker-1', 1, cwd)));
++    expect(claims.every(claim => claim.ok)).toBe(true);
++    const tokens: string[] = [];
++    for (const team of teams) {
++      tokens.push((await teamReadTask(team, '1', cwd))!.claim!.token);
++      await teamSendMessage(team, 'worker-1', 'leader-fixed', team + ':consult', cwd);
++    }
++    expect(new Set(tokens).size).toBe(3);
++    for (const team of teams) {
++      expect((await teamListMailbox(team, 'leader-fixed', cwd)).map(message => message.body)).toEqual([team + ':consult']);
++      expect((await teamReadTask(team, '1', cwd))?.status).toBe('in_progress');
++    }
++  });
++
++  it('new teams default to concurrent leader dispatch without enabling nested teams or unsafe cleanup', () => {
++    expect(DEFAULT_TEAM_GOVERNANCE.one_team_per_leader_session).toBe(false);
++    expect(DEFAULT_TEAM_GOVERNANCE.nested_teams_allowed).toBe(false);
++    expect(DEFAULT_TEAM_GOVERNANCE.cleanup_requires_all_workers_inactive).toBe(true);
++  });
++
++  it.each(['OMC_TEAM_WORKER', 'OMX_TEAM_WORKER'])('does not let a %s worker bypass nested-team governance', async (key) => {
++    await fixture('team-a');
++    vi.stubEnv(key, 'team-a/worker-1');
++    await expect(assertTeamSpawnAllowed(cwd)).rejects.toThrow('nested_teams_allowed is false');
++    await expect(startTeamJob({ teamName: 'nested', cwd, agentTypes: ['codex'], tasks: [{ subject: 'x', description: 'x' }] })).rejects.toThrow('nested_teams_allowed is false');
++    expect(mocks.spawn).not.toHaveBeenCalled();
++  });
++
++  it('still honors an explicit historical single-team policy outside supervised sessions', async () => {
++    await fixture('team-a', true);
++    vi.stubEnv('OMC_PAIR_ACTIVE', '');
++    await expect(assertTeamSpawnAllowed(cwd)).rejects.toThrow('one_team_per_leader_session is enabled');
++    await expect(startTeamJob({ teamName: 'team-b', cwd, agentTypes: ['codex'], tasks: [{ subject: 'x', description: 'x' }] })).rejects.toThrow('one_team_per_leader_session is enabled');
++  });
++});

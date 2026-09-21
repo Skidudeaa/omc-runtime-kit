@@ -57,6 +57,14 @@ For notifications the native send-message schema is `{"team_name":"team-name","f
 
 `step fail` requires `failure_class` and `evidence`, records a checkpoint and uses the native failed transition. `step release` checkpoints and uses native release-task-claim; it does not renew the lease or reset attempts. The original worker can reclaim with a new expected_version and must get a new decision. Checkpoints and heartbeats do not renew the 15-minute lease.
 
+## Concurrent independent teams
+
+A supervised lead may launch several Astra teams concurrently. There is no one-team-per-session default in the managed candidate. Supervised leader admission also ignores the historical `one_team_per_leader_session=true` field on preserved teams, without rewriting their manifests. Worker contexts still pass nested-team governance first; workers cannot use this leader policy to spawn unauthorized teams.
+
+Register disjoint work in the **same leader journal**, with separate work IDs, team names and exact workspace bindings. Isolated linked worktrees do not make overlapping logical ownership safe: scope overlap is checked by common Git repository within that journal. Separate journals are not a way to avoid that check. Each team has its own task/worker/claim and mailbox namespace, even when each uses `task=1` and `worker-1`. Address notifications with the team name and correlate ledger decisions normally. Supervise all active teams, including pending consultations and lease deadlines, instead of polling only the most recently launched team.
+
+A failed step or preserved dirty worktree blocks its own unsafe recovery/integration; it must not serialize unrelated work behind it. Keep the diff, failed contract and termination evidence intact. Do not discard a dirty worktree to permit another team to start. A faulty acceptance check discovered after implementation authorization remains outside the existing pre-implementation amendment rule; concurrent admission does not grant a new attempt, amend that contract or mark the blocked step complete. Use native shutdown for each named team and preserve any unresolved cleanup independently.
+
 ## Replacement and recovery
 
 Supervised startup rollback stops the provider but retains the task, launch evidence and worker worktree. If launch dies before claiming, the lead uses `step startup-failed` with evidence before shutdown. It requires the native task still pending and the recorded provider terminal proof to show cleanup complete and the PID gone. It closes the ledger binding without inventing a native failed claim. A startup binding still consumes its launch attempt budget; report its effective effort as unavailable.
