@@ -1,5 +1,7 @@
 # Current OMC handoff
 
+Current release: [direction supervision](HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md) is active on **Mac and DigitalOcean**. It adds objective-linked evidence notices and scrutiny of lead instructions without automatically pausing useful work. Both installed checks pass. This handoff supersedes the active runtime paths below.
+
 Latest work: [execution authority and recovery from bad acceptance](HANDOFF-2026-09-21-EXECUTION-MANDATE.md). This supersedes the earlier two-attempt and pre-implementation-only correction guidance. See that handoff for current activation evidence and limits.
 
 Current release: [execution authority and acceptance recovery](HANDOFF-2026-09-21-EXECUTION-MANDATE.md) is active on **both Mac and DigitalOcean**, including concurrent teams and the earlier delivery/privacy repairs. Both installed checks passed. Start a new `omc` session normally. The dated statements below are historical; use the latest handoff for runtime paths and evidence.
