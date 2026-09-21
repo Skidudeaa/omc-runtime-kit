@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = Path(__file__).resolve().parent
 NODE = executable("node")
-PROFILES = {"omc-pair": "medium", "omc-routine": "high"}
+PROFILES = {"omc-pair": "medium", "omc-routine": "high", "omc-review": "xhigh"}
 CLASSES = {"ambiguity", "context", "environment", "reasoning"}
 
 
@@ -38,6 +38,13 @@ class GateError(ValueError):
 def require(condition, message):
     if not condition:
         raise GateError(message)
+
+
+def validate_review_result(value, commit):
+    require(isinstance(value, dict) and set(value) == {'kind', 'reviewedCommit', 'verdict', 'summary'}, 'structured review result required')
+    require(value['kind'] == 'omc-code-review' and value['reviewedCommit'] == commit, 'review result commit mismatch')
+    require(value['verdict'] in {'approved', 'rejected'} and isinstance(value['summary'], str) and value['summary'].strip(), 'review verdict and summary required')
+    return value
 
 
 def stamp():
@@ -182,6 +189,12 @@ class Native:
         config = json.loads((self.team_root(binding["team"]) / "config.json").read_text())
         require(config.get("lifecycle_state") not in {"shutting_down", "stopped"},
                 "team is shutting down or stopped; preserve its recovery evidence")
+
+        if binding.get('kind') == 'review':
+            worker = next((w for w in config['workers'] if w['name'] == binding['worker']), {})
+            require(worker.get('role') == 'code-reviewer', 'review binding requires a code-reviewer worker')
+            task = self.task(binding)
+            require(task.get('role') == 'code-reviewer' and task.get('requires_code_change') is False, 'review task must be code-reviewer with requires_code_change=false')
 
     def cleanup_required(self, team: str) -> dict:
         """Inspect bindings while serializing with in-flight bind commits."""
@@ -398,6 +411,8 @@ class Ledger:
 
     def contract_ok(self, s):
         root = self.workspace(s)
+        if s['contract'].get('kind') == 'review':
+            require(git(root, 'rev-parse', 'HEAD').decode().strip() == s['contract']['reviewed_commit'], 'review commit changed')
         require(all(any(p == scope or p.startswith(scope + "/") for scope in s["contract"]["scope"])
                     for p in (changed_files(root) | {os.fsdecode(n) for n in git(root, "diff", s["contract"]["baseline"], "HEAD", "--name-only", "-z").split(b"\0") if n}) - set(s.get("scaffolding", {}))), "workspace changes exceed registered scope")
         require(all(file_hash(root, p) == h for p,h in s.get("scaffolding", {}).items()), "native worktree scaffolding changed")
@@ -432,6 +447,7 @@ class Ledger:
 
     def amend_contract(self, s, args):
         self.actor(leader=True)
+        require(s['contract'].get('kind') != 'review', 'read-only reviews do not amend implementation acceptance')
         require(s['phase'] == 'failed' and s['attempt'] == 1 and not s.get('amendments'),
                 'one contract amendment is allowed after the first failed attempt only')
         require(s.get('failure', {}).get('class') == 'ambiguity', 'amendment requires an acceptance ambiguity')
@@ -492,19 +508,31 @@ class Ledger:
         root = Path(args["workspace"]).resolve(strict=True)
         require(git(root, "rev-parse", "--show-toplevel").decode().strip() == str(root), "workspace must be Git root")
         self.native.preflight(root)
-        scope = safe_paths(args["scope"])
-        files = safe_paths(args["acceptance_files"])
-        argv = args["acceptance_argv"]
-        require(isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv), "acceptance_argv must be a nonempty argv array")
+        kind = args.get('kind', 'implementation')
+        require(kind in {'implementation', 'review'}, 'unsupported step kind')
+        reviewing = kind == 'review'
+        if reviewing:
+            require(not args.get('scope') and not args.get('acceptance_files') and not args.get('acceptance_argv') and not args.get('falsifiers'), 'review is read-only; do not provide fake acceptance or writable scope')
+            require(args.get('reviewed_commit') == git(root, 'rev-parse', 'HEAD').decode().strip(), 'review requires the exact checked-out commit')
+            scope, files, argv = [], [], []
+        else:
+            scope = safe_paths(args['scope'])
+            files = safe_paths(args['acceptance_files'])
+            argv = args['acceptance_argv']
+            require(isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv), 'acceptance_argv must be a nonempty argv array')
         require(not changed_files(root), "register from a clean isolated baseline")
         require(args.get("brief") and args.get("rollback"), "brief and rollback procedure required")
         require(args.get("external_effects") == [], "this gate supports repository-only reversible steps; external effects require a separate workflow")
-        contract = {k: args[k] for k in ("brief", "rollback", "external_effects", "acceptance_argv")}
+        contract = {k: args[k] for k in ("brief", "rollback", "external_effects")}
+        contract.update(kind=kind, acceptance_argv=argv)
         contract.update(workspace=str(root), scope=scope, baseline=git(root, "rev-parse", "HEAD").decode().strip(),
                         repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
                         acceptance_hashes={p: file_hash(root, p) for p in files}, timeout_seconds=int(args.get("timeout_seconds", 300)))
         require(1 <= contract["timeout_seconds"] <= 900, "acceptance timeout must be 1..900 seconds")
-        contract['tripwire'] = tripwire.prepare(root, files, argv, args.get('falsifiers', []), args['brief'])
+        if reviewing:
+            contract['reviewed_commit'] = args['reviewed_commit']
+        else:
+            contract['tripwire'] = tripwire.prepare(root, files, argv, args.get('falsifiers', []), args['brief'])
         with self.transaction():
             require(not self.db.execute("SELECT 1 FROM steps WHERE id=?", (work_id,)).fetchone(), "work_id already exists; resume its journal")
             for other in self.all():
@@ -513,12 +541,14 @@ class Ledger:
                 require(not any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for a in scope for b in other["contract"]["scope"]), "scope overlaps existing logical work; resume that work_id")
             snapshot = self.root / 'evidence' / work_id / ('contract-' + uuid.uuid4().hex)
             snapshot.mkdir(parents=True)
-            for name in contract['tripwire']['protected_hashes']:
+            for name in contract.get('tripwire', {}).get('protected_hashes', {}):
                 target = snapshot / 'inputs' / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes((root / name).read_bytes())
             (snapshot / 'contract.json').write_text(json.dumps(contract, indent=2) + '\n')
-            contract['tripwire']['snapshot'] = str(snapshot)
+            contract['snapshot'] = str(snapshot)
+            if 'tripwire' in contract:
+                contract['tripwire']['snapshot'] = str(snapshot)
             s = {"work_id": work_id, "revision": 0, "contract": contract, "phase": "registered", "attempt": 0, "history": []}
             return self.save(s, "register")
 
@@ -544,7 +574,7 @@ class Ledger:
                     require(args.get("recovery"), "rollback or retained-partial-change evidence required")
                     s["history"].append({k: s.get(k) for k in ("binding", "claim", "process", "failure", "checkpoint", "attempt")})
                 profile = args["profile"]
-                require(profile in PROFILES, "only medium or high implementation profiles are allowed")
+                require(profile in ({'omc-review'} if s['contract'].get('kind') == 'review' else {'omc-pair', 'omc-routine'}), 'profile must match review or implementation kind')
                 require(profile != "omc-routine" or args.get("exception_reason"), "high requires a logged reason")
                 if s["attempt"] and profile != s["binding"]["profile"]:
                     require(profile == "omc-routine" and s["failure"]["class"] == "reasoning", "only reasoning failures justify raising effort")
@@ -555,7 +585,7 @@ class Ledger:
                 require(git(workspace, "rev-parse", "HEAD").decode().strip() == s["contract"]["baseline"], "binding baseline differs from fixed contract")
                 b = {k: args[k] for k in ("team", "task", "worker", "profile")}
                 require(bool(re.fullmatch(r"worker-\d+", b["worker"])), "invalid worker")
-                b.update(workspace=str(workspace), exception_reason=args.get("exception_reason"), recovery=args.get("recovery"))
+                b.update(kind=s["contract"].get("kind", "implementation"), workspace=str(workspace), exception_reason=args.get("exception_reason"), recovery=args.get("recovery"))
                 self.native.bindable(b)
                 task = self.native.task(b)
                 require(task["status"] == "pending" and not task.get("claim"), "native task is already claimed or terminal")
@@ -623,6 +653,8 @@ class Ledger:
                     require(s["phase"] in {"claimed", "working", "held", "accepted"}, "a request or decision is already outstanding")
                     require(args["kind"] in {"consult", "step_ready"}, "invalid request kind")
                     require(args.get("evidence"), "request evidence required")
+                    if s['contract'].get('kind') == 'review' and args['kind'] == 'step_ready':
+                        s['review_result'] = validate_review_result(args.get('result'), s['contract']['reviewed_commit'])
                     s.update(phase="awaiting_lead", request={"id": uuid.uuid4().hex, "kind": args["kind"], "evidence": args["evidence"], "at": stamp()}, decision=None, proof=None)
                     s["checkpoint"] = self.checkpoint(s, args["kind"])
                 elif op == "progress":
@@ -687,7 +719,9 @@ class Ledger:
                     else:
                         params.update({"from": "in_progress", "to": "completed" if op == "complete" else "failed"})
                         params["result" if op == "complete" else "error"] = json.dumps({"work_id": s["work_id"], "attempt": s["attempt"], "evidence": s["checkpoint"]})
-                        if op == "complete":
+                        if op == 'complete' and s['contract'].get('kind') == 'review':
+                            params['result'] = json.dumps(validate_review_result(s.get('review_result'), s['contract']['reviewed_commit']))
+                        elif op == "complete":
                             # Native broad-task completion parses this line from
                             # terminal result text. B forbids nested delegation;
                             # preserve its explicit skip justification rather
@@ -714,6 +748,9 @@ class Ledger:
         self.contract_ok(s)
         require((s.get("proof") or {}).get("ok") is True, "passing independent acceptance required")
         require(s["proof"]["tree"] == tree_hash(self.workspace(s)), "workspace changed after acceptance; request a new check")
+        if s['contract'].get('kind') == 'review':
+            result = validate_review_result(s.get('review_result'), s['contract']['reviewed_commit'])
+            require(s['proof'].get('review_result_digest') == digest(json.dumps(result, sort_keys=True).encode()), 'review verdict changed after check')
 
     def reconcile_locked(self, s):
         pending = s["pending"]
@@ -735,6 +772,25 @@ class Ledger:
         return self.save(s, "native-confirmed")
 
     def check(self, s):
+        if s['contract'].get('kind') == 'review':
+            # Mechanical integrity is distinct from the reviewer's judgment.
+            result = validate_review_result(s.get('review_result'), s['contract']['reviewed_commit'])
+            with self.transaction():
+                latest = self.read(s['work_id'])
+                require(latest['revision'] == s['revision'], 'step changed during review check')
+                error = None
+                try:
+                    self.contract_ok(s)
+                    require(tree_hash(self.workspace(s)) == s['check_tree'], 'review tree changed during check')
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    error = str(exc)
+                output = Path(s['checkpoint']) / ('review-' + s['pending']['id'] + '.json')
+                output.write_text(json.dumps({'result': result, 'integrity_error': error}, indent=2) + '\n')
+                latest.update(proof={'ok': error is None, 'tree': s['check_tree'], 'unchanged': error is None,
+                    'returncode': 0 if error is None else 125, 'output': str(output), 'at': stamp(),
+                    'review_result_digest': digest(json.dumps(result, sort_keys=True).encode()), 'integrity_error': error},
+                    pending=None, needs_retry=error is not None)
+                return self.save(latest, 'review-integrity-result')
         folder = Path(s["checkpoint"])
         started = time.monotonic()
         checks = s['contract'].get('tripwire', {}).get('checks') or [{

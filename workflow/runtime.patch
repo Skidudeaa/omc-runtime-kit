@@ -9,7 +9,7 @@
 +    ] : []),
    ].join('\n');
  }
- 
+
 @@ -133,7 +136,7 @@
        return [
          '### Agent-Type Guidance (codex)',
@@ -36,9 +36,9 @@
 +        ? '5. **Work in approved steps**: routine progress permits continued work only inside the approved step. A consultation or step-ready report requires a matching leader decision before proceeding. Yielding a turn is not exiting the CLI or completing the task.'
 +        : '5. **Keep going after replies**: ACK/progress messages are not a stop signal. Keep executing your assigned or next feasible work until the task is actually complete or failed, then transition and exit.',
      ].join('\n');
- 
+
    return `# Team Worker Protocol
-@@ -253,6 +259,49 @@
+@@ -253,6 +259,50 @@
  - While a task is claimed, publish an authenticated checkpoint before a risky operation, before handoff, and before stopping: \`${checkpointTaskCommand}\`.
  - The resume payload must describe a completed safe boundary and the exact next action; never include credentials or future recovery IDs.
  - Checkpoint publication is worker guidance only. Recovery activation is enforced by the runtime wrapper, not by prompt compliance.
@@ -73,6 +73,7 @@
 +Use the supplied B CLI with step status/request/ack/claim/complete/fail/release. Lead registers and binds a work_id before claiming; wait for binding if the native task already exists but is not enrolled. Include work_id and the exact latest revision on each mutation. Native claim_version and ledger revision are separate counters.
 +Claim with expected_version from native read-task. Before implementation, step request kind consult with evidence, then notify leader-fixed through native send-message. Read the ledger decision and step ack its decision_id before acting. The successful ack is the authoritative decision_ack. Reject pre-reclaim replies; silence is not authorization.
 +When the bounded artifact exists, step request kind step_ready. Lead runs the fixed independent acceptance check through step check, then step decide finish. Worker must step ack before step complete. Do not edit acceptance files or anything outside registered scope. Source edits after acceptance invalidate proof.
++For a kind=review contract, make no source changes. Use omc-review/xhigh and submit step_ready with result exactly {"kind":"omc-code-review","reviewedCommit":"<full registered SHA>","verdict":"approved or rejected","summary":"specific findings"}. step check validates read-only integrity, not the judgment. Follow the same request/decision/ack/complete lifecycle; a rejected review can complete and still blocks integration.
 +Mailbox notifications may include {"work_id":"<id>","reply_to":"<outstanding request message_id>"}; they never replace the ledger. Poll step status as well as mailboxes, so uncertain notification delivery cannot hide a decision.
 +Use step fail with failure_class and evidence for a failed attempt. Use step release for voluntary release. Both delegate to native OMC; do not call transition-task-status directly. A failed check requires classified revise, which consumes the next attempt; no private third attempt or new work_id workaround.
 +
@@ -85,17 +86,17 @@
 +- On recovery/adoption, invalidate prior decisions even for the same task. Report the adopted version and checkpoint to the lead and request a fresh decision before crossing the saved boundary.
 +- "finish" permits the normal completion transition only after your verification evidence is recorded. Then remain available for follow-up. Worker completion is a claim for Fable to verify, not permission to integrate, commit, deploy, or declare the user's overall goal complete.
 +` : ''}
- 
+
  ## Identity
  - **Team**: ${teamName}
-@@ -331,6 +377,8 @@
- 
+@@ -331,6 +381,8 @@
+
  ${cursorReviewer
      ? '## BEFORE YOU YIELD THE REVIEW TURN\nWrite the trusted structured verdict, ACK the leader, and keep waiting for mailbox instructions. Do not call transition-task-status or exit solely because the verdict was written.'
 +  : supervisedCodex
 +    ? '## BEFORE YOU YIELD\nFor consultation or step review, checkpoint and report blocked without a terminal task transition; keep the CLI alive. Only finalize after a matching finish decision and verified evidence. An explicit shutdown is separate from a routine yield.'
      : `## BEFORE YOU EXIT\nYou MUST call \`${formatOmcCliInvocation('team api transition-task-status')}\` to mark your task as "completed" or "failed" before exiting.\nIf you skip this step, the leader cannot track your work and the task will appear stuck.`}
- 
+
  ${bootstrapInstructions ? `## Role Context\n${bootstrapInstructions}\n` : ''}`;
 --- a/src/team/team-ops.ts
 +++ b/src/team/team-ops.ts
@@ -596,13 +597,13 @@
  import type { CanonicalTeamRole, PluginConfig, RoleAssignment, TeamRoleAssignmentSpec } from '../shared/types.js';
  import { CANONICAL_TEAM_ROLES } from '../shared/types.js';
 @@ -532,7 +533,7 @@
- 
+
  export type ShutdownTeamV2Result =
    | { outcome: 'cleaned' }
 -  | { outcome: 'preserved'; reason: 'config_missing_cleanup_evidence' | 'provider_cleanup_unverified' | 'worker_panes_alive' | 'worker_pane_liveness_unknown' | 'worktrees_preserved'; workers: string[] }
 +  | { outcome: 'preserved'; reason: 'config_missing_cleanup_evidence' | 'provider_cleanup_unverified' | 'worker_panes_alive' | 'worker_pane_liveness_unknown' | 'worktrees_preserved' | 'step_recovery_required'; workers: string[] }
    | { outcome: 'failed'; reason: 'tmux_cleanup_failed' | 'worktree_cleanup_failed' | 'state_cleanup_failed'; detail: string };
- 
+
  interface ShutdownGateCounts {
 @@ -721,7 +722,7 @@
   * Build the initial task instruction for v2 workers.
@@ -664,7 +665,7 @@
 @@ -3065,6 +3086,13 @@
      }, null, 2), 'utf-8');
    };
- 
+
 +  // B must retire its durable binding using native task and provider proof.
 +  // Keep even clean worktrees: the ledger checkpoints them before retry.
 +  if (process.env.OMC_PAIR_ACTIVE === '1') {
@@ -675,7 +676,26 @@
    if (!safety.hasEvidence) {
      try {
        await writeFailureMarker();
-@@ -3607,6 +3635,16 @@
+@@ -3352,6 +3380,9 @@
+   // Write task files
+   for (let i = 0; i < config.tasks.length; i++) {
+     const taskId = String(i + 1);
++    const assigned = startupAllocations.find(item => item.taskIndex === i);
++    const reviewing = assigned && startupAssignments.get(assigned.workerName)?.role === 'code-reviewer'
++      && (!config.tasks[i].role || config.tasks[i].role === 'code-reviewer');
+     const taskFilePath = absPath(leaderCwd, TeamPaths.taskFile(sanitized, taskId));
+     await mkdir(join(taskFilePath, '..'), { recursive: true });
+     await writeFile(taskFilePath, JSON.stringify({
+@@ -3361,7 +3392,7 @@
+       status: 'pending',
+       owner: null,
+       result: null,
+-      ...(config.tasks[i].role ? { role: config.tasks[i].role } : {}),
++      ...(reviewing ? { role: 'code-reviewer', requires_code_change: false } : config.tasks[i].role ? { role: config.tasks[i].role } : {}),
+       ...(config.tasks[i].delegation ? { delegation: config.tasks[i].delegation } : {}),
+       created_at: new Date().toISOString(),
+     }, null, 2), 'utf-8');
+@@ -3607,6 +3638,16 @@
        workerIndex,
        agentType: prepared.agentType,
        launchDescriptor: prepared.descriptor,
@@ -692,8 +712,8 @@
        task,
        taskId,
        cwd: leaderCwd,
-@@ -3619,11 +3657,10 @@
- 
+@@ -3619,11 +3660,10 @@
+
      if (workerLaunch.paneId) {
        if (workerLaunch.startupAssigned) workerPaneIds.push(workerLaunch.paneId);
 -      launchedWorkers.push({
@@ -708,7 +728,7 @@
        {
          workerInfo.pane_id = workerLaunch.paneId;
          workerInfo.assigned_tasks = workerLaunch.startupAssigned ? [taskId] : [];
-@@ -4743,11 +4780,26 @@
+@@ -4743,11 +4783,26 @@
    const providerCleanupFailures: string[] = [];
    const paneCleanupAlive: string[] = [];
    const paneCleanupUnknown: string[] = [];
@@ -739,7 +759,7 @@
      // Legacy v2 workers may have pane_id but no launch_attempt_id.
      // Attempt ownership-safe pane cleanup without provider termination.
      if (!worker.launch_attempt_id) {
-@@ -4823,6 +4875,9 @@
+@@ -4823,6 +4878,9 @@
          else paneCleanupUnknown.push(worker.name);
          return false;
        } catch {
@@ -749,9 +769,9 @@
          paneCleanupUnknown.push(worker.name);
          return false;
        }
-@@ -4923,6 +4978,18 @@
+@@ -4923,6 +4981,18 @@
    await finalizeAutoMerge();
- 
+
    await commitStoppedFence();
 +  try {
 +    if (pairCleanupRequired(sanitized, cwd)) {
@@ -1141,3 +1161,329 @@
        OMC_WORKER_LAUNCH_ATTEMPT_ID: attempt.attempt_id,
      };
      if (launchEnv.OMC_RECOVERY_GATE_SPEC) {
+--- a/src/team/verification-receipts.ts
++++ b/src/team/verification-receipts.ts
+@@ -22,7 +22,9 @@
+   timeoutMs: z.number().int().min(1).max(3_600_000).default(300_000),
+ }).strict().refine(check => check.argv[0].trim().length > 0, 'check executable is required');
+ const scopeSchema = z.object({ cwd: z.string().min(1), teamName: identifier, taskId: taskIdSchema });
++const integrationTargetSchema = z.object({ cwd: z.string().min(1), branch: z.string().regex(/^refs\/heads\/.+/), expectedHead: sha }).strict();
+ const verifySchema = scopeSchema.extend({
++  integrationTarget: integrationTargetSchema.optional(),
+   workerName: identifier,
+   expectedCommit: sha,
+   expectedLeaderHead: sha,
+@@ -31,6 +33,7 @@
+ }).strict();
+ const approveSchema = scopeSchema.extend({
+   expectedReceiptDigest: digestSchema,
++  reviewerCwd: z.string().min(1).optional(),
+   reviewerTeamName: identifier,
+   reviewerWorkerName: identifier,
+   reviewTaskId: taskIdSchema,
+@@ -42,6 +45,7 @@
+
+ export interface VerificationCheckInput { id: string; argv: string[]; timeoutMs?: number }
+ export interface VerifyTaskEvidenceInput {
++  integrationTarget?: { cwd: string; branch: string; expectedHead: string };
+   cwd: string;
+   teamName: string;
+   taskId: string;
+@@ -53,6 +57,7 @@
+   checks: VerificationCheckInput[];
+ }
+ export interface ApproveTaskEvidenceInput {
++  reviewerCwd?: string;
+   cwd: string;
+   teamName: string;
+   taskId: string;
+@@ -79,6 +84,7 @@
+   stdoutSha256: digestSchema, stderrSha256: digestSchema, stdoutPath: z.string(), stderrPath: z.string(),
+ }).strict();
+ const reviewSchema = z.object({
++  reviewerCwd: z.string().optional(),
+   reviewerTeamName: identifier, reviewerWorkerName: identifier, reviewTaskId: taskIdSchema, reviewTaskFingerprint: digestSchema,
+   reviewerIdentity: z.object({ teamCreatedAt: z.string(), launchAttemptId: z.string().min(1), descriptorDigest: digestSchema }).strict(),
+   reviewedCommit: sha, verdict: z.enum(['approved', 'rejected']), reviewedAt: z.string().datetime(), summary: z.string().min(1),
+@@ -98,6 +104,7 @@
+   changedFiles: z.array(z.string()).min(1), managedAgentsSha256: digestSchema.nullable(),
+   checks: z.array(checkResultSchema).min(1), receiptDigest: digestSchema, recordDigest: digestSchema,
+   review: reviewSchema.optional(),
++  integrationTarget: integrationTargetSchema.optional(),
+   integration: z.object({ leaderHeadBefore: sha, leaderHeadAfter: sha, integratedAt: z.string().datetime() }).strict().optional(),
+ }).strict();
+ export type TaskVerificationReceipt = z.infer<typeof receiptSchema>;
+@@ -171,13 +178,16 @@
+ }
+
+ function binding(cwd: string, teamName: string, taskId: string, workerName?: string, requireWorktree = true): Binding {
+-  const leaderRoot = realpathSync(gitValue(realpathSync(cwd), ['rev-parse', '--show-toplevel']));
+-  const stateRoot = teamStateRoot(leaderRoot, teamName);
++  const lookupRoot = realpathSync(gitValue(realpathSync(cwd), ['rev-parse', '--show-toplevel']));
++  const stateRoot = teamStateRoot(lookupRoot, teamName);
+   noSymlinks(stateRoot);
+-  noSymlinks(absPath(leaderRoot, TeamPaths.config(teamName)));
+-  noSymlinks(absPath(leaderRoot, TeamPaths.manifest(teamName)));
+-  const config = readTeamState(leaderRoot, teamName).state;
+-  if (!config || config.name !== teamName || !config.leader_cwd || realpathSync(config.leader_cwd) !== leaderRoot) fail('wrong_leader_repository');
++  noSymlinks(absPath(lookupRoot, TeamPaths.config(teamName)));
++  noSymlinks(absPath(lookupRoot, TeamPaths.manifest(teamName)));
++  const config = readTeamState(lookupRoot, teamName).state;
++  if (!config || config.name !== teamName || !config.leader_cwd) fail('wrong_leader_repository');
++  const leaderRoot = realpathSync(config.leader_cwd);
++  if (commonGitDir(leaderRoot) !== commonGitDir(lookupRoot)
++    || teamStateRoot(leaderRoot, teamName) !== stateRoot) fail('wrong_leader_repository');
+   if (config.team_state_root && resolve(config.team_state_root) !== stateRoot) fail('wrong_team_state_root');
+   const task = readTask(leaderRoot, teamName, taskId);
+   const worker = config.workers.find(candidate => candidate.name === (workerName ?? task.owner));
+@@ -232,6 +242,16 @@
+     const status = entry.slice(0, 2);
+     const path = entry.slice(3);
+     // Only untracked runtime state and the exact backed-up bootstrap overlay are exempted.
++    if (status === '??' && path.startsWith('.omc/state/')) { noSymlinks(join(cwd, path)); continue; }
++    if (status === '??' && path.startsWith('.omc/baselines/')) {
++      // Git reports nested linked baselines as an untracked directory even when
++      // coordination state is centralized. Exempt only registered sibling trees.
++      const nested = resolve(cwd, path);
++      const registered = git(cwd, ['worktree', 'list', '--porcelain', '-z']).split('\0');
++      if (registered.includes(`worktree ${nested}`) && commonGitDir(nested) === commonGitDir(cwd)) {
++        noSymlinks(nested); continue;
++      }
++    }
+     if (status === '??' && statePrefix && !statePrefix.startsWith('..') && path.startsWith(`${statePrefix}/`)) continue;
+     if (path === 'AGENTS.md' && managedAgentsSha256 && (status === '??' || status === ' M')) continue;
+     fail(`dirty_worktree:${path || entry}`);
+@@ -239,6 +259,27 @@
+   for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {
+     if (existsSync(resolve(cwd, gitValue(cwd, ['rev-parse', '--git-path', marker])))) fail('git_operation_in_progress');
+   }
++}
++
++function targetFor(cwd: string, supplied?: z.infer<typeof integrationTargetSchema>): z.infer<typeof integrationTargetSchema> {
++  let branch: string;
++  try { branch = gitValue(cwd, ['symbolic-ref', '--quiet', 'HEAD']); }
++  catch { if (!supplied) fail('integration_target_required_for_detached_baseline'); branch = ''; }
++  const target = supplied ?? { cwd, branch, expectedHead: head(cwd) };
++  const root = realpathSync(gitValue(realpathSync(target.cwd), ['rev-parse', '--show-toplevel']));
++  const normalized = { ...target, cwd: root };
++  validateTarget(cwd, normalized);
++  return normalized;
++}
++function validateTarget(cwd: string, target: z.infer<typeof integrationTargetSchema>, expected = target.expectedHead): void {
++  if (commonGitDir(target.cwd) !== commonGitDir(cwd)) fail('integration_target_wrong_repository');
++  const registered = git(cwd, ['worktree', 'list', '--porcelain', '-z']).split('\0');
++  if (!registered.includes(`worktree ${target.cwd}`)) fail('integration_target_unregistered');
++  let branch = '';
++  try { branch = gitValue(target.cwd, ['symbolic-ref', '--quiet', 'HEAD']); } catch { /* rejected below */ }
++  if (branch !== target.branch || !branch.startsWith('refs/heads/')) fail('integration_target_branch_changed');
++  requireHead(target.cwd, expected);
++  requireClean(target.cwd, null, getOmcRoot(target.cwd));
+ }
+
+ function evidenceDigest(receipt: Omit<TaskVerificationReceipt, 'receiptDigest' | 'recordDigest'> | TaskVerificationReceipt): string {
+@@ -290,13 +331,16 @@
+     || taskFingerprint(current.task) !== receipt.taskFingerprint)) fail('stale_task_or_repository');
+   if (receipt.status === 'integrated' && !requireUnintegrated) {
+     if (!receipt.integration || receipt.integration.leaderHeadBefore !== receipt.leaderHead || receipt.integration.leaderHeadAfter !== receipt.commit) fail('invalid_integration_record');
+-    git(cwd, ['merge-base', '--is-ancestor', receipt.commit, 'HEAD']);
++    const target = receipt.integrationTarget?.cwd ?? cwd;
++    if (commonGitDir(target) !== receipt.repository.commonGitDir) fail('integration_target_wrong_repository');
++    git(target, ['merge-base', '--is-ancestor', receipt.commit, 'HEAD']);
+     return;
+   }
+   if (receipt.status === 'integrated') fail('already_integrated');
+   if (Date.parse(receipt.expiresAt) <= Date.now() || Date.parse(receipt.verifiedAt) > Date.now()
+     || Date.parse(receipt.expiresAt) - Date.parse(receipt.verifiedAt) > 86_400_000) fail('receipt_expired');
+   requireHead(cwd, receipt.leaderHead);
++  if (receipt.integrationTarget) validateTarget(cwd, receipt.integrationTarget);
+   noSymlinks(receipt.repository.workerRoot);
+   if (existsSync(receipt.repository.workerRoot)) {
+     if (!current) fail('orphan_source_worktree');
+@@ -312,10 +356,12 @@
+   if (!review || review.verdict !== 'approved' || review.reviewedCommit !== receipt.commit
+     || review.reviewerIdentity.launchAttemptId === receipt.workerIdentity.launchAttemptId
+     || (review.reviewerTeamName === receipt.teamName && review.reviewTaskId === receipt.taskId)) fail('independent_approval_required');
+-  const stateRoot = teamStateRoot(cwd, review.reviewerTeamName);
++  const reviewerCwd = review.reviewerCwd ?? cwd;
++  if (commonGitDir(reviewerCwd) !== receipt.repository.commonGitDir) fail('review_wrong_repository');
++  const stateRoot = teamStateRoot(reviewerCwd, review.reviewerTeamName);
+   noSymlinks(stateRoot);
+   if (existsSync(stateRoot)) {
+-    const current = binding(cwd, review.reviewerTeamName, review.reviewTaskId, review.reviewerWorkerName, false);
++    const current = binding(reviewerCwd, review.reviewerTeamName, review.reviewTaskId, review.reviewerWorkerName, false);
+     if (taskFingerprint(current.task) !== review.reviewTaskFingerprint
+       || canonicalJson(current.workerIdentity) !== canonicalJson(review.reviewerIdentity)) fail('stale_review');
+   }
+@@ -369,6 +415,8 @@
+   return repositoryLock(initial.cwd, async () => {
+     const current = binding(options.cwd, options.teamName, options.taskId, options.workerName);
+     requireHead(current.cwd, options.expectedLeaderHead);
++    const target = targetFor(current.cwd, options.integrationTarget);
++    if (target.expectedHead !== options.expectedLeaderHead) fail('integration_target_baseline_mismatch');
+     requireHead(current.repository.workerRoot, options.expectedCommit);
+     requireClean(current.cwd, null, getOmcRoot(current.cwd));
+     const agentsHash = managedAgents(current);
+@@ -384,6 +432,7 @@
+     for (const check of options.checks) {
+       results.push(await runCheck(current.repository.workerRoot, check, logRoot));
+       requireHead(current.cwd, options.expectedLeaderHead);
++      validateTarget(current.cwd, target);
+       requireHead(current.repository.workerRoot, options.expectedCommit);
+       if (managedAgents(current) !== agentsHash) fail('managed_agents_changed');
+       requireClean(current.cwd, null, getOmcRoot(current.cwd));
+@@ -396,6 +445,7 @@
+       || taskFingerprint(finalBinding.task) !== taskFingerprint(current.task)) fail('worker_or_task_changed_during_checks');
+     const verifiedAt = new Date();
+     const receipt: TaskVerificationReceipt = {
++      integrationTarget: target,
+       schemaVersion: 1, verificationId, teamName: options.teamName, taskId: options.taskId, workerName: options.workerName,
+       status: results.every(check => check.exitCode === 0 && !check.signal && !check.error && !check.timedOut) ? 'verified' : 'failed',
+       verifiedAt: verifiedAt.toISOString(), expiresAt: new Date(verifiedAt.getTime() + 86_400_000).toISOString(),
+@@ -419,7 +469,8 @@
+     validateFresh(cwd, receipt);
+     if (receipt.receiptDigest !== options.expectedReceiptDigest || receipt.commit !== options.reviewedCommit) fail('review_evidence_mismatch');
+     if (receipt.status !== 'verified') fail('checks_not_passed');
+-    const reviewer = binding(cwd, options.reviewerTeamName, options.reviewTaskId, options.reviewerWorkerName);
++    const reviewer = binding(options.reviewerCwd ?? cwd, options.reviewerTeamName, options.reviewTaskId, options.reviewerWorkerName);
++    if (reviewer.repository.commonGitDir !== receipt.repository.commonGitDir) fail('review_wrong_repository');
+     if (reviewer.workerIdentity.launchAttemptId === receipt.workerIdentity.launchAttemptId
+       || (options.reviewerTeamName === receipt.teamName && options.reviewTaskId === receipt.taskId)) fail('independent_reviewer_required');
+     requireHead(reviewer.repository.workerRoot, options.reviewedCommit);
+@@ -431,7 +482,7 @@
+     if (!structured.success) fail('structured_review_result_required');
+     if (structured.data.reviewedCommit !== options.reviewedCommit || structured.data.verdict !== options.verdict
+       || structured.data.summary !== options.summary) fail('review_result_mismatch');
+-    receipt.review = { reviewerTeamName: options.reviewerTeamName, reviewerWorkerName: options.reviewerWorkerName, reviewTaskId: options.reviewTaskId,
++    receipt.review = { reviewerCwd: reviewer.cwd, reviewerTeamName: options.reviewerTeamName, reviewerWorkerName: options.reviewerWorkerName, reviewTaskId: options.reviewTaskId,
+       reviewerIdentity: reviewer.workerIdentity,
+       reviewTaskFingerprint: taskFingerprint(reviewer.task), reviewedCommit: options.reviewedCommit, verdict: options.verdict,
+       summary: options.summary, reviewedAt: new Date().toISOString() };
+@@ -451,8 +502,10 @@
+     validateReview(cwd, receipt);
+     requireHead(cwd, options.expectedLeaderHead);
+     // Fast-forward preserves the tested tree. Diverged leaders must be rebased and reverified first.
+-    git(cwd, ['-c', 'core.hooksPath=/dev/null', 'merge', '--ff-only', '--no-edit', '--no-stat', receipt.commit]);
+-    requireHead(cwd, receipt.commit);
++    const target = receipt.integrationTarget ?? targetFor(cwd);
++    validateTarget(cwd, target);
++    git(target.cwd, ['-c', 'core.hooksPath=/dev/null', 'merge', '--ff-only', '--no-edit', '--no-stat', receipt.commit]);
++    validateTarget(cwd, target, receipt.commit);
+     receipt.status = 'integrated';
+     receipt.integration = { leaderHeadBefore: options.expectedLeaderHead, leaderHeadAfter: receipt.commit, integratedAt: new Date().toISOString() };
+     return persist({ cwd, teamName: options.teamName, taskId: options.taskId }, receipt);
+--- a/src/team/state/tasks.ts
++++ b/src/team/state/tasks.ts
+@@ -133,6 +133,21 @@
+   }
+
+   if (plan.skip_allowed_reason_required === true) {
++    // A read-only reviewer must preserve its exact JSON verdict for approval.
++    // Recognize that protocol without appending prose to the structured result.
++    if (task.role === 'code-reviewer' && task.requires_code_change === false) {
++      try {
++        const review = JSON.parse(result) as Record<string, unknown>;
++        if (review && Object.keys(review).sort().join(',') === 'kind,reviewedCommit,summary,verdict'
++          && review.kind === 'omc-code-review' && typeof review.reviewedCommit === 'string'
++          && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(review.reviewedCommit)
++          && ['approved', 'rejected'].includes(String(review.verdict))
++          && typeof review.summary === 'string' && review.summary.trim()) {
++          return { status: 'skipped', source: 'terminal_result',
++            detail: 'Read-only exact-commit review; supervised reviewer does not delegate nested implementation.', recorded_at: new Date().toISOString() };
++        }
++      } catch { /* ordinary text evidence is validated below */ }
++    }
+     const skipMatch = result.match(/^\s*Subagent skip reason:\s*(.+)$/im);
+     if (skipMatch?.[1]?.trim()) {
+       return { status: 'skipped', source: 'terminal_result', detail: skipMatch[1].trim(), recorded_at: new Date().toISOString() };
+--- a/src/team/__tests__/verification-receipts.test.ts
++++ b/src/team/__tests__/verification-receipts.test.ts
+@@ -413,3 +413,59 @@
+     expect(readTaskVerificationReceipt(cwd, teamName, '1')?.review).toBeUndefined();
+   });
+ });
++
++describe('supervised linked-baseline delivery', () => {
++  it.each([true, false])('integrates the owner branch from a detached baseline and independent review cwd (central state=%s)', async central => {
++    removeTeam(teamName);
++    if (!central) vi.stubEnv('OMC_STATE_DIR', '');
++    const owner = cwd;
++    const baseline = join(owner, '.omc', 'baselines', 'implementation-baseline');
++    const reviewCwd = join(owner, '.omc', 'baselines', 'review-baseline');
++    git(owner, 'worktree', 'add', '--detach', baseline, base);
++    cwd = baseline;
++    workerRoot = team(teamName, commit);
++    for (const root of [cwd, workerRoot]) json(join(root, '.omc/state/sessions/example/pre-tool-advisory-throttle.json'), { tick: 1 });
++    await expect(verifyTaskEvidence(input())).rejects.toThrow('integration_target_required_for_detached_baseline');
++    const receipt = await verifyTaskEvidence({ ...input(), integrationTarget: { cwd: owner, branch: 'refs/heads/main', expectedHead: base } });
++    git(owner, 'worktree', 'add', '--detach', reviewCwd, commit);
++    cwd = reviewCwd;
++    const reviewWorker = team('review', commit);
++    json(join(reviewWorker, '.omc/state/sessions/example/pre-tool-advisory-throttle.json'), { tick: 1 });
++    cwd = baseline;
++    const approved = await approveTaskEvidence({ cwd, teamName, taskId: '1', expectedReceiptDigest: receipt.receiptDigest,
++      reviewerCwd: reviewCwd, reviewerTeamName: 'review', reviewerWorkerName: 'worker-1', reviewTaskId: '1', reviewedCommit: commit,
++      verdict: 'approved', summary: reviewSummary });
++    expect(approved.review?.reviewerCwd).toBe(reviewCwd);
++    expect((await integrate(approved)).status).toBe('integrated');
++    expect(git(owner, 'rev-parse', 'HEAD')).toBe(commit);
++    expect(git(owner, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
++    expect(git(baseline, 'rev-parse', 'HEAD')).toBe(base);
++    expect(readTaskVerificationReceipt(cwd, teamName, '1')?.status).toBe('integrated');
++  });
++
++  it('rejects owner branch switching even when HEAD is unchanged', async () => {
++    const receipt = await verifyTaskEvidence(input());
++    team('review', commit);
++    const approved = await approve(receipt);
++    git(cwd, 'checkout', '-b', 'unapproved-target');
++    await expect(integrate(approved)).rejects.toThrow('integration_target_branch_changed');
++    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(base);
++  });
++
++  it('does not exempt tracked state changes or arbitrary untracked files as runtime output', async () => {
++    json(join(workerRoot, '.omc/state/test.json'), { owned: true });
++    expect((await verifyTaskEvidence(input())).status).toBe('verified');
++    writeFileSync(join(workerRoot, '.omc/unowned-source.txt'), 'unexpected');
++    await expect(verifyTaskEvidence(input())).rejects.toThrow('dirty_worktree');
++    rmSync(join(workerRoot, '.omc/unowned-source.txt'));
++    git(workerRoot, 'add', '.omc/state/test.json');
++    await expect(verifyTaskEvidence(input())).rejects.toThrow('dirty_worktree');
++  });
++
++  it('rejects an integration target from a different repository', async () => {
++    const other = join(fixture, 'other'); mkdirSync(other);
++    git(other, 'init', '--initial-branch=main');
++    await expect(verifyTaskEvidence({ ...input(), integrationTarget: { cwd: other, branch: 'refs/heads/main', expectedHead: base } }))
++      .rejects.toThrow('integration_target_wrong_repository');
++  });
++});
+--- a/src/team/__tests__/api-interop.compatibility.test.ts
++++ b/src/team/__tests__/api-interop.compatibility.test.ts
+@@ -47,6 +47,27 @@
+     if (previousOmcStateDir === undefined) delete process.env.OMC_STATE_DIR;
+     else process.env.OMC_STATE_DIR = previousOmcStateDir;
+     await rm(cwd, { recursive: true, force: true });
++  });
++
++  it.each(['code-reviewer', 'executor'])('structured review preserves JSON without exempting implementation delegation (%s)', async role => {
++    const taskPath = join(getOmcRoot(cwd), 'state', 'team', teamName, 'tasks', 'task-1.json');
++    await writeFile(taskPath, JSON.stringify({ id: '1', subject: 'Independent review', description: 'Read only', status: 'pending',
++      role, requires_code_change: false, created_at: new Date().toISOString(), version: 1,
++      delegation: { mode: 'auto', required_parallel_probe: true, skip_allowed_reason_required: true } }));
++    const claimed = await executeTeamApiOperation('claim-task', { team_name: teamName, task_id: '1', worker: 'worker-1' }, cwd);
++    expect(claimed.ok).toBe(true);
++    if (!claimed.ok) return;
++    const claim = claimed.data as { ok: boolean; claimToken: string };
++    expect(claim.ok).toBe(true);
++    const result = JSON.stringify({ kind: 'omc-code-review', reviewedCommit: 'a'.repeat(40), verdict: 'approved', summary: 'Reviewed exact diff.' });
++    const completed = await executeTeamApiOperation('transition-task-status', { team_name: teamName, task_id: '1',
++      from: 'in_progress', to: 'completed', claim_token: claim.claimToken, result }, cwd);
++    expect(completed.ok).toBe(true);
++    if (!completed.ok) return;
++    const data = completed.data as { ok: boolean; error?: string; task?: { result: string } };
++    expect(data.ok).toBe(role === 'code-reviewer');
++    if (role === 'code-reviewer') expect(data.task?.result).toBe(result);
++    else expect(data.error).toBe('missing_delegation_compliance_evidence');
+   });
+
+   it('reads legacy tasks/1.json and writes canonical task-1.json on claim', async () => {

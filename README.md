@@ -10,6 +10,8 @@ For distinct failure modes, the lead can register named falsifiers alongside the
 
 The machine still cannot judge whether a test captures your actual intent or detect every test-aware implementation. Review the diff and any cage refusals before integration. A contradictory fixed test uses OMC's existing audited amendment and remaining attempt budget. See the [contract and command examples](workflow/STEP_PROTOCOL.md), [integration review](REDLINE-INTEGRATION-2026-09-20.md), and [full restart handoff with recommended technical next steps](HANDOFF-2026-09-20-NATIVE-REDLINE.md#restart-here-in-a-few-days). Existing sessions keep their frozen runtime; new behavior takes effect only after the tested release is activated and a new session starts.
 
+Independent review uses a read-only `kind=review` step and preserves the exact structured verdict. Verification records the intended owner checkout and branch before approval, so integration advances that branch rather than a detached baseline. See the [September 21 repair and activation status](HANDOFF-2026-09-21-VERIFICATION-INTEGRATION.md) and [review/delivery protocol](workflow/STEP_PROTOCOL.md#independent-review-is-a-read-only-step).
+
 ## Everyday use
 
 Open a terminal in the project you want to work on and run `omc`. You don't need to work from the OMC source folder. On DigitalOcean, first connect with `ssh digitalocean`, then enter your project directory.

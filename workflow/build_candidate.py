@@ -35,6 +35,8 @@ SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
 PINNED = [
+    "src/team/verification-receipts.ts", "dist/team/verification-receipts.js",
+    "src/team/state/tasks.ts", "dist/team/state/tasks.js", "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
     "src/team/worker-launch-ack.ts", "dist/team/worker-launch-ack.js",
     "src/team/worker-bootstrap.ts", "src/team/team-ops.ts", "src/team/monitor.ts", "src/team/team-evidence-archive.ts",
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/recovery-reservation-claim.test.ts",
@@ -48,8 +50,9 @@ PINNED = [
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
 ]
-BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p]
+BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p and p not in {"src/team/verification-receipts.ts", "src/team/__tests__/verification-receipts.test.ts"}]
 VITEST = [
+    "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/__tests__/pair-startup.test.ts",
     "src/team/__tests__/tmux-session.test.ts",

@@ -6,7 +6,7 @@ The supplied `bin/omc-pair-runtime` path is `R` below. `R step OP --input '<JSON
 
 ## Lead setup
 
-Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. This gate supports **repository-only, mechanically checkable changes**; external effects require a separate workflow. It does not silently waive eligibility for a high profile. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
+Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. Implementation steps support **repository-only, mechanically checkable changes**; independent review has its own read-only kind described below, and external effects require a separate workflow. It does not silently waive eligibility for a high profile. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
 
 Before registration or team launch, run `R step preflight --input '{"workspace":"/absolute/git/root"}' --json` against the actual baseline. It reads Codex user-config trust and never changes it. An untrusted clone is rejected before consuming a worker attempt. A trust decision belongs to the user at that exact repository; do not answer the dialog with tmux or broadly trust temporary directories. For new work, prefer `git worktree add --detach /absolute/baseline HEAD` from an explicitly trusted repository. Preflight verifies the Git registration and backlink before using the main checkout trust; it never grants a new trust entry. Explicit distrust on the worktree still blocks. A separate clone does not inherit its parent or origin trust. Reuse the existing baseline and journal when resuming; creating a worktree is not a recovery escape. Keep the original journal and attempt history after any failure.
 
@@ -92,3 +92,37 @@ A lost native response leaves a durable pending intent. When its dispatcher has 
 The journal is SQLite with an append-only event history under the **native state directory's `pair-ledger/`**, alongside `team/`, outside team cleanup. Native leases remain authoritative. Use `step status` to resume; do not edit the database or lifecycle files.
 
 The tool cage is an early guardrail and the journal is a workflow gate, not protection against a malicious process with the same OS account. Encoded shell programs, later stdin and direct lifecycle edits are outside the cage's complete coverage. Arbitrary source code may detect a test harness. Review remains necessary. Role checking uses the normal OMC process environment. Repository-only eligibility and clean-baseline requirements are explicit limits. Independent final review and integration remain separate. A passing check proves only the tested behavior, not absence of all defects. Retain post-acceptance failures in the evaluation.
+
+## Independent review is a read-only step
+
+Register a clean linked review baseline checked out at the exact committed implementation. Do not register a fake implementation check or writable scope for a judgment:
+
+```json
+{"work_id":"review-import","kind":"review","workspace":"/absolute/review/worktree","reviewed_commit":"<full commit SHA>","brief":"Independently inspect the exact diff and verification evidence; report concrete findings.","rollback":"Read-only review; preserve findings.","external_effects":[]}
+```
+
+Launch `OMC_CODEX_WORKER_PROFILE=omc-review R team 1:codex:code-reviewer --no-decompose "<work_id and bounded review brief>"` asynchronously from that review baseline. Here `R` means the supplied runtime path, as above. The runtime marks the native review task `role=code-reviewer, requires_code_change=false`. Bind its actual worker cwd with `profile=omc-review`; observed effort must be xhigh. The normal claim, consult, decision, acknowledgement and lease rules still apply. Review does not exempt a task from native ownership.
+
+The reviewer's `step request` with `kind=step_ready` includes `result`:
+
+```json
+{"work_id":"review-import","revision":5,"kind":"step_ready","evidence":"Inspected the diff and verification receipt; findings follow.","result":{"kind":"omc-code-review","reviewedCommit":"<full registered commit SHA>","verdict":"approved","summary":"Specific review findings and any limits."}}
+```
+
+Use the actual current revision, not the illustrative number. `verdict` is `approved` or `rejected`. `step check` verifies the exact unchanged reviewed commit and the structured verdict; it does not independently validate the reviewer's judgment. Lead may finish a rejected review: the review task is complete but integration remains blocked. `step complete` preserves precisely this JSON as the native task result, without appending implementation prose. Changed source, commit or verdict invalidates the checked review. Reviews cannot amend implementation acceptance or escalate into implementation.
+
+## Verify, approve and integrate into the owner's branch
+
+Use `R verification verify|approve|integrate --input-file <json-file>` from the implementation team's baseline. Top-level `cwd` is supplied by the CLI, not the input file. Keep these input files outside the source checkout. Step completion alone does not approve integration. The lead owns committing an authorized accepted result; the worker must not bypass its no-commit rule.
+
+For `verify`, retain the existing fields `teamName`, `taskId`, `workerName`, `expectedCommit`, `expectedLeaderHead`, `expectedChangedFiles`, and `checks` (each `{id,argv,timeoutMs}`). Add `integrationTarget: {cwd,branch,expectedHead}` where `cwd` is the owner's checkout, `branch` is its full `refs/heads/...` name, and `expectedHead` is the same baseline SHA as `expectedLeaderHead`. An attached leader defaults to its current branch for backward compatibility. A detached leader requires an explicit integration target; OMC never guesses which owner branch to advance. Diverged branches must be reconciled and reverified rather than forced.
+
+For `approve`, use `teamName`, `taskId`, `expectedReceiptDigest`, `reviewerTeamName`, `reviewerWorkerName`, `reviewTaskId`, `reviewedCommit`, `verdict`, and `summary`. Supply `reviewerCwd` when the reviewer was launched from another clean linked baseline. Repository identity is the validated common Git directory, while each team's actual leader/worker paths and launch identity remain checked. The verdict/summary must match the native structured result exactly; the caller cannot manufacture approval prose.
+
+For `integrate`, use `teamName`, `taskId`, `expectedReceiptDigest`, and `expectedLeaderHead`. OMC rechecks receipt, review identity, source commit, owner target's registered worktree, current branch, expected HEAD and cleanliness under the repository lock, then fast-forwards the **recorded owner target**. The detached implementation baseline stays at its original HEAD. Receipt metadata records the target and resulting commit. Do not replace this operation with a manual merge after a gate refusal.
+
+Untracked local `.omc/state/` hook output is runtime metadata, including when state is otherwise centralized. Registered sibling baselines under `.omc/baselines/` are admitted as worktrees. Tracked changes, arbitrary untracked source and unexpected files remain dirty. Do not edit `.gitignore` or user settings just to bypass verification.
+
+### Compile checks requiring lead resources
+
+`step check` and `verification verify` already execute from the lead process, outside the worker's sandbox. Register the real compile/typecheck argv as acceptance or as a named falsifier; a static source check does not certify compilation. A project-specific pinned runner may read authorized dependencies such as an existing SDK, DerivedData or a gitignored secret file, but it must compile the bound candidate tree and report failure normally. Use explicit source/build paths and keep outputs out of the source tree. Do not run an unrelated owner HEAD and attach its success to the worker commit. There is no arbitrary alternate-cwd pass flag: an external build workspace needs an explicit, verifiable connection to the tested commit. Do not read or copy secrets into OMC evidence.

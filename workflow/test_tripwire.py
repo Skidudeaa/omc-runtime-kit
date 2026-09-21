@@ -165,6 +165,12 @@ class CageTests(unittest.TestCase):
         return cage.evaluate({'cwd': str(self.root), 'tool_name': tool, 'tool_input': payload},
                              self.steps, self.runtime, **kwargs)
 
+    def test_review_worker_reads_but_cannot_edit_its_checkout(self):
+        self.steps[0]['contract']['kind'] = 'review'
+        self.assertEqual(self.call('Bash', {'command':'cat src/main.py'}, worker=True), {})
+        self.assertTrue(self.call('Write', {'file_path':'src/new.py'}, worker=True))
+        self.assertTrue(self.call('Bash', {'command':'echo changed > src/new.py'}, worker=True))
+
     def test_quoted_bypass_is_denied(self):
         for cmd in ["git commit '--no-verify'", 'git -c core.hooksPath=/dev/null commit', 'git commit -n',
                     'TRIPWIRE_OVERRIDE=1 git commit']:

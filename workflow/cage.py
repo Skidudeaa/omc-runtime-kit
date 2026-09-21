@@ -71,7 +71,9 @@ def evaluate(data, steps, runtime, worker=False, journal_paths=()):
             return False
         if path.is_relative_to(runtime) or any(path == p or p.is_relative_to(path) or (p.is_dir() and path.is_relative_to(p)) for p in protected):
             return True
-        for root, _ in scopes:
+        for root, step in scopes:
+            if worker and step['contract'].get('kind') == 'review' and path.is_relative_to(root):
+                return True
             if path.is_relative_to(root) and str(path.relative_to(root)).startswith('tests/adversarial/') and path.exists():
                 return True
             if path.is_relative_to(root) and tripwire.infrastructure(str(path.relative_to(root))):
