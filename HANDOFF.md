@@ -1,6 +1,6 @@
 # Current OMC handoff
 
-Latest dispatch repair: [concurrent supervised Astra teams](HANDOFF-2026-09-21-CONCURRENT-TEAMS.md). A preserved failed team no longer serializes unrelated work. This includes the earlier delivery-chain and privacy refinements; consult its per-host rollout status before resuming.
+Current release: [concurrent supervised Astra teams](HANDOFF-2026-09-21-CONCURRENT-TEAMS.md) is active on **both Mac and DigitalOcean**, including the earlier delivery-chain and privacy refinements. Both installed checks passed. Start a new `omc` session normally. The dated staging statements below are historical; the latest handoff records current runtime paths and evidence archives.
 
 Latest repair: [September 21 supervised review and owner-branch integration](HANDOFF-2026-09-21-VERIFICATION-INTEGRATION.md). This supersedes the earlier claim that no reproduced defect remained: the old live test did not cover the delivery chain. The repair is staged pending the live-session activation boundary.
 

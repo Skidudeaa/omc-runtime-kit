@@ -1,5 +1,7 @@
 # September 21 repair: supervised review and owner-branch integration
 
+**Activation update:** this repair and its privacy refinement are included in the concurrent-team release now active on both hosts. See [current activation and evidence locations](HANDOFF-2026-09-21-CONCURRENT-TEAMS.md#rollout); the staged-only snapshots below are historical.
+
 The September 20 live trial proved acceptance, worker completion and shutdown. It did **not** prove the subsequent verify → independent review → approve → integrate chain. The Noctober incident exposed real compatibility gaps in that chain. This repair extends the same OMC ledger and native verification receipt; it does not introduce an alternate approval path.
 
 ## Incident and preserved evidence
