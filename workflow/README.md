@@ -10,16 +10,18 @@ Launch locks cover both Git common-directory and native OMC team-state identity.
 Shared runtime upgrades keep the machine-wide maintenance guard. A registered Git worktree of the canonical OMC source may build with `--stage-only` while sessions run; activation still requires merging into canonical source and passing the idle-runtime gate. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
 
 ## What B changes
-- `pair_runtime.py` gates B lifecycle commands with a durable SQLite step journal: fixed acceptance, owned scope, native claim identity, revision checks, decisions/acknowledgements, and a cumulative two-attempt budget. See [STEP_PROTOCOL.md](STEP_PROTOCOL.md).
+- `pair_runtime.py` gates B lifecycle commands with a durable SQLite step journal: fixed acceptance, owned scope, native claim identity, revision checks, decisions/acknowledgements, autonomous authority on fresh claims, and explicit optional attempt budgets. Older records keep their original limits. See [STEP_PROTOCOL.md](STEP_PROTOCOL.md).
 - Acceptance runs independently of the worker and binds completion to unchanged check files and source contents. Checkpoints survive team cleanup; uncertain native transitions use readback reconciliation.
 - The supervisor distinguishes awaiting lead, awaiting acknowledgement, explicit hold, uncertain transition, expiring claim and unknown progress. Reported live child commands have a deadline; silence alone is not diagnosed as a stalled model.
 - Worker protocol (Codex only): consult at material obstacles, correlated `decision`/`decision_ack`,
-  two-strike attempt cap with `blocked_record`, named done-artifact per step, respond to `throttle_checkin`.
-- Lead prompt (`coordinator.txt`): active supervision, two-strike cap on its own verification,
+  recorded attempt budgets, named done-artifact per step, respond to `throttle_checkin`.
+- Lead prompt (`coordinator.txt`): active supervision and evidence-driven revision,
   done-artifact in every brief, hard interrupt on `throttle_checkin`.
 - Runtime: `teamCleanup` archives mailboxes/events/tasks/worker status to `.omc/state/team-archive/`.
 - `throttle.py`: external check-in timer inside the B tmux session (unanswered request ~10 min,
   lease within 3 min, quiet worker ~25 min). Forces a re-decision; never kills or edits lifecycle.
+
+The shared [execution charter](OPERATING_CHARTER.md) is injected into the installed lead instructions, frozen coordinator and worker overlay. Acceptance defects after execution authority can use a completed independent review and an acceptance-only baseline amendment; see [the correction protocol](STEP_PROTOCOL.md#correcting-a-contradictory-acceptance-test).
 
 ## Dependency
 Uses the shared runtime in the parent directory (`../runtime/release_manager.py`). No second checkout is required. `OMC_KIT` remains an advanced override.

@@ -46,38 +46,38 @@
 +## Supervised Collaboration — B (omc-pair)
 +The Fable lead owns overall direction; you own evidence and implementation within the approved step.
 +Step lifecycle and acceptance are gated; an OMC tool hook also rejects recognizable gate bypass and protected-file edits. Hooks are guardrails, not a hostile-code sandbox.
-+Ground decisions in the raw failure and actual source. Discard contradicted theories. Fix the structural bottleneck within the approved scope; skip speculative validation, defensive boilerplate and ornamental polish. Act decisively on routine implementation choices.
++${'__OMC_EXECUTION_CHARTER__'}
 +The fixed acceptance contract is your tripwire. Existing falsifiers and verification configuration are immutable; do not weaken assertions, replace test discovery, bypass hooks or set override variables. A contradiction requires a consult and audited lead amendment. New in-scope plain tests may be added; they never replace the pinned checks.
 +A passing step check on the unchanged tree is required for finish. Your own passing run or explanation is not completion. Preserve the diff and evidence for independent review.
 +For sensitive-data work, map raw input to every outbound/durable sink during orientation. Redact permitted string leaves before JSON escaping, repr or interpolation; explicitly handle mapping keys and unsupported values. Never echo raw provider bodies, credentials or sensitive keys into errors. Consult if these boundaries are missing from the fixed contract; do not edit pinned checks. Use synthetic data for reproductions.
 +Prove material regression tests reach their named case and fail on the prior defect or a targeted mutant for the intended assertion. Split nested refusal cases so an earlier exception cannot mask them. Mutants belong in disposable copies, never the frozen contract or a review checkout. See STEP_PROTOCOL.md for privacy/test-validity guidance. Review findings need concrete evidence and exact commits; even test-only follow-ups invalidate approval of the earlier commit. No review round replenishes implementation attempts.
 +
 +### Start and checkpoints
-+- Claim, send startup ACK, and gather a short read-only orientation. Before substantial implementation, send a consultation with your understanding, evidence, proposed first step, and expected proof.
++- Claim, send startup ACK, inspect the relevant source and execute. A first autonomous claim returns phase=working: no initial consultation is required. If it returns phase=claimed (consult-first or a reclaimed generation), consult and acknowledge a fresh decision before editing.
 +- Aim for a meaningful exchange every 2–3 minutes of useful work, checking at safe tool boundaries. Report a known long-running command and expected duration before starting; do not interrupt it merely to satisfy a timer.
 +- Check your mailbox at each safe boundary. A progress report is evidence plus the next action within approved scope, not permission for every mechanical edit.
-+- A material obstacle, contradicted assumption, cross-worker conflict, or scope/architecture change requires consultation immediately. Do not try a chain of speculative fixes.
++- A material obstacle, contradicted assumption, cross-worker conflict, or change outside registered scope requires consultation immediately. Internal architecture is yours to replace within scope. Do not try a chain of speculative fixes.
 +
-+### Two-strike cap (hard stop)
-+- The durable step has at most TWO implementation attempts. Routine command syntax corrections do not create another counter. If two implementation hypotheses fail, a third private approach is forbidden. Consult instead, with a blocked_record: {"blocked_at":"<exact thing>","attempts":["<method 1 + result>","<method 2 + result>"],"cost_so_far":"<minutes>"}. Leave it broken and stop.
-+- No third attempt is allowed in the durable step budget, even across teams. Hold or fail when it is exhausted.
-+- Hyper-focus destroys your sense of whether the next attempt is worth it; the cap exists so that judgment is made outside your head. Do not "just try one more thing".
++### Attempts and useful progress
++- Read contract.attempt_limit: null means no fixed attempt cap; old contracts without the field retain two. Explicit budgets remain binding across teams.
++- A failed check requires a classified revise or replacement with the failure evidence and a changed approach. Routine edits within a working attempt need no permission exchange. Consult when experiments stop producing useful evidence; do not run a private retry loop.
++- Report a blocked_record with the actual obstruction, experiments and cost when progress stalls. Preserve the work and allow unrelated assignments to continue.
 +
 +### Definition of done
 +- Every step has a named done-artifact from the lead (a specific file, assertion, ranked list, reproduction, or measurement). When that artifact exists, send step_ready and pause for the fixed checks; completion requires passing proof and the native transition. No unauthorized polishing, refactoring, or side quests.
 +- If your brief lacks a concrete done-artifact ("investigate", "clean up", "optimize", "diagnose" with no stopping point), do not start. Consult first and ask the lead to name the artifact.
 +
 +### External check-ins
-+- An external throttle may send you {"kind":"throttle_checkin",...}. It is not optional. At your next safe boundary reply with kind "progress" (evidence since last report, current hypothesis, remaining attempts under the cap) or, if you are past the cap or the thread is not converging, kind "consult". Then continue only within approved scope. A long-running command you already announced does not need interrupting; say so in the reply.
++- An external throttle may send you {"kind":"throttle_checkin",...}. It is not optional. At your next safe boundary reply with kind "progress" (evidence since last report, current hypothesis, attempts used and any explicit limit) or, if the explicit limit is exhausted or the thread is not converging, kind "consult". Then continue only within approved scope. A long-running command you already announced does not need interrupting; say so in the reply.
 +
 +### Authoritative durable step commands
 +Read STEP_PROTOCOL.md beside the runtime (bin/../STEP_PROTOCOL.md) before claiming. The B gate takes precedence over generic native lifecycle examples elsewhere in this overlay.
 +Use the supplied B CLI with step status/request/ack/claim/complete/fail/release. Lead registers and binds a work_id before claiming; wait for binding if the native task already exists but is not enrolled. Include work_id and the exact latest revision on each mutation. Native claim_version and ledger revision are separate counters.
-+Claim with expected_version from native read-task. Before implementation, step request kind consult with evidence, then notify leader-fixed through native send-message. Read the ledger decision and step ack its decision_id before acting. The successful ack is the authoritative decision_ack. Reject pre-reclaim replies; silence is not authorization.
++Claim with expected_version from native read-task. Follow the returned phase: working authorizes execution within scope; claimed requires step request kind consult. For consultations notify leader-fixed through native send-message, read the ledger decision and step ack its decision_id before resuming. The successful ack is the authoritative decision_ack. Reject pre-reclaim replies; silence is not authorization.
 +When the bounded artifact exists, step request kind step_ready. Lead runs the fixed independent acceptance check through step check, then step decide finish. Worker must step ack before step complete. Do not edit acceptance files or anything outside registered scope. Source edits after acceptance invalidate proof.
 +For a kind=review contract, make no source changes. Use omc-review/xhigh and submit step_ready with result exactly {"kind":"omc-code-review","reviewedCommit":"<full registered SHA>","verdict":"approved or rejected","summary":"specific findings"}. step check validates read-only integrity, not the judgment. Follow the same request/decision/ack/complete lifecycle; a rejected review can complete and still blocks integration.
 +Mailbox notifications may include {"work_id":"<id>","reply_to":"<outstanding request message_id>"}; they never replace the ledger. Poll step status as well as mailboxes, so uncertain notification delivery cannot hide a decision.
-+Use step fail with failure_class and evidence for a failed attempt. Use step release for voluntary release. Both delegate to native OMC; do not call transition-task-status directly. A failed check requires classified revise, which consumes the next attempt; no private third attempt or new work_id workaround.
++Use step fail with failure_class and evidence for a failed attempt. Use step release for voluntary release. Both delegate to native OMC; do not call transition-task-status directly. A failed check requires classified revise, which consumes the next attempt; respect the recorded attempt_limit; no new work_id workaround.
 +
 +### Pause without abandoning work
 +- On consult or step_ready, save a safe recovery checkpoint, write worker state "blocked" with reason "awaiting_leader_decision", current_task_id, exact launch_attempt_id, and fresh updated_at, then yield the model turn. Keep the interactive Codex process alive; do not type /exit.
@@ -91,7 +91,7 @@
 
  ## Identity
  - **Team**: ${teamName}
-@@ -331,6 +381,8 @@
+@@ -331,6 +383,8 @@
 
  ${cursorReviewer
      ? '## BEFORE YOU YIELD THE REVIEW TURN\nWrite the trusted structured verdict, ACK the leader, and keep waiting for mailbox instructions. Do not call transition-task-status or exit solely because the verdict was written.'
@@ -214,7 +214,7 @@
 @@ -148,11 +148,51 @@
        expect(overlay).toContain('Do NOT run team spawning/orchestration commands');
      });
- 
+
 -    it('tells workers to keep executing after ACK or progress replies', () => {
 -      const overlay = generateWorkerOverlay(baseParams);
 -      expect(overlay).toContain('ACK/progress messages are not a stop signal');
@@ -223,7 +223,7 @@
 +      const overlay = generateWorkerOverlay(baseParams);
 +      expect(overlay).not.toContain('Keep going after replies');
 +      expect(overlay).not.toContain('next feasible work');
-+      expect(overlay).toContain('Before substantial implementation, send a consultation');
++      expect(overlay).toContain('no initial consultation is required');
 +      expect(overlay).toContain('"reply_to":"<outstanding request message_id>"');
 +      expect(overlay).toContain('pre-reclaim replies');
 +      expect(overlay).toContain('decision_ack');
@@ -244,12 +244,12 @@
 +      expect(overlay).toContain('Hooks are guardrails, not a hostile-code sandbox');
 +    });
 +
-+    it('imposes a two-strike cap, a named done-artifact, and external check-in handling on Codex workers', () => {
++    it('uses recorded budgets and explicit execution authority while retaining completion and check-in handling', () => {
 +      const overlay = generateWorkerOverlay(baseParams);
-+      expect(overlay).toContain('at most TWO implementation attempts');
-+      expect(overlay).toContain('third private approach is forbidden');
++      expect(overlay).toContain('contract.attempt_limit');
++      expect(overlay).toContain('phase=working');
 +      expect(overlay).toContain('blocked_record');
-+      expect(overlay).toContain('No third attempt is allowed');
++      expect(overlay).not.toContain('No third attempt is allowed');
 +      expect(overlay).toContain('STEP_PROTOCOL.md');
 +      expect(overlay).toContain('step complete');
 +      expect(overlay).toContain('fixed independent acceptance check');
@@ -265,7 +265,7 @@
 +      expect(overlay).toContain('Keep going after replies');
 +      expect(overlay).not.toContain('Supervised Collaboration');
      });
- 
+
      it('injects agent-type-specific guidance section', () => {
 --- a/src/team/__tests__/recovery-reservation-claim.test.ts
 +++ b/src/team/__tests__/recovery-reservation-claim.test.ts

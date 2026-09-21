@@ -313,7 +313,7 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         raise ValueError("OMC routing configuration must be an object")
     add("routing.jsonc", "routing-config", release.encoded(deep_merge(routing, read_json(ROOT / "config/omc-routing.json"))), 0o600)
     instructions = layout.home / ".claude/CLAUDE.md"
-    add("CLAUDE.md", "claude-instructions", merge_instructions(instructions.read_text() if instructions.exists() else "", (ROOT / "config/coordinator.md").read_text()).encode(), 0o644)
+    add("CLAUDE.md", "claude-instructions", merge_instructions(instructions.read_text() if instructions.exists() else "", ((ROOT / "workflow/OPERATING_CHARTER.md").read_text() + "\n" + (ROOT / "config/coordinator.md").read_text())).encode(), 0o644)
     codex_instructions = layout.home / ".codex/AGENTS.md"
     add("AGENTS.md", "codex-instructions", merge_instructions(codex_instructions.read_text() if codex_instructions.exists() else "", (ROOT / "config/codex-boundary.md").read_text()).encode(), 0o644)
     launcher = None

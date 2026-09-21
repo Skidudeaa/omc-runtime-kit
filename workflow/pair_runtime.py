@@ -406,6 +406,12 @@ class Ledger:
         require(datetime.fromisoformat(claim["leased_until"].replace("Z", "+00:00")) > datetime.now(timezone.utc), "native claim expired; use recovery")
         return task
 
+    def require_attempt(self, s):
+        # Historical trials keep their original budget. New mandates carry an
+        # explicit limit or no numerical cap; every retry still needs a lead decision.
+        limit = s['contract'].get('attempt_limit', 2)
+        require(limit is None or s['attempt'] < limit, 'attempt budget exhausted')
+
     def workspace(self, s):
         return Path(s.get("binding", {}).get("workspace", s["contract"]["workspace"]))
 
@@ -448,8 +454,7 @@ class Ledger:
     def amend_contract(self, s, args):
         self.actor(leader=True)
         require(s['contract'].get('kind') != 'review', 'read-only reviews do not amend implementation acceptance')
-        require(s['phase'] == 'failed' and s['attempt'] == 1 and not s.get('amendments'),
-                'one contract amendment is allowed after the first failed attempt only')
+        require(s['phase'] == 'failed', 'contract correction requires a failed, closed attempt')
         require(s.get('failure', {}).get('class') == 'ambiguity', 'amendment requires an acceptance ambiguity')
         require(args.get('reason') and args.get('rollback'), 'reviewed correction reason and rollback required')
         old = s['contract']
@@ -462,21 +467,20 @@ class Ledger:
         require(record.get('label') == 'fail' and record.get('step', {}).get('contract') == old
                 and record['step'].get('binding') == s['binding']
                 and record['step'].get('attempt') == s['attempt'], 'failure checkpoint differs')
-        require(record.get('head') == old['baseline'],
-                'checkpoint does not prove the original HEAD; historical evidence needs separate recovery review')
-        require(not (checkpoint / 'tracked.patch').read_bytes(), 'worker edited tracked files before amendment')
+        require(record.get('head'), 'checkpoint has no saved HEAD; preserve historical evidence')
+        implemented = (old.get('execution_mode') == 'autonomous'
+                       or bool((checkpoint / 'tracked.patch').read_bytes()) or record['head'] != old['baseline'])
         for path in (checkpoint / 'untracked').rglob('*'):
             if path.is_file():
                 name = str(path.relative_to(checkpoint / 'untracked'))
-                require(digest(path.read_bytes()) == s.get('scaffolding', {}).get(name),
-                        'worker created files before amendment')
-        # A prior checkpoint with edits also makes the correction ineligible.
+                implemented |= digest(path.read_bytes()) != s.get('scaffolding', {}).get(name)
+        # Prior execution authority requires independent correction review.
         for row in self.db.execute('SELECT body FROM events WHERE work_id=?', (s['work_id'],)):
             past = json.loads(row[0])
             if (past.get('decision') or {}).get('decision') in {'continue', 'revise', 'finish'} or past.get('proof'):
-                raise GateError('implementation or acceptance was already authorized; amendment is not eligible')
+                implemented = True
         closure = self.native.closed_attempt(s)
-        root = Path(old['workspace']).resolve(strict=True)
+        root = Path(args.get('workspace') or old['workspace']).resolve(strict=True)
         require(git(root, 'rev-parse', '--show-toplevel').decode().strip() == str(root), 'workspace must be Git root')
         require(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip() == old['repository'],
                 'corrected baseline is outside the original repository')
@@ -489,17 +493,41 @@ class Ledger:
         hashes = {p: file_hash(root, p) for p in old['acceptance_hashes']}
         for path, expected in old['acceptance_hashes'].items():
             require(digest(git(root, 'show', old['baseline'] + ':' + path)) == expected, 'original acceptance provenance differs')
-        s['amendments'] = [{'at': stamp(), 'reason': args['reason'], 'previous_contract': old,
-                            'checkpoint': str(checkpoint), 'closure': closure, 'baseline': baseline}]
-        s['contract'] = {**old, 'baseline': baseline, 'acceptance_hashes': hashes, 'rollback': args['rollback']}
+        review_evidence = None
+        if implemented or s.get('amendments') or s['attempt'] != 1:
+            require(args.get('review_work_id'), 'implemented or repeated correction requires independent review_work_id')
+            review = self.read(args['review_work_id'])
+            require(review['phase'] == 'completed' and review['contract'].get('kind') == 'review', 'correction review is not completed')
+            require(review['contract']['repository'] == old['repository'] and review['contract']['reviewed_commit'] == baseline,
+                    'correction review must cover the exact corrected baseline in this repository')
+            result = validate_review_result(review.get('review_result'), baseline)
+            require(result['verdict'] == 'approved' and (review.get('proof') or {}).get('ok') is True,
+                    'correction review did not approve')
+            require(review['proof'].get('review_result_digest') == digest(json.dumps(result, sort_keys=True).encode()),
+                    'correction review verdict changed')
+            require(review['binding']['team'] != s['binding']['team'] and review['process'] != s['process'],
+                    'correction requires an independent reviewer launch')
+            require(args.get('evidence'), 'correction needs the concrete false-positive or missing-behavior evidence')
+            review_evidence = {k: review[k] for k in ('work_id', 'revision', 'binding', 'process', 'proof', 'review_result')}
+        amendment = {'at': stamp(), 'reason': args['reason'], 'evidence': args.get('evidence'), 'previous_contract': old,
+                     'checkpoint': str(checkpoint), 'closure': closure, 'baseline': baseline, 'review': review_evidence}
+        s['amendments'] = [*s.get('amendments', []), amendment]
+        s['contract'] = {**old, 'workspace': str(root), 'baseline': baseline, 'acceptance_hashes': hashes, 'rollback': args['rollback']}
         if old.get('tripwire'):
             updated = dict(old['tripwire'])
             updated['protected_hashes'] = {**updated['protected_hashes'], **hashes}
             tripwire.verify(root, updated)
+            snapshot = self.root / 'evidence' / s['work_id'] / ('contract-' + uuid.uuid4().hex)
+            for name in updated['protected_hashes']:
+                target = snapshot / 'inputs' / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((root / name).read_bytes())
+            updated['snapshot'] = str(snapshot)
             s['contract']['tripwire'] = updated
+            (snapshot / 'contract.json').write_text(json.dumps(s['contract'], indent=2) + '\n')
         s.update(proof=None, request=None, decision=None)
         # Keep failed phase, binding, failure, attempt and every event. Normal
-        # replacement binding consumes attempt two and requires fresh decisions.
+        # replacement binding consumes the next attempt under the retained limit.
 
     def register(self, args):
         self.actor(leader=True)
@@ -524,6 +552,11 @@ class Ledger:
         require(args.get("brief") and args.get("rollback"), "brief and rollback procedure required")
         require(args.get("external_effects") == [], "this gate supports repository-only reversible steps; external effects require a separate workflow")
         contract = {k: args[k] for k in ("brief", "rollback", "external_effects")}
+        mode = args.get('execution_mode', 'autonomous')
+        require(mode in {'autonomous', 'consult-first'}, 'unsupported execution_mode')
+        limit = args.get('attempt_limit')
+        require(limit is None or (type(limit) is int and limit >= 1), 'attempt_limit must be a positive integer or null')
+        contract.update(execution_mode=mode, attempt_limit=limit)
         contract.update(kind=kind, acceptance_argv=argv)
         contract.update(workspace=str(root), scope=scope, baseline=git(root, "rev-parse", "HEAD").decode().strip(),
                         repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
@@ -568,7 +601,7 @@ class Ledger:
             elif op == "bind":
                 self.actor(leader=True)
                 require(s["phase"] in {"registered", "failed"}, "step already bound or completed")
-                require(s["attempt"] < 2, "two-attempt budget exhausted")
+                self.require_attempt(s)
                 if s["phase"] == "failed":
                     require(s.get("process") and self.native.stopped(s["process"]), "old worker still live or identity unknown")
                     require(args.get("recovery"), "rollback or retained-partial-change evidence required")
@@ -605,7 +638,8 @@ class Ledger:
                 s["phase"] = "failed"
             elif op == "adopt":
                 self.actor(leader=True)
-                require(s.get("binding") and s["phase"] != "completed" and s["attempt"] < 2, "no recoverable attempt budget")
+                require(s.get("binding") and s["phase"] != "completed", "no recoverable binding")
+                self.require_attempt(s)
                 require(s.get("process") and self.native.stopped(s["process"]), "old worker still live")
                 require(args.get("recovery") and args.get("failure_class") in CLASSES, "recovery evidence and failure classification required")
                 b = dict(s["binding"], worker=args["worker"], profile=args["profile"])
@@ -689,7 +723,7 @@ class Ledger:
                     if choice == "finish":
                         self.valid_proof(s)
                     if choice == "revise":
-                        require(s["attempt"] < 2, "two-attempt budget exhausted; hold or fail")
+                        self.require_attempt(s)
                         require(args.get("failure_class") in CLASSES and args.get("recovery"), "retry needs failure classification and recovery evidence")
                         s["history"].append({"attempt": s["attempt"], "failure_class": args["failure_class"], "reason": args["reason"], "recovery": args["recovery"], "checkpoint": s["checkpoint"], "proof": s.get("proof")})
                         s["attempt"] += 1
@@ -763,7 +797,11 @@ class Ledger:
             # Only accept the one generation following the recorded expected version.
             require(task["status"] == "in_progress" and task["version"] == pending["args"]["expected_version"] + 1
                     and claim.get("owner") == s["binding"]["worker"], "uncertain claim; native readback does not match intent")
-            s.update(claim={"version": task["version"], "token_hash": digest(claim["token"].encode())}, phase="claimed", request=None, decision=None, proof=None)
+            # Only the initial registered dispatch grants immediate execution.
+            # Released/recovered claim generations still need a fresh consultation.
+            authorized = s['phase'] == 'bound' and s['contract'].get('execution_mode') == 'autonomous'
+            s.update(claim={"version": task["version"], "token_hash": digest(claim["token"].encode())},
+                     phase="working" if authorized else "claimed", request=None, decision=None, proof=None)
         else:
             status = "pending" if pending["operation"] == "release-task-claim" else pending["args"]["to"]
             require(task["status"] == status and not task.get("claim"), "uncertain transition; native readback does not match intent")

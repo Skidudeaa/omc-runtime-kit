@@ -136,7 +136,7 @@ class ThrottleTests(unittest.TestCase):
         self.assertEqual(body["kind"], "throttle_checkin")
         self.assertEqual(body["trigger"], "leader_pending")
         self.assertEqual(body["request_message_id"], "req-1")
-        self.assertIn("do not start a third", body["text"])
+        self.assertIn("recorded budget", body["text"])
 
 
 if __name__ == "__main__":

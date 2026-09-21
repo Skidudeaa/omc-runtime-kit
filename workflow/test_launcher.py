@@ -216,6 +216,10 @@ class LauncherTests(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text("const PAIR_CLI = '__OMC_PAIR_RUNTIME__';\nconst PAIR_RUNTIME_PATH = '__OMC_PAIR_RUNTIME_PATH__';")
             (candidate / "coordinator.txt").write_text("CURRENT EFFORT POLICY")
+            (candidate / "OPERATING_CHARTER.md").write_text("SHARED EXECUTION CHARTER")
+            worker = candidate / "src/team/worker-bootstrap.ts"
+            worker.parent.mkdir(parents=True)
+            worker.write_text("const charter = '__OMC_EXECUTION_CHARTER__';")
             for name in ("team", "autopilot"):
                 for base in (baseline, candidate):
                     path = base / "skill-bodies" / name / "SKILL.md"
@@ -233,6 +237,8 @@ class LauncherTests(unittest.TestCase):
             for name in ("team", "autopilot"):
                 text = (candidate / "skill-bodies" / name / "SKILL.md").read_text()
                 self.assertIn("CURRENT EFFORT POLICY", text)
+                self.assertIn("SHARED EXECUTION CHARTER", text)
+                self.assertIn("SHARED EXECUTION CHARTER", worker.read_text())
                 self.assertTrue(text.endswith("ORIGINAL BODY"))
 
     def test_trial_requires_verified_effective_profiles(self):

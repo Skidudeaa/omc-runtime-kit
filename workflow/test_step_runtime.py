@@ -91,6 +91,7 @@ class StepTests(unittest.TestCase):
 
     def register(self, **extra):
         return self.ledger.execute('register', {'work_id': 'fix-answer', 'workspace': str(self.repo), 'scope': ['main.py'],
+            'execution_mode': 'consult-first', 'attempt_limit': 2,
             'acceptance_files': ['accept.py'], 'acceptance_argv': [sys.executable, '-B', 'accept.py'],
             'brief': 'Return the requested answer', 'rollback': 'restore main.py from HEAD', 'external_effects': [], **extra})
 
@@ -163,7 +164,7 @@ class StepTests(unittest.TestCase):
         self.call('bind', team='replacement', task='1', worker='worker-1', profile='omc-pair',
                   workspace=str(self.repo), recovery='original implementation unchanged; corrected acceptance committed')
         self.assertEqual(self.ledger.read('fix-answer')['attempt'], 2)
-        with self.assertRaisesRegex(GateError, 'first failed attempt'):
+        with self.assertRaisesRegex(GateError, 'failed, closed attempt'):
             self.call('amend-contract', **args)
 
     def test_amendment_rejects_live_worker_and_stale_revision_without_mutation(self):
@@ -181,7 +182,7 @@ class StepTests(unittest.TestCase):
         old = self.ledger.read('fix-answer')
         checkpoint = Path(old['checkpoint'])
         (checkpoint / 'tracked.patch').write_text('implementation changed')
-        with self.assertRaisesRegex(GateError, 'worker edited'):
+        with self.assertRaisesRegex(GateError, 'independent review_work_id'):
             self.call('amend-contract', **args)
         (checkpoint / 'tracked.patch').write_bytes(b'')
         record = json.loads((checkpoint / 'record.json').read_text())
@@ -206,16 +207,16 @@ class StepTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, 'leader operation'):
             self.call('amend-contract', as_worker=True, **args)
         self.call('amend-contract', **args)
-        with self.assertRaisesRegex(GateError, 'one contract amendment'):
+        with self.assertRaisesRegex(GateError, 'failure checkpoint differs'):
             self.call('amend-contract', **args)
 
-    def test_amendment_rejects_prior_implementation_authorization(self):
+    def test_amendment_rejects_unreviewed_baseline_after_authorization(self):
         self.claimed()
         self.request('consult')
         self.decide('continue')
         self.ack()
         self.call('fail', as_worker=True, failure_class='ambiguity', evidence='invalid check found after editing was authorized')
-        with self.assertRaisesRegex(GateError, 'already authorized'):
+        with self.assertRaisesRegex(GateError, 'reviewed baseline differs'):
             self.call('amend-contract', baseline='unused', reason='correct check', rollback='restore')
 
     def test_amendment_rejects_untracked_implementation(self):
@@ -223,7 +224,7 @@ class StepTests(unittest.TestCase):
         checkpoint = Path(self.ledger.read('fix-answer')['checkpoint'])
         (checkpoint / 'untracked').mkdir(exist_ok=True)
         (checkpoint / 'untracked/new.py').write_text('answer = 43')
-        with self.assertRaisesRegex(GateError, 'worker created files'):
+        with self.assertRaisesRegex(GateError, 'independent review_work_id'):
             self.call('amend-contract', **args)
 
     def test_stopped_team_cannot_acquire_a_binding(self):

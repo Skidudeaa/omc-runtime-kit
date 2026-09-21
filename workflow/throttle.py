@@ -215,14 +215,14 @@ def render(finding: Finding) -> str:
         text = (f"Worker {d['worker']} has waited {d['waited_minutes']} min on its {d['request_kind']} "
                 f"(task {d['task_id']}, step {d['step_id']}, message {d['request_message_id']}). "
                 "Stop your current thread at the next tool boundary and send a correlated decision or an explicit hold. "
-                "Two verification attempts is the cap; do not start a third.")
+                "Use the recorded budget and evidence; do not leave useful work waiting on repeated private experiments.")
     elif finding.kind == "lease_warning":
         text = (f"Lease for task {d['task_id']} (worker {d['worker']}) expires at {d['leased_until']} "
                 f"({d['minutes_left']} min). Its {d['request_kind']} {d['request_message_id']} is still unanswered. "
                 "Decide now or tell the worker to checkpoint and release; do not let it expire silently.")
     else:
         text = (f"No message from you for {d['quiet_minutes']} min while working on task {d['task_id']}. "
-                "At your next safe boundary send progress (evidence, hypothesis, attempts used under the two-strike cap) "
+                "At your next safe boundary send progress (evidence, hypothesis, attempts used and any explicit budget) "
                 "or consult if the thread is not converging. An announced long-running command may continue; say so.")
     return json.dumps({"kind": "throttle_checkin", "trigger": finding.kind, **d, "text": text})
 

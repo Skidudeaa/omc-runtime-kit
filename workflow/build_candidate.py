@@ -47,7 +47,7 @@ PINNED = [
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
     "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
-    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "python_runtime.py", "STEP_PROTOCOL.md",
+    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "python_runtime.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
@@ -123,7 +123,15 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
     if text.count("__OMC_PAIR_PYTHON__") != 1:
         raise ValueError("Candidate wrapper lacks its Python build parameter")
     wrapper.write_text(text.replace("__OMC_PAIR_PYTHON__", shlex.quote(select_python())))
-    prompt = (candidate / "coordinator.txt").read_text()
+    charter = (candidate / "OPERATING_CHARTER.md").read_text()
+    worker = candidate / "src/team/worker-bootstrap.ts"
+    worker_text = worker.read_text()
+    marker = "'__OMC_EXECUTION_CHARTER__'"
+    if worker_text.count(marker) != 1:
+        raise ValueError("Candidate worker lacks its unique charter parameter")
+    worker.write_text(worker_text.replace(marker, json.dumps(charter)))
+    prompt = charter + "\n" + (candidate / "coordinator.txt").read_text()
+    (candidate / "coordinator.txt").write_text(prompt)
     for name in ("team", "autopilot"):
         relative = Path("skill-bodies") / name / "SKILL.md"
         original = (baseline / relative).read_text()
@@ -209,7 +217,7 @@ def build(args) -> int:
     restore_kit_source(candidate)
     shutil.copyfile(KIT / "runtime/observer_session.py", candidate / "observer_session.py")
     shutil.copyfile(KIT / "runtime/python_runtime.py", candidate / "python_runtime.py")
-    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md"):
+    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
         shutil.copyfile(HERE / name, candidate / name)
     run(["git", "apply", "--check", str(HERE / "runtime.patch")], candidate)
     run(["git", "apply", str(HERE / "runtime.patch")], candidate)
