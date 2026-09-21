@@ -1,6 +1,6 @@
 # Current OMC handoff
 
-Latest integration: [native Redline charter, tripwire and Fable/Astra cage](HANDOFF-2026-09-20-NATIVE-REDLINE.md). The Mac release is active; the droplet release is staged while existing sessions remain open.
+Start here when resuming: [full native Redline handoff and ordered technical next steps](HANDOFF-2026-09-20-NATIVE-REDLINE.md#restart-here-in-a-few-days). It includes exact host paths, preserved evidence, rollout commands, a recurrence test matrix, implementation map and copy/paste restart prompt. The Mac release is active; the droplet release is staged while existing sessions remain open. Recheck live state before acting on this dated snapshot.
 
 Latest repair: [gitlink acceptance fixed and active on Mac; staged on DigitalOcean](HANDOFF-2026-09-20-GITLINK-ACCEPTANCE.md). This supersedes the earlier Mac activation path and documents the exact existing baseline that is now trusted.
 
