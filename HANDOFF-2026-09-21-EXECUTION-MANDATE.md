@@ -1,5 +1,18 @@
 # OMC execution authority and acceptance recovery — September 21
 
+## Latest activation: prompt consistency correction
+
+Follow-up commit `967eec8` fixes a stale sentence in the deployed coordinator that still called two attempts a hard budget. The preceding cleanup claim was too broad: the runtime had the new behavior, but one lead instruction contradicted it. The sentence now delegates to the registered contract's budget. Two unused skill-prompt patch blocks (128 lines) were removed; `finalize_candidate` already generates both overlays from the canonical coordinator. A direct rendered-output comparison confirmed no other instruction change from removing those blocks.
+
+This correction is committed, pushed and active on **both hosts**. The active paths below supersede the initial rollout paths later in this document:
+
+- Mac: `/Users/thomasamosson/.local/share/omc-runtime-kit/runtimes/20260921-043814-aa76e577/candidate`.
+- DigitalOcean: `/root/.local/share/omc-runtime-kit/runtimes/20260921-043843-aef1b370/candidate`.
+
+Both native builds passed all 362 tests across 16 suites and TypeScript compilation. Both installed checks passed; deployment proof verifies source identity, candidate hashes, the generated worker charter and removal of the contradictory lead sentence from the coordinator and both skill overlays. Logs and proof: `~/.local/share/omc-runtime-kit/deployment-evidence/charter-consistency-20260921/` on each host. The first Mac activation refused a live runtime-owner PID; a later inspection found no blocker, and activation then succeeded without killing a process or bypassing the maintenance gate. Its refusal log is retained as `activation-first-attempt.log`.
+
+Assessment boundary: the runtime now permits immediate execution and audited correction, but still requires fixed, mechanically checkable implementation assignments. That restriction can bias the lead toward prematurely narrow tasks. There is no live evidence yet that the revised charter reliably produces ambitious alternatives or reduces decision-wait time. The next real task should assess that behavior; passing instruction/build checks does not establish it.
+
 ## What changed
 
 The prior workflow required an initial consultation/continue/ack exchange even when the lead had already assigned the work, imposed two attempts on everything, and refused to correct a bad acceptance check after implementation had been authorized. Global instructions also retained a two-worker cap after the native single-team lock had been removed. These restrictions caused useful work to wait or become permanently stranded.
