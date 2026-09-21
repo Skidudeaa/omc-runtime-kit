@@ -49,6 +49,21 @@ The live worker also reported a persisted startup ACK with uncertain notificatio
 
 Suite/build logs and hash indexes are retained under `~/.local/share/omc-pair/evaluations/verification-incident-20260921/` on each host. Publication starts at `4b6cb4a` on `codex/verification-flow`; subsequent documentation commits do not alter candidate source identity. Canonical source/selected runtimes remain unchanged while user sessions are open.
 
+## September 21 refinement: privacy in the first contract
+
+The user supplied a report of six independent review rounds on a sensitive-data adapter. Its reported recurring cause was redaction after JSON escaping or `repr()`, and several regression tests passed without reaching the case they claimed to cover. The report distinguishes an approved implementation commit from an unreviewed test-only tip. These are user-reported findings; this OMC refinement does not independently verify that product's tests, API calls, review artifacts or ledger eligibility, and does not merge or alter its code.
+
+The lead prompt, compiled worker bootstrap and STEP_PROTOCOL now carry the same requirements: map actual privacy boundaries before registration, redact permitted leaves before serialization, define key/type policy, avoid unsafe error echoes, use synthetic sink-level falsifiers, and prove material tests fail for their intended reason. Review guidance records concrete findings and cost, directs recurring findings toward their shared cause, and preserves exact-commit approval and existing attempt limits. The README explains the behavior in everyday terms. There is no second gate, automatic output redactor or expanded amendment permission.
+
+The latest staging record below supersedes the earlier candidate paths for source that includes this refinement. Existing sessions retain their frozen runtimes. Native build/test success verifies packaging and existing runtime regressions; it does not establish that agents will always follow the new guidance or that the reported application is safe.
+
+Latest staged manifests (September 21):
+
+- Mac: `/Users/thomasamosson/.local/share/omc-runtime-kit/runtimes/20260921-014113-888570fd/candidate.json`.
+- DigitalOcean: `/root/.local/share/omc-runtime-kit/runtimes/20260921-014109-13857dae/candidate.json`.
+
+Both builds exited 0 and passed all 273 native tests after compiling. The workflow suite ran 141 tests on each host: Mac passed with 5 platform skips; Linux passed without skips. Logs and their hash index are under `~/.local/share/omc-pair/evaluations/privacy-protocol-20260921/` on each host. At 01:42 CDT both hosts still had OMC sessions, and the Mac had a node worker. The user expects sessions to finish shortly; that is not permission to terminate them. Recheck the maintenance boundary before activation. Earlier live reviewer proof applies to the prior prompt revision; this refinement has no new live behavioral proof.
+
 ## Remaining limits and next steps
 
 - Run a live entire delivery cycle after activation, including independent review and owner-branch integration. The earlier acceptance-only live result cannot substitute for this proof.

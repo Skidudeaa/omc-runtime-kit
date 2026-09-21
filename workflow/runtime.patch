@@ -38,7 +38,7 @@
      ].join('\n');
 
    return `# Team Worker Protocol
-@@ -253,6 +259,50 @@
+@@ -253,6 +259,52 @@
  - While a task is claimed, publish an authenticated checkpoint before a risky operation, before handoff, and before stopping: \`${checkpointTaskCommand}\`.
  - The resume payload must describe a completed safe boundary and the exact next action; never include credentials or future recovery IDs.
  - Checkpoint publication is worker guidance only. Recovery activation is enforced by the runtime wrapper, not by prompt compliance.
@@ -49,6 +49,8 @@
 +Ground decisions in the raw failure and actual source. Discard contradicted theories. Fix the structural bottleneck within the approved scope; skip speculative validation, defensive boilerplate and ornamental polish. Act decisively on routine implementation choices.
 +The fixed acceptance contract is your tripwire. Existing falsifiers and verification configuration are immutable; do not weaken assertions, replace test discovery, bypass hooks or set override variables. A contradiction requires a consult and audited lead amendment. New in-scope plain tests may be added; they never replace the pinned checks.
 +A passing step check on the unchanged tree is required for finish. Your own passing run or explanation is not completion. Preserve the diff and evidence for independent review.
++For sensitive-data work, map raw input to every outbound/durable sink during orientation. Redact permitted string leaves before JSON escaping, repr or interpolation; explicitly handle mapping keys and unsupported values. Never echo raw provider bodies, credentials or sensitive keys into errors. Consult if these boundaries are missing from the fixed contract; do not edit pinned checks. Use synthetic data for reproductions.
++Prove material regression tests reach their named case and fail on the prior defect or a targeted mutant for the intended assertion. Split nested refusal cases so an earlier exception cannot mask them. Mutants belong in disposable copies, never the frozen contract or a review checkout. See STEP_PROTOCOL.md for privacy/test-validity guidance. Review findings need concrete evidence and exact commits; even test-only follow-ups invalidate approval of the earlier commit. No review round replenishes implementation attempts.
 +
 +### Start and checkpoints
 +- Claim, send startup ACK, and gather a short read-only orientation. Before substantial implementation, send a consultation with your understanding, evidence, proposed first step, and expected proof.

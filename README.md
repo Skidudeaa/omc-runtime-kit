@@ -12,6 +12,8 @@ The machine still cannot judge whether a test captures your actual intent or det
 
 Independent review uses a read-only `kind=review` step and preserves the exact structured verdict. Verification records the intended owner checkout and branch before approval, so integration advances that branch rather than a detached baseline. See the [September 21 repair and activation status](HANDOFF-2026-09-21-VERIFICATION-INTEGRATION.md) and [review/delivery protocol](workflow/STEP_PROTOCOL.md#independent-review-is-a-read-only-step).
 
+For sensitive-data work, OMC's lead and worker instructions now put redaction **before serialization** in the first acceptance design. Tests must reach the case they claim to cover and catch the prior defect or a targeted mutant. Review records track exact commits, concrete findings and cost; even a test-only follow-up needs review of its new commit. These are [planning and review requirements](workflow/STEP_PROTOCOL.md#privacy-boundaries-and-test-validity), not an automatic redactor or an extra gate. They take effect with the next activated runtime and new session on each host.
+
 ## Everyday use
 
 Open a terminal in the project you want to work on and run `omc`. You don't need to work from the OMC source folder. On DigitalOcean, first connect with `ssh digitalocean`, then enter your project directory.
