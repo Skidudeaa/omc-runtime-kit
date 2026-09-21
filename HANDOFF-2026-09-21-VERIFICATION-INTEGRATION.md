@@ -26,7 +26,7 @@ The canonical command schemas and sequence are in [STEP_PROTOCOL.md](workflow/ST
 
 Mac: 141 workflow tests (5 platform skips), 94 shared-runtime tests (1 skip), and 273 native tests passed. Linux: 141 workflow tests, 94 shared-runtime tests (2 platform skips), and 273 native tests passed. Native coverage now includes verification-receipts and API compatibility suites that the previous candidate build did not run.
 
-The new full-chain regression uses real Git linked worktrees, a detached implementation baseline, a separate review baseline, an owner branch, no `.omc/` gitignore, and both local and centralized state configurations. It verifies approval and integration put the owner branch at the implementation commit while leaving the baseline unchanged. These native tests use controlled task/provider fixtures, not live model judgment. A separate live reviewer probe is recorded below when complete.
+The new full-chain regression uses real Git linked worktrees, a detached implementation baseline, a separate review baseline, an owner branch, no `.omc/` gitignore, and both local and centralized state configurations. It verifies approval and integration put the owner branch at the implementation commit while leaving the baseline unchanged. These native tests use controlled task/provider fixtures, not live model judgment. A separate live reviewer probe also passed; its evidence is recorded below.
 
 The installer build now takes verification source/tests from the checksum-verified vendor archive rather than requiring those newly covered files to exist in an older Linux plugin cache. Candidate source, compiled modules and tests remain hash-pinned. The first Linux staging failure identified that packaging assumption; it did not alter the active runtime.
 
@@ -38,6 +38,16 @@ Prepared candidates:
 At investigation time the Mac still selected `20260920-175203-44e98301`, with Noctober session `omc-pair-decb4183d3-20260920-212438-29e11d` open. The droplet still selected `20260920-144028-f7182239`, canonical source `efc4929`, with two open user sessions (including a node worker). Do not overwrite either live runtime or assume a lead pane is idle. Source repair worktrees are `/Users/thomasamosson/jan25/omc-verification-flow` and `/root/jan25/omc-verification-flow`; the publication branch is `codex/verification-flow`.
 
 Before activation, recheck all user sessions and native claims. Wait for work to finish, or obtain explicit authorization for any interruption, preserving evidence before native shutdown. Then fast-forward canonical source to the reviewed published repair, run `python3 kit.py install --project <canonical-source>`, activate that host's staged manifest with `python3 workflow/build_candidate.py --activate-staged <manifest>`, and run `omc --check`. The maintenance gate and source/hash checks remain mandatory. New sessions pick up the repair; existing sessions keep their frozen candidate.
+
+## Live review proof
+
+The Mac live Fable/Astra trial completed in 348.3 seconds on attempt 1, ledger revision 14, with actual `omc-review/xhigh` effort. The intentionally broken fixture received an honest `rejected` verdict. Read-only integrity passed; the archived native task result parses to exactly the ledger's four-field review object. The native claim closed, the original worker process exited, and the evaluation tmux session disappeared. Zero cage refusals were logged. The task record was correctly archived during clean shutdown; querying the removed live team after shutdown is not the evidence source.
+
+Evidence: `/Users/thomasamosson/.local/share/omc-pair/evaluations/review-live-20260921-004752-9f685c/durability-omc-review/`, especially `lifecycle-proof.json`, `lead.jsonl`, `terminal-evidence.jsonl`, and the task archive identified in the proof. `harness.py` preserves the exact probe harness. An initial temporary-harness import failure happened before any worker launched; its diagnostic is retained in `harness-startup-failure.json`. It was corrected by giving the standalone harness its explicit workflow import path, not by changing OMC permissions.
+
+The live worker also reported a persisted startup ACK with uncertain notification and briefly stale worker-status text; the authoritative ledger advanced correctly and lead-to-worker notifications succeeded. This is a remaining transport/status concern, not proof that every mailbox path is repaired.
+
+Suite/build logs and hash indexes are retained under `~/.local/share/omc-pair/evaluations/verification-incident-20260921/` on each host. Publication starts at `4b6cb4a` on `codex/verification-flow`; subsequent documentation commits do not alter candidate source identity. Canonical source/selected runtimes remain unchanged while user sessions are open.
 
 ## Remaining limits and next steps
 
