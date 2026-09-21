@@ -1,6 +1,8 @@
 # Current OMC handoff
 
-Current release: [concurrent supervised Astra teams](HANDOFF-2026-09-21-CONCURRENT-TEAMS.md) is active on **both Mac and DigitalOcean**, including the earlier delivery-chain and privacy refinements. Both installed checks passed. Start a new `omc` session normally. The dated staging statements below are historical; the latest handoff records current runtime paths and evidence archives.
+Latest work: [execution authority and recovery from bad acceptance](HANDOFF-2026-09-21-EXECUTION-MANDATE.md). This supersedes the earlier two-attempt and pre-implementation-only correction guidance. See that handoff for current activation evidence and limits.
+
+Current release: [execution authority and acceptance recovery](HANDOFF-2026-09-21-EXECUTION-MANDATE.md) is active on **both Mac and DigitalOcean**, including concurrent teams and the earlier delivery/privacy repairs. Both installed checks passed. Start a new `omc` session normally. The dated statements below are historical; use the latest handoff for runtime paths and evidence.
 
 Latest repair: [September 21 supervised review and owner-branch integration](HANDOFF-2026-09-21-VERIFICATION-INTEGRATION.md). This supersedes the earlier claim that no reproduced defect remained: the old live test did not cover the delivery chain. The repair is staged pending the live-session activation boundary.
 

@@ -1,5 +1,7 @@
 # Consolidated source — 2026-09-18
 
+Current behavior and activation: [execution authority and acceptance recovery](../HANDOFF-2026-09-21-EXECUTION-MANDATE.md). The older two-strike/mandatory-orientation notes below are historical; existing ledgers retain their original limits, while new registrations use the current STEP_PROTOCOL.
+
 This component now lives under `~/jan25/omc/workflow`. `omc` launches it by default; `omc --legacy` is the old fallback. The active installation transaction and migration record are in `../HANDOFF.md` and `../MIGRATION.md`. Historical paths and transactions below are retained as evidence.
 
 # Active overhaul — 2026-09-18
