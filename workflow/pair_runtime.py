@@ -360,6 +360,7 @@ class Ledger:
         CREATE TABLE IF NOT EXISTS steps (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, work_id TEXT, revision INTEGER, at TEXT, operation TEXT, body TEXT);
         CREATE TABLE IF NOT EXISTS bindings (team TEXT, task TEXT, work_id TEXT, PRIMARY KEY(team,task));
+        CREATE INDEX IF NOT EXISTS events_work_seq ON events(work_id, seq);
         """)
 
     @contextmanager
@@ -556,7 +557,9 @@ class Ledger:
         require(mode in {'autonomous', 'consult-first'}, 'unsupported execution_mode')
         limit = args.get('attempt_limit')
         require(limit is None or (type(limit) is int and limit >= 1), 'attempt_limit must be a positive integer or null')
-        contract.update(execution_mode=mode, attempt_limit=limit)
+        objective = args.get('objective', args['brief'])
+        require(isinstance(objective, str) and bool(objective.strip()), 'objective must be nonempty text')
+        contract.update(execution_mode=mode, attempt_limit=limit, objective=objective)
         contract.update(kind=kind, acceptance_argv=argv)
         contract.update(workspace=str(root), scope=scope, baseline=git(root, "rev-parse", "HEAD").decode().strip(),
                         repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
@@ -692,20 +695,30 @@ class Ledger:
                     s.update(phase="awaiting_lead", request={"id": uuid.uuid4().hex, "kind": args["kind"], "evidence": args["evidence"], "at": stamp()}, decision=None, proof=None)
                     s["checkpoint"] = self.checkpoint(s, args["kind"])
                 elif op == "progress":
-                    self.actor(s)
-                    require(args.get("evidence"), "progress evidence required")
-                    s["progress"] = {"evidence": args["evidence"], "at": stamp()}
-                    s["activity"] = None
-                    if args.get("command_pid"):
-                        pid = int(args["command_pid"])
-                        resolved = process_observer.request("resolve", pid=pid)
-                        if resolved is not None:
-                            pid = resolved["data"]
-                        seconds = int(args.get("expected_seconds", 300))
-                        require(1 <= seconds <= 900 and descendant(pid, s["process"]["pid"]), "command must belong to the bound worker and have a bounded duration")
-                        identity = process_identity(pid)
-                        require(identity is not None, "reported command is not live")
-                        s["activity"] = {"pid": pid, "started": identity, "expected_until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()}
+                    if not os.environ.get("OMC_TEAM_WORKER"):
+                        self.actor(leader=True)
+                        require(args.get("evidence") and args.get("next_action"), "direction assessment needs evidence and next_action")
+                        require(not args.get("command_pid"), "only the worker can report its live command")
+                        s["assessment"] = {"evidence": args["evidence"], "next_action": args["next_action"],
+                                           "through_revision": s["revision"], "at": stamp()}
+                        # Nonblocking lead review: preserve worker progress, activity,
+                        # claim, attempt, phase and any outstanding decision.
+                        op = "assess"
+                    else:
+                        self.actor(s)
+                        require(args.get("evidence"), "progress evidence required")
+                        s["progress"] = {"evidence": args["evidence"], "at": stamp()}
+                        s["activity"] = None
+                        if args.get("command_pid"):
+                            pid = int(args["command_pid"])
+                            resolved = process_observer.request("resolve", pid=pid)
+                            if resolved is not None:
+                                pid = resolved["data"]
+                            seconds = int(args.get("expected_seconds", 300))
+                            require(1 <= seconds <= 900 and descendant(pid, s["process"]["pid"]), "command must belong to the bound worker and have a bounded duration")
+                            identity = process_identity(pid)
+                            require(identity is not None, "reported command is not live")
+                            s["activity"] = {"pid": pid, "started": identity, "expected_until": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()}
                 elif op == "check":
                     self.actor(leader=True)
                     require(s["phase"] == "awaiting_lead" and s["request"]["kind"] == "step_ready", "acceptance requires step_ready")

@@ -15,7 +15,7 @@ Register before workers edit:
 On Linux, preflight also requires the live session observer. Its identity is carried by `OMC_PAIR_OBSERVER_SESSION`, independently of the launch, baseline, and worker directories. Keep this variable intact; do not copy old project observer markers or point the worker at an arbitrary directory. Registration, team dispatch, and binding recheck readiness. Workers receive access only to the session's validated private mailbox in addition to their normal workspace/team/ledger roots. macOS retains its existing process helper.
 
 ```json
-{"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[]}
+{"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"objective":"Imported events must appear once, in the order received.","brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[]}
 ```
 
 ### Execution authority and budgets
@@ -59,7 +59,21 @@ For notifications the native send-message schema is `{"team_name":"team-name","f
 5. When implemented, worker sends `step request` with `kind:"step_ready"` and evidence, then pauses. Lead reads the diff and runs `step check`. This runs the fixed acceptance argv, saves output and duration, rejects changed check files/out-of-scope changes, and fingerprints the entire nonignored source tree before and after. It must not be run by a worker.
 6. On passing proof, lead calls `step decide` with `decision:"finish"`; worker calls `step ack`, then `step complete`. Completion rechecks acceptance hashes, native lease, and the exact source fingerprint. Any intervening source change invalidates acceptance. From accepted state the worker may request step_ready again for a fresh check.
 
-`step progress` records evidence without changing a decision. An optional command_pid with expected_seconds (1..900) records a live descendant of the bound worker; the supervisor distinguishes this observable command from unknown progress and alerts if it exceeds the declared duration. It cannot infer productive thinking from process liveness.
+`step progress` from the worker records evidence without changing a decision. Describe what was learned and the next useful experiment, using the existing evidence field; do not add a report for every edit. An optional command_pid with expected_seconds (1..900) records a live descendant of the bound worker; the supervisor distinguishes this observable command from unknown progress and alerts if it exceeds the declared duration. It cannot infer productive thinking from process liveness.
+
+### Direction supervision without another completion gate
+
+Registration accepts an optional `objective` naming the user's outcome beyond this particular assignment; it defaults to brief for compatibility. It remains part of the preserved contract. The throttle reads the last 12 relevant events for the current native claim generation. It asks the lead to review direction after three identical worker evidence reports, three identical continue/revise instructions, or two failed checks with the same source fingerprint, exit results and output hashes. These are observable repetition signals, **not diagnoses of wasted work or attempt limits**. Different evidence does not trigger these signals merely because work takes a long time. An announced live command is handled by the existing deadline check. Terminal tasks and old claim generations are excluded.
+
+The existing throttle_checkin carries `trigger:"direction_review"`, objective, assignment, cited revisions and a bounded recent evidence trail. Workers continue normally. The lead reads the actual evidence, considers whether repeated sampling is intentional and whether the approach still advances the objective, then records its judgment with the existing progress command:
+
+```sh
+R step progress --input '{"work_id":"fix-import","revision":12,"evidence":"The repeated sample is intentional: measuring nondeterminism requires the same input. New observations are in the captured output files.","next_action":"Continue the current sample, then compare the distribution against the objective."}' --json
+```
+
+Use the actual current revision. A leader progress entry is stored as an `assess` event and advances the review window through the evidence considered. It preserves worker progress/activity, phase, claim, attempt and outstanding decision; it cannot grant new authority, clear failed proof or replace a required acknowledgement. A worker cannot record a lead assessment. If a different approach or pause is needed, request a safe-boundary consultation and use the existing decide/ack path. Unrelated work keeps running. Notices use the existing delivery and rate limiting; uncertain sends are not blindly resent.
+
+The monitor compares recorded facts, not private reasoning or semantic truth. Paraphrased repetition and irrelevant work with fresh-looking reports may escape it. The lead still evaluates mission relevance, and workers should challenge the lead's direction with concrete contrary evidence. A leader assessment is retained judgment, not proof that the judgment was right. Never manufacture novelty merely to avoid a notice.
 
 `step fail` requires `failure_class` and `evidence`, records a checkpoint and uses the native failed transition. `step release` checkpoints and uses native release-task-claim; it does not renew the lease or reset attempts. The original worker can reclaim with a new expected_version and must get a new decision. Checkpoints and heartbeats do not renew the 15-minute lease.
 

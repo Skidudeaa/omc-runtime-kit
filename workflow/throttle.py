@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""External check-in timer for an omc-pair (B) session.
+"""Evidence and liveness check-ins for an omc-pair session.
 
-Hyper-focus removes an agent's ability to judge whether the next attempt is
-worth it, so the stop decision is moved outside the agent: this process watches
-durable team state and injects a `throttle_checkin` mailbox message when
+Watch durable team state and inject a `throttle_checkin` mailbox message when
 
   * a worker consult/step_ready has waited too long for a leader decision,
   * a blocked worker's claim lease is close to expiry with no decision, or
-  * a working worker has gone quiet with no message for too long.
+  * a working worker has gone quiet with no message for too long, or
+  * recorded reports, failed checks or lead instructions repeat unchanged.
+
+Repetition is a cue for judgment, not proof of wasted work. Time, complexity
+and failed-attempt counts never establish loss of direction by themselves.
 
 It never edits task lifecycle, never resends uncertain messages, and never
 kills anything. It exits when the B tmux session it belongs to disappears.
@@ -15,6 +17,7 @@ kills anything. It exits when the B tmux session it belongs to disappears.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -77,10 +80,76 @@ def ledger_steps(team_root: Path) -> list[dict]:
         return []
     connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)
     try:
-        return [json.loads(row[0]) for row in connection.execute("SELECT body FROM steps")
-                if json.loads(row[0]).get("binding", {}).get("team") == team_root.name]
+        steps = [json.loads(row[0]) for row in connection.execute("SELECT body FROM steps")]
+        steps = [s for s in steps if s.get("binding", {}).get("team") == team_root.name]
+        for step in steps:
+            step["_recent"] = []
+            through = (step.get("assessment") or {}).get("through_revision", 0)
+            rows = connection.execute("""SELECT operation, revision, at, body FROM events
+                WHERE work_id=? AND revision>? AND operation IN ('progress','decide','check-result')
+                ORDER BY seq DESC LIMIT 12""", (step["work_id"], through))
+            for operation, revision, at, body in rows:
+                event = json.loads(body)
+                if event.get("binding") != step.get("binding") or event.get("claim") != step.get("claim"):
+                    continue  # Do not attribute an old owner/generation's activity to this worker.
+                step["_recent"].append({"operation": operation, "revision": revision, "at": at,
+                                        **{k: event.get(k) for k in ("progress", "decision", "proof")}})
+            step["_recent"].reverse()
+        return steps
     finally:
         connection.close()
+
+
+def direction_review(team_root: Path, step: dict) -> Finding | None:
+    """Surface observable repetition for the lead; never diagnose semantic drift."""
+    recent = step.get("_recent", [])
+    signals = []
+    for operation, count, reason in (("progress", 3, "repeated_worker_report"),
+                                     ("decide", 3, "repeated_lead_direction"),
+                                     ("check-result", 2, "unchanged_failed_check")):
+        events = [e for e in recent if e["operation"] == operation][-count:]
+        if len(events) != count:
+            continue
+        signatures = []
+        for event in events:
+            if operation == "progress":
+                signature = " ".join(str((event.get("progress") or {}).get("evidence", "")).split())
+            elif operation == "decide":
+                decision = event.get("decision") or {}
+                signature = ([decision.get(k) for k in ("decision", "reason", "next_action", "expected_proof")]
+                             if decision.get("decision") in {"continue", "revise"} else None)
+            else:
+                proof = event.get("proof") or {}
+                signature = ([proof.get("tree"), proof.get("returncode"),
+                              [(c.get("name"), c.get("returncode"), c.get("output_sha256")) for c in proof.get("checks", [])]]
+                             if proof.get("ok") is False and proof.get("unchanged") is True and proof.get("tree")
+                             and proof.get("checks") and all(c.get("output_sha256") for c in proof["checks"]) else None)
+            signatures.append(signature)
+        if signatures[0] and all(s == signatures[0] for s in signatures):
+            signals.append({"reason": reason, "revisions": [e["revision"] for e in events],
+                            "fingerprint": hashlib.sha256(json.dumps(signatures[0], sort_keys=True).encode()).hexdigest()})
+    if not signals:
+        return None
+    def clip(value):
+        return str(value or "")[:1200]
+    trail = []
+    for event in recent[-8:]:
+        item = {k: event[k] for k in ("operation", "revision", "at")}
+        if event["operation"] == "progress":
+            item["evidence"] = clip((event.get("progress") or {}).get("evidence"))
+        elif event["operation"] == "decide":
+            item.update({k: clip((event.get("decision") or {}).get(k)) for k in ("reason", "next_action")})
+        else:
+            item.update({k: (event.get("proof") or {}).get(k) for k in ("ok", "returncode", "tree", "output")})
+        trail.append(item)
+    identity = [step.get("claim"), (step.get("assessment") or {}).get("through_revision"),
+                [(s["reason"], s["fingerprint"]) for s in signals]]
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return Finding("direction_review", team_root.name, LEADER, f"direction:{step['work_id']}:{key}", {
+        "work_id": step["work_id"], "revision": step["revision"], "worker": step["binding"]["worker"],
+        "task_id": step["binding"]["task"], "objective": clip(step["contract"].get("objective", step["contract"]["brief"])),
+        "assignment": clip(step["contract"]["brief"]), "signals": signals, "recent_evidence": trail,
+        "journal": str(team_root.parent.parent / "pair-ledger/steps.sqlite3"), "automatic_pause": False})
 
 
 def evaluate_steps(team_root: Path, now: datetime, steps: list[dict]) -> list[Finding]:
@@ -97,6 +166,7 @@ def evaluate_steps(team_root: Path, now: datetime, steps: list[dict]) -> list[Fi
         reason = None
         since = parse_ts(step.get("updated_at")) or now
         age = now - since
+        active_command = step.get("activity") and process_identity(step["activity"]["pid"]) == step["activity"]["started"]
         if step.get("pending") and age >= timedelta(minutes=2):
             reason = "transition_pending" if step["pending"]["operation"] != "check" else "acceptance_running_or_interrupted"
         elif phase == "awaiting_lead" and now - parse_ts(step["request"]["at"]) >= LEADER_WAIT:
@@ -105,7 +175,7 @@ def evaluate_steps(team_root: Path, now: datetime, steps: list[dict]) -> list[Fi
             reason = "awaiting_ack"
         elif phase == "held" and age >= LEADER_WAIT:
             reason = "held"
-        elif phase == "working" and step.get("activity") and process_identity(step["activity"]["pid"]) == step["activity"]["started"]:
+        elif phase == "working" and active_command:
             if now > parse_ts(step["activity"]["expected_until"]):
                 reason = "command_overdue"
         elif phase in {"working", "claimed"} and age >= WORKER_QUIET:
@@ -118,6 +188,12 @@ def evaluate_steps(team_root: Path, now: datetime, steps: list[dict]) -> list[Fi
             findings.append(Finding("step_attention", team_root.name, LEADER,
                                     f"step-lease:{step['work_id']}:{lease.isoformat()}",
                                     {**detail, "reason": "claim_expired" if lease <= now else "claim_expiring", "leased_until": lease.isoformat()}))
+        # Lifecycle/lease issues take priority. An announced live command is
+        # already an observable activity; do not re-label it as repetition.
+        if phase in {"working", "awaiting_lead"} and not step.get("pending") and not active_command and (not lease or lease > now):
+            review = direction_review(team_root, step)
+            if review:
+                findings.append(review)
     return findings
 
 
@@ -207,7 +283,15 @@ def evaluate(team_root: Path, now: datetime) -> list[Finding]:
 
 def render(finding: Finding) -> str:
     d = finding.detail
-    if finding.kind == "step_attention":
+    if finding.kind == "direction_review":
+        text = ("Review direction against the objective and attached evidence, including your own instructions. "
+                "These are repeated records, not a verdict that the work is wasted. Check whether the repetition is an intentional "
+                "experiment, whether anything new was learned, and whether the current route still advances the objective. "
+                "Continue a useful deep experiment; cut an irrelevant pursuit or change a contradicted approach. "
+                "Record your evidence and next_action with leader step progress. That records an assessment only: "
+                "to change or pause worker execution, use the existing correlated consult/decide/ack path. "
+                "No worker was paused and no attempt was consumed by this notice.")
+    elif finding.kind == "step_attention":
         text = (f"Step {d['work_id']} attempt {d['attempt']} needs attention: {d['reason']}. "
                 "Read step status and native claim state before acting. Resolve the recorded request, acknowledgement, "
                 "or transition; do not infer a dead or stalled worker from silence. A native pending intent must be reconciled, not replayed.")

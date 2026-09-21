@@ -12,7 +12,7 @@ Shared runtime upgrades keep the machine-wide maintenance guard. A registered Gi
 ## What B changes
 - `pair_runtime.py` gates B lifecycle commands with a durable SQLite step journal: fixed acceptance, owned scope, native claim identity, revision checks, decisions/acknowledgements, autonomous authority on fresh claims, and explicit optional attempt budgets. Older records keep their original limits. See [STEP_PROTOCOL.md](STEP_PROTOCOL.md).
 - Acceptance runs independently of the worker and binds completion to unchanged check files and source contents. Checkpoints survive team cleanup; uncertain native transitions use readback reconciliation.
-- The supervisor distinguishes awaiting lead, awaiting acknowledgement, explicit hold, uncertain transition, expiring claim and unknown progress. Reported live child commands have a deadline; silence alone is not diagnosed as a stalled model.
+- The supervisor distinguishes awaiting lead, awaiting acknowledgement, explicit hold, uncertain transition, expiring claim and unknown progress. It also surfaces repeated evidence, unchanged failed checks and repeated lead directions with the objective and recent ledger events. These nonblocking notices request judgment; they do not fail work or consume attempts. Reported live child commands have a deadline; silence alone is not diagnosed as a stalled model.
 - Worker protocol (Codex only): consult at material obstacles, correlated `decision`/`decision_ack`,
   recorded attempt budgets, named done-artifact per step, respond to `throttle_checkin`.
 - Lead prompt (`coordinator.txt`): active supervision and evidence-driven revision,
