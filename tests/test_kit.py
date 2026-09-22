@@ -259,6 +259,53 @@ class KitTests(unittest.TestCase):
                     "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):
                     self.assertEqual(kit.context()["legacyEntry"], str(saved))
 
+    def test_omc_entry_runs_active_candidate_frozen_source_not_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            entry = home / "omc"
+            entry.write_text(kit.launcher_entry(sys.executable, home))
+            entry.chmod(0o755)
+            frozen = home / "candidate/kit/workflow/launcher.py"
+            frozen.parent.mkdir(parents=True)
+            frozen.write_text("import sys; print('frozen', *sys.argv[1:])\n")
+            manifest = home / ".local/share/omc-pair/candidate.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"root": str(home / "candidate")}))
+            result = subprocess.run([str(entry), "task with spaces", "--check"], capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), "frozen task with spaces --check")
+            # A candidate built before snapshots keeps using the checkout launcher.
+            frozen.unlink()
+            result = subprocess.run([str(entry), "--help"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("omc [task text]", result.stdout)
+            self.assertEqual(kit.pinned_interpreters(entry), [sys.executable, sys.executable])
+
+    def test_reinstall_keeps_installed_launcher_python_unless_switched_explicitly(self) -> None:
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entry = root / "omc"
+            entry.write_text("reviewed Linux launcher")
+            pinned["platforms"]["linux-x86_64"]["omc_entry_sha256"] = kit.release.sha256(entry.read_bytes())
+            launcher = root / ".local/bin/omc"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text('#!/bin/sh\nexec /pinned/bin/python3.12 /kit/workflow/launcher.py "$@"\n')
+            layout = SimpleNamespace(home=root, npm=root / "npm/oh-my-claude-sisyphus")
+            versions = ["2.1.276 (Claude Code)", "codex-cli 0.155.1", "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]
+            with mock.patch.object(kit.sys, "platform", "linux"), \
+                 mock.patch.object(kit.platform, "machine", return_value="x86_64"), \
+                 mock.patch.object(kit.release, "production_layout", return_value=layout), \
+                 mock.patch.object(kit, "read_json", side_effect=lambda _: copy.deepcopy(pinned)), \
+                 mock.patch.object(kit.shutil, "which", side_effect=lambda name: str(entry)), \
+                 mock.patch.object(kit, "select_python", side_effect=lambda candidates, psutil=False: candidates[0]):
+                with mock.patch.object(kit, "run", side_effect=versions):
+                    self.assertEqual(kit.context()["python"], "/pinned/bin/python3.12")
+                with mock.patch.object(kit, "run", side_effect=versions):
+                    self.assertEqual(kit.context("/new/bin/python3.13")["python"], "/new/bin/python3.13")
+                launcher.unlink()
+                with mock.patch.object(kit, "run", side_effect=versions):
+                    self.assertEqual(kit.context()["python"], getattr(kit.sys, "_base_executable", kit.sys.executable))
+
     def test_installed_worker_wrapper_survives_removal_of_invoking_venv(self) -> None:
         pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
         with tempfile.TemporaryDirectory() as directory:

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "runtime"))
 import release_manager as release
 import storage
-from python_runtime import select_python
+from python_runtime import pinned_interpreters, select_python
 
 BEGIN = "<!-- amo-omc-kit:begin -->"
 END = "<!-- amo-omc-kit:end -->"
@@ -171,7 +171,7 @@ def mac_worker(home: Path, pinned: dict[str, Any], *, capture: bool = False,
     return pending[0][1]
 
 
-def context() -> dict[str, Any]:
+def context(python_override: str | None = None) -> dict[str, Any]:
     """Require managed pins; observe mutable clients without installing or downgrading them."""
     target = f"{sys.platform}-{platform.machine()}"
     if target not in ("darwin-arm64", "linux-x86_64"):
@@ -218,24 +218,36 @@ def context() -> dict[str, Any]:
             pinned["versions"][key] = observed
         elif observed != pinned["versions"][key]:
             raise ValueError(f"Version mismatch: {key}; restore the pinned base client before installing this kit")
-    # The invoking shell may have an unrelated project's virtualenv active.
-    # Prefer its base interpreter for shared OMC launchers.
-    candidates = [getattr(sys, '_base_executable', sys.executable), sys.executable, shutil.which("python3")]
-    shim = layout.home / ".local/omc-worker-bin/ps"
-    if shim.is_file():
-        for line in shim.read_text().splitlines():
-            if line.startswith("#!") and Path(line[2:]).is_absolute() and "python" in Path(line[2:]).name:
-                candidates.append(line[2:])
-            words = shlex.split(line) if line.strip().startswith("exec ") else []
-            if len(words) > 1 and Path(words[1]).is_absolute() and "python" in Path(words[1]).name:
-                candidates.append(words[1])
-    python = select_python(candidates)
-    ps_python = select_python(candidates, psutil=True) if sys.platform == 'darwin' else None
+    # Reinstalls keep the interpreters the installed launcher and process helper
+    # already run; the invoking shell's python3 (pyenv, a project venv) is only a
+    # fallback. Switching interpreters is explicit: --python.
+    invoking = [getattr(sys, '_base_executable', sys.executable), sys.executable, shutil.which("python3")]
+    launcher_pin = pinned_interpreters(layout.home / ".local/bin/omc")
+    ps_pin = pinned_interpreters(layout.home / ".local/omc-worker-bin/ps")
+    python = select_python([python_override]) if python_override else select_python([*launcher_pin, *invoking, *ps_pin])
+    ps_python = (select_python([*([python_override] if python_override else []), *ps_pin, *launcher_pin, *invoking], psutil=True)
+                 if sys.platform == 'darwin' else None)
     # Multicall shims (e.g. Volta) dispatch by argv[0]; resolving node to the
     # underlying volta-shim changes the command and fails before inspection.
     return {"layout": layout, "pinned": pinned, "node": str(Path(node).absolute()),
             "legacyEntry": entry if sys.platform == "linux" else None,
             "python": python, "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
+
+
+def launcher_entry(python: str, home: Path) -> str:
+    """Shell entry for ~/.local/bin/omc that runs the active candidate's frozen launcher.
+
+    build_candidate.py freezes this source into <candidate>/kit, so edits to the checkout reach
+    an installation only through a rebuild. Candidates built before snapshots existed (the
+    active one during a first rollout or a rollback) use the checkout's launcher, as before.
+    """
+    python, manifest = shlex.quote(python), shlex.quote(str(home / ".local/share/omc-pair/candidate.json"))
+    return ("#!/bin/sh\n"
+            f"root=$({python} -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"root\"])' {manifest} 2>/dev/null)\n"
+            'if [ -n "$root" ] && [ -f "$root/kit/workflow/launcher.py" ]; then\n'
+            f'  exec {python} "$root/kit/workflow/launcher.py" "$@"\n'
+            "fi\n"
+            f"exec {python} {shlex.quote(str(ROOT / 'workflow/launcher.py'))} \"$@\"\n")
 
 
 def render(name: str, ctx: dict[str, Any], helper: Path) -> bytes:
@@ -254,10 +266,10 @@ def render(name: str, ctx: dict[str, Any], helper: Path) -> bytes:
     return text.encode()
 
 
-def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
+def prepare(project: Path, python_override: str | None = None) -> tuple[release.ReleaseManager, dict[str, Any]]:
     storage.canonical_source(Path.home(), ROOT, register=True)
     verified = verify()
-    ctx = context()
+    ctx = context(python_override)
     layout = ctx["layout"]
     if sys.platform == "darwin":
         ctx["binary"] = str(mac_worker(layout.home, ctx["pinned"], capture=True))
@@ -327,7 +339,7 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
     add("AGENTS.md", "codex-instructions", merge_instructions(codex_instructions.read_text() if codex_instructions.exists() else "", (ROOT / "config/codex-boundary.md").read_text()).encode(), 0o644)
     launcher = None
     if (ROOT / "workflow/launcher.py").is_file():
-        command = "#!/bin/sh\nexec " + shlex.join([ctx["python"], str(ROOT / "workflow/launcher.py")]) + ' "$@"\n'
+        command = launcher_entry(ctx["python"], layout.home)
         if sys.platform == "linux":
             add("omc-legacy", "omc-legacy-launcher", Path(ctx["legacyEntry"]).read_bytes(), 0o755)
         launcher = add("omc", "omc-launcher", command.encode(), 0o755)
@@ -372,6 +384,7 @@ def main() -> int:
     parser.add_argument("--project", type=Path, default=Path.home())
     parser.add_argument("--transaction", type=Path)
     parser.add_argument("--apply", action="store_true", help="Apply the reference-aware retention plan; default is inspection only")
+    parser.add_argument("--python", help="Deliberately switch the pinned OMC interpreter; default keeps the installed launcher's")
     parser.add_argument("--archive-id", help="Indexed archive to restore to its original path without activation")
     args = parser.parse_args()
     try:
@@ -396,7 +409,7 @@ def main() -> int:
             result["retention"] = storage.maintain(Path.home(), ROOT, apply=True)
         else:
             with storage.storage_lock(Path.home()):
-                manager, plan = prepare(args.project.resolve(strict=True))
+                manager, plan = prepare(args.project.resolve(strict=True), args.python)
                 result = {"transaction": str(manager.root), "planDigest": plan["planDigest"], "files": len(plan["files"])}
                 if args.operation == "plan":
                     result["plan"] = plan

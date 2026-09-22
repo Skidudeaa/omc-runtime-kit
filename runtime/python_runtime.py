@@ -1,5 +1,6 @@
 """Choose a capability-checked Python entry point that survives package upgrades."""
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -19,6 +20,26 @@ def entrypoints(executable):
     # A resolved Homebrew keg is disposable. Neither launchers nor shebangs
     # may pin it, even when it happens to exist during installation.
     return [str(prefix / 'bin/python3'), str(prefix / 'opt' / formula / 'bin' / path.name)]
+
+
+def pinned_interpreters(script):
+    """Interpreters an installed launcher already runs, from its #! or `exec PYTHON ...` line.
+
+    Returns [] when the script is absent or names no absolute Python path.
+    """
+    path = Path(script)
+    if not path.is_file():
+        return []
+    found = []
+    for line in path.read_text(errors='replace').splitlines():
+        if line.startswith('#!'):
+            words = line[2:].split()[:1]
+        elif line.strip().startswith('exec '):
+            words = shlex.split(line)[1:2]
+        else:
+            continue
+        found.extend(w for w in words if Path(w).is_absolute() and 'python' in Path(w).name)
+    return found
 
 
 def select_python(candidates=None, *, psutil=False):

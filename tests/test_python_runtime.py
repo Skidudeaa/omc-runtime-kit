@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
-from python_runtime import entrypoints, select_python
+from python_runtime import entrypoints, pinned_interpreters, select_python
 
 
 class PythonRuntimeTests(unittest.TestCase):
@@ -58,6 +58,17 @@ class PythonRuntimeTests(unittest.TestCase):
     def test_preserves_virtualenv_and_provider_symlinks(self):
         self.assertEqual(entrypoints('/opt/homebrew/bin/python3'), ['/opt/homebrew/bin/python3'])
         self.assertEqual(entrypoints('/work/venv/bin/python'), ['/work/venv/bin/python'])
+
+    def test_reads_interpreter_pinned_by_installed_launcher_or_helper(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher, helper, env = Path(temp) / 'omc', Path(temp) / 'ps', Path(temp) / 'tool'
+            launcher.write_text('#!/bin/sh\nexec /opt/homebrew/opt/python@3.14/bin/python3.14 /kit/workflow/launcher.py "$@"\n')
+            helper.write_text('#!/Library/Frameworks/Python.framework/Versions/3.11/bin/python3\nimport psutil\n')
+            env.write_text('#!/usr/bin/env python3\nprint(1)\n')
+            self.assertEqual(pinned_interpreters(launcher), ['/opt/homebrew/opt/python@3.14/bin/python3.14'])
+            self.assertEqual(pinned_interpreters(helper), ['/Library/Frameworks/Python.framework/Versions/3.11/bin/python3'])
+            self.assertEqual(pinned_interpreters(env), [])
+            self.assertEqual(pinned_interpreters(Path(temp) / 'missing'), [])
 
     def test_version_manager_shims_are_never_pinned(self):
         with tempfile.TemporaryDirectory() as temp:

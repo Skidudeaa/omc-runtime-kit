@@ -237,6 +237,16 @@ class LauncherTests(unittest.TestCase):
             finally:
                 real_run(["tmux", "-L", socket, "kill-server"], capture_output=True)
 
+    def test_frozen_source_matches_the_identity_the_launcher_verifies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            frozen = Path(directory) / "kit"
+            self.assertEqual(build_candidate.freeze_source(build_candidate.KIT, frozen),
+                             build_candidate.source_identity(build_candidate.KIT))
+            self.assertTrue((frozen / "workflow/launcher.py").is_file())
+            self.assertTrue((frozen / "runtime/release_manager.py").is_file())
+            with self.assertRaises(FileExistsError):
+                build_candidate.freeze_source(build_candidate.KIT, frozen)
+
     def test_candidate_build_binds_cli_and_skills_to_its_own_snapshot(self):
         with tempfile.TemporaryDirectory(prefix="pair build ") as directory:
             root = Path(directory)
@@ -259,7 +269,7 @@ class LauncherTests(unittest.TestCase):
             wrapper.write_text('#!/bin/sh\nexec __OMC_PAIR_PYTHON__ "$@"\n')
             build_candidate.finalize_candidate(candidate, baseline)
             self.assertNotIn("__OMC_PAIR_PYTHON__", wrapper.read_text())
-            self.assertIn(build_candidate.select_python(), wrapper.read_text())
+            self.assertIn(build_candidate.runtime_python(), wrapper.read_text())
             self.assertNotIn('/Cellar/', wrapper.read_text())
             self.assertIn(str(candidate / "bin/omc-pair-runtime"), source.read_text())
             self.assertNotIn("__OMC_PAIR_RUNTIME__", source.read_text())

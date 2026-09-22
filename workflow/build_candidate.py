@@ -21,7 +21,7 @@ import os
 import fcntl
 import uuid
 from pathlib import Path
-from candidate_source import source_identity
+from candidate_source import freeze_source, source_identity
 from workspace_preflight import linked_repository
 
 HERE = Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ STATE = HOME / ".local/share/omc-pair"
 KIT = Path(os.environ.get("OMC_KIT", HERE.parent)).expanduser()
 sys.path.insert(0, str(KIT / 'runtime'))
 import storage
-from python_runtime import select_python
+from python_runtime import pinned_interpreters, select_python
 SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
@@ -105,6 +105,12 @@ def restore_kit_source(candidate: Path) -> None:
             target.write_bytes(archive.extractfile(member).read())
 
 
+def runtime_python() -> str:
+    """Interpreter for the candidate runtime wrapper: the installed omc launcher's, else the builder's."""
+    return select_python([*pinned_interpreters(HOME / ".local/bin/omc"),
+                          getattr(sys, "_base_executable", sys.executable), sys.executable])
+
+
 def finalize_candidate(candidate: Path, baseline: Path) -> None:
     """Bind commands and both skill overlays to this candidate's frozen coordinator."""
     source = candidate / "src/utils/omc-cli-rendering.ts"
@@ -122,7 +128,7 @@ def finalize_candidate(candidate: Path, baseline: Path) -> None:
     text = wrapper.read_text()
     if text.count("__OMC_PAIR_PYTHON__") != 1:
         raise ValueError("Candidate wrapper lacks its Python build parameter")
-    wrapper.write_text(text.replace("__OMC_PAIR_PYTHON__", shlex.quote(select_python())))
+    wrapper.write_text(text.replace("__OMC_PAIR_PYTHON__", shlex.quote(runtime_python())))
     charter = (candidate / "OPERATING_CHARTER.md").read_text()
     worker = candidate / "src/team/worker-bootstrap.ts"
     worker_text = worker.read_text()
@@ -219,6 +225,8 @@ def build(args) -> int:
     shutil.copyfile(KIT / "runtime/python_runtime.py", candidate / "python_runtime.py")
     for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
         shutil.copyfile(HERE / name, candidate / name)
+    if freeze_source(KIT, candidate / "kit") != initial_source:
+        raise ValueError("OMC source changed while freezing it; candidate was not activated")
     run(["git", "apply", "--check", str(HERE / "runtime.patch")], candidate)
     run(["git", "apply", str(HERE / "runtime.patch")], candidate)
     finalize_candidate(candidate, stage / "baseline")
