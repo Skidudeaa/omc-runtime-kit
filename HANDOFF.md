@@ -1,5 +1,7 @@
 # Current OMC handoff
 
+Latest: [frozen runtime source, stable Python pins, omc-pair alias](HANDOFF-2026-09-22-FROZEN-SOURCE.md). **Mac and DigitalOcean active at `cb8c201`.** Edits to this checkout no longer affect a running `omc`; deploy with `kit.py install` then `workflow/build_candidate.py` on each host. Same-day leftover-worktree cleanup and its `refs/omc-preserved/20260922/*` recovery refs are recorded there. Earlier entries below are historical.
+
 Latest repair: [user-selected Claude leads and linked-team process cleanup](HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md). **Mac and DigitalOcean active.** The droplet's Claude Code is 2.1.280. The session monitor now discovers linked baseline teams and retires fully completed ones through native shutdown while preserving dirty worktrees. Earlier activation statements below are historical.
 
 Current release: [direction supervision](HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md) is active on **Mac and DigitalOcean**. It adds objective-linked evidence notices and scrutiny of lead instructions without automatically pausing useful work. Both installed checks pass. This handoff supersedes the active runtime paths below.

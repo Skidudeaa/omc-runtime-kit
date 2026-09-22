@@ -47,7 +47,7 @@ Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; 
 python3 build_candidate.py            # refuses while a B session is live
 ```
 Copies the installed plugin (node_modules symlinked), restores the kit checksum-verified source archive, applies `runtime.patch`, builds the bridge
-bundles and `dist/`, runs the targeted vitest suites, and atomically publishes `~/.local/share/omc-pair/candidate.json`. Each candidate freezes its coordinator, protocol, gate and throttle, binds runtime commands to its own directory, and embeds that same policy in its team/autopilot instructions. Existing sessions retain their frozen snapshot. New launches require the active candidate to match canonical source, so keep review changes in a Git worktree until the staged release can be activated.
+bundles and `dist/`, runs the targeted vitest suites, and atomically publishes `~/.local/share/omc-pair/candidate.json`. Each candidate freezes its coordinator, protocol, gate and throttle, binds runtime commands to its own directory, and embeds that same policy in its team/autopilot instructions. Existing sessions retain their frozen snapshot. Each candidate also freezes the kit source into `kit/`; `~/.local/bin/omc` runs that launcher, so checkout edits take effect only after a rebuild.
 
 ## Test
 ```sh
@@ -74,4 +74,4 @@ obeys `throttle_checkin` under real hyper-focus is not yet observed. The root HA
 
 ## Host portability
 
-Node and Claude are resolved from the configured host PATH. The builder pins the resolved Python interpreter into the frozen gate wrapper; the supervisor uses the launch interpreter. Linux process ownership uses `/proc`; a session-owned read-only observer carries identity queries across worker PID namespaces through the existing journal write grant. Mac uses `lsof` and its existing sandbox process helper. Root Linux leads use `acceptEdits`, preserving the prior root-compatible policy. The fallback never resolves `omc` through PATH, preventing recursion into the supervised launcher. See [validation](../PORTABILITY.md).
+Node and Claude are resolved from the configured host PATH. The builder pins the installed `omc` launcher's interpreter into the frozen gate wrapper, falling back to its own; the supervisor uses the launch interpreter. Linux process ownership uses `/proc`; a session-owned read-only observer carries identity queries across worker PID namespaces through the existing journal write grant. Mac uses `lsof` and its existing sandbox process helper. Root Linux leads use `acceptEdits`, preserving the prior root-compatible policy. The fallback never resolves `omc` through PATH, preventing recursion into the supervised launcher. See [validation](../PORTABILITY.md).
