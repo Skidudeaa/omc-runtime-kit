@@ -65,7 +65,7 @@ def installation_lead_model(project: Path) -> str:
     # including project overrides, rather than reinstalling the default pin.
     checker = runpy.run_path(str(ROOT / "runtime/omc-check.py"))
     settings = checker["merged_settings"](project)
-    return checker["selected_lead_model"](settings, {**settings.get("env", {}), **os.environ})
+    return checker["selected_lead_model"](settings, checker["effective_settings_env"](settings, dict(os.environ)))
 
 
 def merge_instructions(existing: str, block: str) -> str:

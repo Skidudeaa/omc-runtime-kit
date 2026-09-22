@@ -629,6 +629,14 @@ class RuntimeCheckTests(unittest.TestCase):
             with self.assertRaises(checker.CheckFailure):
                 checker.selected_lead_model({"model": model}, {})
 
+    def test_model_override_keeps_managed_provider_routing(self):
+        settings = {"model": checker.LEAD_MODEL, "env": {
+            "ANTHROPIC_MODEL": "sonnet", "CLAUDE_CODE_USE_BEDROCK": "0"}}
+        env = checker.effective_settings_env(settings, {
+            "ANTHROPIC_MODEL": "claude-opus-5-5[1m]", "CLAUDE_CODE_USE_BEDROCK": "1"})
+        self.assertEqual(checker.selected_lead_model(settings, env), "claude-opus-5-5[1m]")
+        self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "0")
+
     def test_install_lock_uses_preserved_selection_and_project_overrides(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

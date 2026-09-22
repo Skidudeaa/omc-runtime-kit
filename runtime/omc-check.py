@@ -106,6 +106,14 @@ def selected_lead_model(settings: dict[str, Any], env: dict[str, str]) -> str:
     return model
 
 
+def effective_settings_env(settings: dict[str, Any], process_env: dict[str, str]) -> dict[str, str]:
+    """Keep managed provider routing while honoring an explicit model override."""
+    env = {**process_env, **{str(k): str(v) for k, v in settings.get("env", {}).items()}}
+    if "ANTHROPIC_MODEL" in process_env:
+        env["ANTHROPIC_MODEL"] = process_env["ANTHROPIC_MODEL"]
+    return env
+
+
 def wrapper_target(source: str) -> tuple[str, Path, bool]:
     """Recognize the installed shell/macOS or Python/Linux wrapper target assignment."""
     shell = re.findall(r"(?m)^REAL=(.+)$", source)
@@ -185,7 +193,7 @@ def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
     plugin_path = Path(plugin["installPath"])
     manifest = read_object(plugin_path / ".claude-plugin/plugin.json")
     settings = merged_settings(project)
-    env = {**{str(k): str(v) for k, v in settings.get("env", {}).items()}, **os.environ}
+    env = effective_settings_env(settings, dict(os.environ))
     check(settings.get("enabledPlugins", {}).get("oh-my-claudecode@omc") is True,
           "OMC plugin is not enabled", failures)
     check(env.get("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS") == "1", "Claude native teams are not enabled", failures)
