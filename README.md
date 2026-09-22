@@ -27,6 +27,7 @@ Open a terminal in the project you want to work on and run `omc`. You don't need
 ```sh
 omc                        # start or reattach to supervised work
 omc "fix the parser"       # start with a task
+omc --model 'claude-opus-5-5[1m]' "fix the parser" # choose another Claude lead for this new session
 omc --worker-policy high-first "fix the parser"
 omc --check                # verify installed runtime without calling models
 omc --status               # inspect project readiness
@@ -35,7 +36,7 @@ omc step status --input '{}'  # inspect the durable recovery ledger
 omc --legacy               # explicitly use the older unsupervised fallback
 ```
 
-The Claude lead follows your saved Claude model selection, including `opus[1m]` when you temporarily switch away from Fable. For a single new session use `ANTHROPIC_MODEL='opus[1m]' omc`; use `ANTHROPIC_MODEL='claude-fable-5-1[1m]' omc` to select Fable again. `omc --check` shows the resolved lead model. Installs preserve your saved selection. Astra worker routing stays fixed. Reattaching keeps the existing session; these launch selections apply to new sessions. The check verifies configuration and runtime compatibility, not model availability or remaining credits. For Opus 5.5 specifically, use `ANTHROPIC_MODEL='claude-opus-5-5[1m]' omc` with Claude Code 2.1.280 or newer. The older 2.1.277 client on the droplet resolved `opus[1m]` to Opus 5 and refused the explicit 5.5 model; the alias alone does not establish the selected version.
+Fable is the installed default. The Claude lead follows your saved Claude selection when you change it; installs preserve that choice. To switch just one new OMC session, use `omc --model 'claude-opus-5-5[1m]'`. Check it first with `omc --model 'claude-opus-5-5[1m]' --check`. The selection reaches Claude without editing settings or the runtime lock. `ANTHROPIC_MODEL='claude-fable-5-1[1m]' omc` also selects a model for one launch. Astra worker routing stays fixed. Reattaching keeps the existing session; pass no model choice when reattaching. A check verifies configuration and runtime compatibility, not model availability or remaining credits. For Opus 5.5, Claude Code 2.1.280 or newer is required. The droplet's older 2.1.277 client resolved `opus[1m]` to Opus 5 and refused the explicit 5.5 model; the alias alone does not establish the selected version.
 
 `omc-pair` remains a compatibility alias. Reasoning effort is separate from supervision: the lead uses high, supervised workers default to medium, high is available when justified, and independent review can use xhigh. Every worker uses the default service tier with Fast mode disabled. Medium-first remains experimental; the first matched trial was inconclusive.
 

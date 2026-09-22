@@ -70,6 +70,24 @@ class LauncherTests(unittest.TestCase):
                 self.assertIn("omc-check", str(caught.exception))
                 self.assertNotIn("private", str(caught.exception))
 
+    def test_explicit_lead_model_reaches_preflight_and_new_launch(self):
+        model = "claude-opus-5-5[1m]"
+        with mock.patch.object(launcher.sys, "argv", ["omc", "--model", model, "fix the parser"]), \
+             mock.patch.object(launcher, "launch_b", return_value=0) as start:
+            self.assertEqual(launcher.main(), 0)
+            start.assert_called_once_with(["fix the parser"], lead_model_override=model)
+        for args in (["--model"], ["--model", "--check"], ["--model", "bad model"]):
+            with self.subTest(args=args), mock.patch.object(launcher.sys, "argv", ["omc", *args]), \
+                 mock.patch.object(launcher, "launch_b") as start:
+                self.assertEqual(launcher.main(), 1)
+                start.assert_not_called()
+        with mock.patch.object(launcher.sys, "argv", ["omc", "--model", model, "--check"]), \
+             mock.patch.object(launcher.release, "object_at", return_value={}), \
+             mock.patch.object(launcher, "verify_candidate"), \
+             mock.patch.object(launcher, "inspect_shared_runtime", return_value={"lock_values": {"config": {"lead_model": model}}}) as inspect:
+            self.assertEqual(launcher.main(), 0)
+            inspect.assert_called_once_with(model)
+
     def test_public_command_defaults_to_supervised_and_legacy_is_explicit(self):
         for args, supervised, forwarded in [
             ([], True, []), (["fix the parser"], True, ["fix the parser"]),
@@ -146,7 +164,8 @@ class LauncherTests(unittest.TestCase):
                     baseline_calls.append(args)
                     return subprocess.CompletedProcess(args, 0)
                 if args == [str(launcher.HOME / ".local/bin/omc-check"), "--json"]:
-                    facts = {"ok": True, "lock_values": {"config": {"lead_model": "opus[1m]", "worker_profile_efforts":
+                    model = kwargs.get("env", {}).get("ANTHROPIC_MODEL", "opus[1m]")
+                    facts = {"ok": True, "lock_values": {"config": {"lead_model": model, "worker_profile_efforts":
                         {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}}}}
                     return subprocess.CompletedProcess(args, 0, stdout=json.dumps(facts))
                 if args[0] == "tmux":
@@ -192,10 +211,14 @@ class LauncherTests(unittest.TestCase):
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
-                    self.assertEqual(launcher.launch_b(["fixture two"], "high-first"), 0)
+                    self.assertEqual(launcher.launch_b(["fixture two"], "high-first", "claude-opus-5-5[1m]"), 0)
                     second = attached[-1]
                     record = json.loads((root / "state/sessions" / (second + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "high")
+                    self.assertEqual(record["lead_model"], "claude-opus-5-5[1m]")
+                    second_launch = (root / "state/sessions" / (second + ".sh")).read_text()
+                    second_argv = shlex.split(second_launch.partition("\n")[2])
+                    self.assertEqual(second_argv[second_argv.index("--model") + 1], "claude-opus-5-5[1m]")
                     self.assertNotEqual(first, second)
                     self.assertEqual({p.session for p in snapshot().panes}, {first, second})
                     current[0] = projects[0]
@@ -203,6 +226,8 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(attached[-1], first)
                     with self.assertRaisesRegex(ValueError, "already running"):
                         launcher.launch_b(["duplicate"])
+                    with self.assertRaisesRegex(ValueError, "already running"):
+                        launcher.launch_b([], lead_model_override="claude-opus-5-5[1m]")
                     with self.assertRaisesRegex(ValueError, "Finish B"):
                         launcher.baseline([])
                     self.assertFalse(baseline_calls)

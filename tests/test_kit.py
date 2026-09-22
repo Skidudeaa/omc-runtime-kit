@@ -640,8 +640,8 @@ class RuntimeCheckTests(unittest.TestCase):
             with mock.patch.object(kit.Path, "home", return_value=home), \
                  mock.patch.dict(os.environ, {}, clear=True):
                 self.assertEqual(kit.installation_lead_model(project), "opus[1m]")
-                (project / ".claude/settings.local.json").write_text('{"model": "sonnet"}')
-                self.assertEqual(kit.installation_lead_model(project), "sonnet")
+                (project / ".claude/settings.local.json").write_text('{"model": "sonnet", "env": {"ANTHROPIC_MODEL": "haiku"}}')
+                self.assertEqual(kit.installation_lead_model(project), "haiku")
                 with mock.patch.dict(os.environ, {"ANTHROPIC_MODEL": checker.LEAD_MODEL}):
                     self.assertEqual(kit.installation_lead_model(project), checker.LEAD_MODEL)
             self.assertEqual(global_settings.read_text(), '{"model": "opus[1m]"}')

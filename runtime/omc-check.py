@@ -101,7 +101,7 @@ def merged_settings(project: Path) -> dict[str, Any]:
 def selected_lead_model(settings: dict[str, Any], env: dict[str, str]) -> str:
     """Resolve the user's Claude selection; the launcher passes it explicitly."""
     model = env.get("ANTHROPIC_MODEL") or settings.get("model") or LEAD_MODEL
-    if not isinstance(model, str) or not model or any(char.isspace() for char in model):
+    if not isinstance(model, str) or not model or model.startswith("-") or any(char.isspace() for char in model):
         raise CheckFailure("Invalid Claude lead model selection; choose a model in Claude settings or ANTHROPIC_MODEL")
     return model
 
@@ -185,7 +185,7 @@ def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
     plugin_path = Path(plugin["installPath"])
     manifest = read_object(plugin_path / ".claude-plugin/plugin.json")
     settings = merged_settings(project)
-    env = {**os.environ, **{str(k): str(v) for k, v in settings.get("env", {}).items()}}
+    env = {**{str(k): str(v) for k, v in settings.get("env", {}).items()}, **os.environ}
     check(settings.get("enabledPlugins", {}).get("oh-my-claudecode@omc") is True,
           "OMC plugin is not enabled", failures)
     check(env.get("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS") == "1", "Claude native teams are not enabled", failures)
