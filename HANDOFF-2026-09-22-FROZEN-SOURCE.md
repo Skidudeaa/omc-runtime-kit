@@ -69,5 +69,5 @@ Non-OMC worktrees, evaluations, proof repositories and session records were not 
 - Entry-policy detection covers command position, common wrappers, interpreter
   scripts, `find -exec` and `sh -c`; not `env -S`, backticks, `eval`, or shell aliases.
 - Removed later the same day: `~/.pyenv/versions/3.12.0/bin/codex` (entry script of the
-  unrelated PyPI comic-server package `codex` 1.8.11) and its pyenv shim. The package
-  itself remains installed in pyenv 3.12.0; `pip uninstall codex` removes it.
+  unrelated PyPI comic-server package `codex` 1.8.11), its pyenv shim, and the package
+  itself (`pip uninstall codex` in pyenv 3.12.0; its dependencies were left installed).
