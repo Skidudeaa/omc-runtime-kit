@@ -68,4 +68,6 @@ Non-OMC worktrees, evaluations, proof repositories and session records were not 
   install and rebuild on each host or omc keeps running the previous frozen build.
 - Entry-policy detection covers command position, common wrappers, interpreter
   scripts, `find -exec` and `sh -c`; not `env -S`, backticks, `eval`, or shell aliases.
-- `~/.pyenv/versions/3.12.0/bin/codex` on the Mac is an unrelated stale pip script.
+- Removed later the same day: `~/.pyenv/versions/3.12.0/bin/codex` (entry script of the
+  unrelated PyPI comic-server package `codex` 1.8.11) and its pyenv shim. The package
+  itself remains installed in pyenv 3.12.0; `pip uninstall codex` removes it.
