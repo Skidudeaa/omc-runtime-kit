@@ -629,6 +629,23 @@ class RuntimeCheckTests(unittest.TestCase):
             with self.assertRaises(checker.CheckFailure):
                 checker.selected_lead_model({"model": model}, {})
 
+    def test_install_lock_uses_preserved_selection_and_project_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            project = home / "project"
+            (home / ".claude").mkdir()
+            (project / ".claude").mkdir(parents=True)
+            global_settings = home / ".claude/settings.json"
+            global_settings.write_text('{"model": "opus[1m]"}')
+            with mock.patch.object(kit.Path, "home", return_value=home), \
+                 mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(kit.installation_lead_model(project), "opus[1m]")
+                (project / ".claude/settings.local.json").write_text('{"model": "sonnet"}')
+                self.assertEqual(kit.installation_lead_model(project), "sonnet")
+                with mock.patch.dict(os.environ, {"ANTHROPIC_MODEL": checker.LEAD_MODEL}):
+                    self.assertEqual(kit.installation_lead_model(project), checker.LEAD_MODEL)
+            self.assertEqual(global_settings.read_text(), '{"model": "opus[1m]"}')
+
     def test_installer_preserves_user_model_and_only_defaults_a_fresh_install(self):
         patch = kit.read_json(kit.ROOT / "config/claude-settings.json")
         for model in ("opus[1m]", "claude-opus-5-5", checker.LEAD_MODEL):

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -57,6 +58,14 @@ def merge_settings(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
         hooks[event] = retained + copy.deepcopy(additions)
     result["hooks"] = hooks
     return result
+
+
+def installation_lead_model(project: Path) -> str:
+    # The reviewed lock must describe the selection preserved by this install,
+    # including project overrides, rather than reinstalling the default pin.
+    checker = runpy.run_path(str(ROOT / "runtime/omc-check.py"))
+    settings = checker["merged_settings"](project)
+    return checker["selected_lead_model"](settings, {**os.environ, **settings.get("env", {})})
 
 
 def merge_instructions(existing: str, block: str) -> str:
@@ -337,6 +346,7 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         expected["integrity"]["omc_entry_sha256"] = release.sha256(launcher.read_bytes())
         if sys.platform == "linux":
             expected["integrity"]["legacy_omc_entry_sha256"] = release.sha256(Path(ctx["legacyEntry"]).read_bytes())
+    expected["config"]["lead_model"] = installation_lead_model(project)
     expected["integrity"]["entry_policy_sha256"] = release.sha256(entry_content)
     expected["integrity"]["observer_session_sha256"] = release.sha256(observer_source)
     expected["integrity"].update(worker_wrapper_sha256=release.sha256(wrapper.read_bytes()),
