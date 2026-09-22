@@ -59,6 +59,21 @@ class PythonRuntimeTests(unittest.TestCase):
         self.assertEqual(entrypoints('/opt/homebrew/bin/python3'), ['/opt/homebrew/bin/python3'])
         self.assertEqual(entrypoints('/work/venv/bin/python'), ['/work/venv/bin/python'])
 
+    def test_version_manager_shims_are_never_pinned(self):
+        with tempfile.TemporaryDirectory() as temp:
+            shim = Path(temp) / '.pyenv/shims/python3'
+            shim.parent.mkdir(parents=True)
+            shim.write_text('#!/bin/sh\nexec pyenv exec python3 "$@"\n')
+            shim.chmod(0o755)
+            alias = Path(temp) / 'bin/python3'
+            alias.parent.mkdir()
+            alias.symlink_to(shim)
+            self.assertEqual(entrypoints(str(shim)), [])
+            self.assertEqual(entrypoints(str(alias)), [])
+            with mock.patch('python_runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                self.assertEqual(select_python([str(shim), str(alias), '/framework/python3'], psutil=True), '/framework/python3')
+                self.assertEqual([call.args[0][0] for call in run.call_args_list], ['/framework/python3'])
+
     def test_process_helper_requires_psutil_and_uses_capable_alternative(self):
         with mock.patch('python_runtime.subprocess.run', side_effect=[
                 subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)]) as run:

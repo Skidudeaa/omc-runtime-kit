@@ -6,6 +6,11 @@ import sys
 
 def entrypoints(executable):
     path = Path(executable).absolute()  # Preserve provider/venv symlinks.
+    # Version-manager shims (pyenv, asdf, mise) choose an interpreter from the
+    # caller's directory and environment at run time. A pinned shim is not a
+    # stable entry point, including when reached through a symlink.
+    if 'shims' in (path.parent.name, path.resolve().parent.name):
+        return []
     if 'Cellar' not in path.parts:
         return [str(path)]
     index = path.parts.index('Cellar')
