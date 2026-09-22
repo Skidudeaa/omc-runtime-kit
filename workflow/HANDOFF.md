@@ -1,6 +1,6 @@
 # Consolidated source — 2026-09-18
 
-Latest repair: [user-selected Claude leads and Opus quota fallback](../HANDOFF-2026-09-22-LEAD-MODEL-SELECTION.md). **Mac active; DigitalOcean tested and staged while sessions run.** Opus 5.5 also requires updating the droplet's Claude Code 2.1.277 to at least 2.1.280. Earlier both-host activation statements below refer to previous releases.
+Latest repair: [user-selected Claude leads and both-host activation](../HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md). **Mac and DigitalOcean active.** Completed droplet teams were shut down with dirty worktrees preserved. Earlier activation statements below are historical.
 
 Latest: [direction supervision and both-host activation](../HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md). Older notes below are historical.
 
