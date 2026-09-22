@@ -4,9 +4,9 @@ This is the default behind `omc`. Historical A/B terminology below refers to the
 
 ## Supervised Fable/Astra collaboration
 
-The supervised workflow is `omc` (also `omc-pair`); the legacy fallback is `omc --legacy`. Independent projects may run concurrently.
+The supervised workflow is `omc`; `omc-pair` is a legacy alias that execs it. The unsupervised fallback is `omc --legacy`. Independent projects may run concurrently.
 Launch locks cover both Git common-directory and native OMC team-state identity. Sessions sharing either resource are blocked, including linked worktrees; same-repository concurrency requires further explicit isolation.
-`omc-pair` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. Unclassifiable live runtimes block launch.
+`omc` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. Unclassifiable live runtimes block launch.
 Shared runtime upgrades keep the machine-wide maintenance guard. A registered Git worktree of the canonical OMC source may build with `--stage-only` while sessions run; activation still requires merging into canonical source and passing the idle-runtime gate. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
 
 ## What B changes
@@ -25,7 +25,7 @@ The shared [execution charter](OPERATING_CHARTER.md) is injected into the instal
 
 ## Dependency
 Uses the shared runtime in the parent directory (`../runtime/release_manager.py`). No second checkout is required. `OMC_KIT` remains an advanced override.
-Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; B explicitly selects `omc-pair/medium`, with `omc-routine/high` for exceptions. `omc-pair --worker-policy high-first [task]` launches the control arm. Startup refuses if the installed checker cannot prove both profile settings. Workers receive no automatic skills catalog or plugin MCPs; include a specific skill path in a brief when required. `omc-pair --check` verifies candidate hashes and the shared runtime's effective prompt/MCP isolation. Existing sessions retain the context loaded at startup.
+Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; B explicitly selects `omc-pair/medium`, with `omc-routine/high` for exceptions. `omc --worker-policy high-first [task]` launches the control arm. Startup refuses if the installed checker cannot prove both profile settings. Workers receive no automatic skills catalog or plugin MCPs; include a specific skill path in a brief when required. `omc-pair --check` verifies candidate hashes and the shared runtime's effective prompt/MCP isolation. Existing sessions retain the context loaded at startup.
 
 ## Files
 - `launcher.py` — supervised `omc` and explicit `omc --legacy` fallback. Reattaches to a live B session.
@@ -38,9 +38,9 @@ Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; 
 
 ## Where B lives at runtime (not in git)
 - `~/.local/share/omc-pair/staged-<timestamp>/{baseline,candidate}` — captured baseline and rebuilt candidate; the manifest selects the active candidate.
-- `~/.local/share/omc-pair/candidate.json` — sha256 pins; `omc-pair --check` verifies.
+- `~/.local/share/omc-pair/candidate.json` — sha256 pins; `omc --check` verifies.
 - `~/.local/share/omc-pair/throttle/<session>.jsonl` — throttle log per B session.
-- `~/.local/bin/omc` — supervised entry point; `omc-pair` is a compatibility alias. `omc --legacy` explicitly selects the old mode.
+- `~/.local/bin/omc` — supervised entry point; `~/.local/bin/omc-pair` is a two-line legacy alias that execs it. `omc --legacy` explicitly selects the old mode.
 
 ## Rebuild the candidate
 ```sh
@@ -68,7 +68,7 @@ The installed plugin's TypeScript source can lag its patched compiled runtime. R
 `coordinator.txt` defines eligibility, failure classification and claim-safe replacement. Changing a profile does not change an existing worker. Close the failed attempt, retain its checkpoint and cumulative attempt number, and confirm shutdown before replacement. `evals.json` requires fresh matched fixtures, actual worker-argv effort, total workflow usage/time, and independent post-acceptance checks; a profile launch is not evidence of better workflow outcomes.
 
 ## Validation history
-Supervised work is the installed default; `omc-pair` is its compatibility alias. Reliability and comparative efficiency remain under evaluation. First live run (2026-09-18, team inc37) confirmed the consult/decision loop; the lead,
+Supervised work is the installed default; `omc-pair` is a legacy alias for `omc`. Reliability and comparative efficiency remain under evaluation. First live run (2026-09-18, team inc37) confirmed the consult/decision loop; the lead,
 not the worker, was the runaway risk, which motivated the throttle and two-strike cap. Whether the lead
 obeys `throttle_checkin` under real hyper-focus is not yet observed. The root HANDOFF contains current deployment state and supersedes historical A/B setup instructions.
 

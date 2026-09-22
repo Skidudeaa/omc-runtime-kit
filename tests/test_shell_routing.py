@@ -43,10 +43,13 @@ class BashSubscriptionRoutingTests(unittest.TestCase):
             home = Path(directory)
             managed = home / '.local/bin'
             managed.mkdir(parents=True)
-            for name in ('omc', 'omc-pair', 'omc-check'):
+            for name in ('omc', 'omc-check'):
                 entry = managed / name
                 entry.write_text('#!/bin/sh\n[ -z "${ANTHROPIC_API_KEY+x}" ] || exit 99\n[ "$1" = "argument with spaces" ] || exit 98\nexit 17\n')
                 entry.chmod(0o755)
+            # The legacy name must route through omc, never a separate managed entry.
+            (managed / 'omc-pair').write_text('#!/bin/sh\nexit 55\n')
+            (managed / 'omc-pair').chmod(0o755)
             rc = home / '.bashrc'
             rc.write_text('export ANTHROPIC_API_KEY=fixture-only\n')
             result = shell_routing.install_file(home, rc, shell_routing.BASH_BLOCK)

@@ -22,7 +22,7 @@ from collections.abc import Iterator
 prefer_managed_commands()
 KIT = Path(os.environ.get("OMC_KIT", Path(__file__).resolve().parents[1])).expanduser()
 if not (KIT / "runtime/release_manager.py").is_file():
-    sys.exit(f"omc-pair: OMC runtime kit not found at {KIT}; set OMC_KIT to its path.")
+    sys.exit(f"omc: OMC runtime kit not found at {KIT}; set OMC_KIT to its path.")
 sys.path.insert(0, str(KIT / "runtime"))
 import release_manager as release  # noqa: E402
 from python_runtime import select_python
@@ -260,7 +260,7 @@ def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_ov
     # B supports a new interactive session and optional initial text, not arbitrary
     # Claude flags that could alter the experiment or resume the A work item.
     if any(arg.startswith("-") for arg in args):
-        raise ValueError("Use omc-pair [new task text], --status, or --check. Do not resume A under B.")
+        raise ValueError("Use omc [new task text], --status, or --check. Do not resume A under B.")
     if os.environ.get("OMC_TEAM_WORKER") or os.environ.get("CLAUDECODE"):
         raise ValueError("Launch B from a normal shell, not inside an agent or worker.")
     child_env = {key: value for key, value in os.environ.items() if key not in {"TMUX", "TMUX_PANE"}}
@@ -363,7 +363,7 @@ def main() -> int:
                   "omc --check — verify the runtime without launching.\n"
                   "omc team status/shutdown ...; omc step ... — supervised inspection and recovery.\n"
                   "omc --legacy [args] — explicit unsupervised fallback.\n"
-                  "omc-pair remains a compatibility alias. Fast mode is disabled for all workers.")
+                  "omc-pair is a legacy alias that runs omc. Fast mode is disabled for all workers.")
             return 0
         lead_model_override = None
         if args[:1] == ["--model"]:
@@ -407,7 +407,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, KeyError, release.ReleaseError, subprocess.SubprocessError) as error:
-        print(f"omc-pair: {error}", file=sys.stderr)
+        print(f"omc: {error}", file=sys.stderr)
         return 1
 
 

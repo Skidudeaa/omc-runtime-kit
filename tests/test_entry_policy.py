@@ -13,6 +13,20 @@ class EntryPolicyTests(unittest.TestCase):
     def test_execution_skill_and_cli_are_detected(self):
         for tool,args in [('Skill',{'skill':'oh-my-claudecode:team'}),('Skill',{'skill':'team'}),('Bash',{'command':'omc team 2:codex "implement"'}),('Bash',{'command':'/opt/homebrew/bin/omc team 1:codex:executor "work"'}),('Bash',{'command':'omc-pair "work"'}),('Bash',{'command':'omc "fix parser"'}),('Bash',{'command':'omc --worker-policy high-first "fix parser"'}),('Bash',{'command':'omc --legacy'}),('Bash',{'command':'omc --baseline launch'}),('Bash',{'command':'node /a/omc/bridge/cli.cjs team 2:codex "work"'})]:
             self.assertTrue(policy.requests_orchestration(tool,args),(tool,args))
+    def test_paths_and_text_named_omc_are_arguments_not_launches(self):
+        for command in ['git -C /Users/a/jan25/omc worktree list','cd ~/jan25/omc && git status --short',
+                        'cat ~/.local/bin/omc-pair','ls ~/.local/share/omc-pair/sessions',"rg -n 'omc-pair' README.md",
+                        'python3 tool.py --repo /x/omc team','grep -rn omc .','cd ~/jan25/omc && omc --check',
+                        'bash -c "omc team status fixture"','python3 -c "print(1)" omc','find . -name omc -print']:
+            self.assertFalse(policy.requests_orchestration('Bash',{'command':command}),command)
+    def test_wrapped_and_nested_launches_are_detected(self):
+        for command in ['cd ~/jan25/omc && omc "task"','env -u ANTHROPIC_API_KEY omc "task"','FOO=1 omc "task"',
+                        'nohup omc-pair "work" &','timeout -s KILL 10 omc team 1:codex x','sudo -u root omc x',
+                        "bash -lc 'omc team 2:codex work'","sh -e -c 'omc x'","zsh -o pipefail -c 'cd /a && omc x'",
+                        'for d in a b; do omc x; done','if true; then omc-pair x; fi','echo $(omc "x")',
+                        'xargs -I {} omc {}','find . -maxdepth 1 -exec omc x \\;',
+                        'node --require ./hook.cjs /opt/candidate/bridge/cli.cjs team 1:codex x']:
+            self.assertTrue(policy.requests_orchestration('Bash',{'command':command}),command)
     def test_ordinary_session_denial_directs_agent_to_continue_without_cleanup(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(policy,'managed',return_value=False):
             result=policy.evaluate('tool',{'tool_name':'Skill','tool_input':{'skill':'oh-my-claudecode:team'}},{},Path(d))

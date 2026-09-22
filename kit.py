@@ -331,7 +331,9 @@ def prepare(project: Path) -> tuple[release.ReleaseManager, dict[str, Any]]:
         if sys.platform == "linux":
             add("omc-legacy", "omc-legacy-launcher", Path(ctx["legacyEntry"]).read_bytes(), 0o755)
         launcher = add("omc", "omc-launcher", command.encode(), 0o755)
-        add("omc-pair", "omc-pair-alias", command.encode(), 0o755)
+        # omc-pair is a legacy name: route through the installed omc entry, not a second launcher copy.
+        alias = "#!/bin/sh\nexec " + shlex.quote(str(layout.home / ".local/bin/omc")) + ' "$@"\n'
+        add("omc-pair", "omc-pair-alias", alias.encode(), 0o755)
     profiles = {}
     for name in release.PROFILE_NAMES:
         path = add(name + ".config.toml", "profile:" + name, (ROOT / "config" / (name + ".config.toml")).read_bytes(), 0o600)

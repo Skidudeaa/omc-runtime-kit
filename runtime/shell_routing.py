@@ -29,7 +29,7 @@ BASH_BLOCK = '''# >>> OMC managed command routing >>>
 # Keep API credentials available to SDKs; OMC uses the Claude subscription.
 # Absolute managed paths avoid aliases, npm PATH order, and function recursion.
 omc() { env -u ANTHROPIC_API_KEY "$HOME/.local/bin/omc" "$@"; }
-omc-pair() { env -u ANTHROPIC_API_KEY "$HOME/.local/bin/omc-pair" "$@"; }
+omc-pair() { omc "$@"; }
 omc-check() { env -u ANTHROPIC_API_KEY "$HOME/.local/bin/omc-check" "$@"; }
 # <<< OMC managed command routing <<<
 '''
