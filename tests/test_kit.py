@@ -259,6 +259,14 @@ class KitTests(unittest.TestCase):
                     "codex-cli 0.155.1", "tmux 3.4", "5.4.0"]):
                     self.assertEqual(kit.context()["legacyEntry"], str(saved))
 
+    def test_checks_see_shell_path_not_pyenv_exec_injection(self) -> None:
+        env = {"PYENV_ROOT": "/u/.pyenv", "PATH": "/u/.pyenv/versions/3.12.0/bin:/u/.local/bin:/u/.pyenv/shims:/usr/bin"}
+        kit.strip_version_manager_path(env)
+        self.assertEqual(env["PATH"], "/u/.local/bin:/u/.pyenv/shims:/usr/bin")
+        untouched = {"PATH": "/opt/versions/bin:/usr/bin"}
+        kit.strip_version_manager_path(untouched)
+        self.assertEqual(untouched["PATH"], "/opt/versions/bin:/usr/bin")
+
     def test_omc_entry_runs_active_candidate_frozen_source_not_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

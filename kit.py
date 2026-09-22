@@ -378,7 +378,21 @@ def prepare(project: Path, python_override: str | None = None) -> tuple[release.
     return manager, plan
 
 
+def strip_version_manager_path(env: dict[str, str]) -> None:
+    """Remove interpreter bin directories that `pyenv exec` prepends to PATH, in place.
+
+    Installation checks must see the caller's shell PATH. A pyenv shim running this file puts
+    $PYENV_ROOT/versions/<v>/bin first, exposing that version's tools (e.g. a pip-installed
+    codex) ahead of the managed wrappers. Shells reach pyenv through shims, never these dirs.
+    """
+    root = env.get("PYENV_ROOT")
+    if root:
+        versions = str(Path(root) / "versions") + os.sep
+        env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not p.startswith(versions))
+
+
 def main() -> int:
+    strip_version_manager_path(os.environ)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("verify", "doctor", "plan", "install", "rollback", "retention", "restore-archive"))
     parser.add_argument("--project", type=Path, default=Path.home())
