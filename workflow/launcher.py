@@ -202,6 +202,9 @@ def inspect_shared_runtime() -> dict:
     expected = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
     if facts.get("ok") is not True or facts.get("lock_values", {}).get("config", {}).get("worker_profile_efforts") != expected:
         raise ValueError("Installed runtime lacks verified medium/high profiles; activate the kit before launching the effort trial.")
+    model = facts.get("lock_values", {}).get("config", {}).get("lead_model")
+    if not isinstance(model, str) or not model or any(char.isspace() for char in model):
+        raise ValueError("Shared runtime check did not resolve a valid Claude lead model.")
     return facts
 
 
@@ -289,6 +292,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     if not manifest.get("activation_ready"):
         raise ValueError("B is staged, not launchable yet: candidate checks or launch-guard setup remain pending.")
     runtime_facts = inspect_shared_runtime()
+    lead_model = runtime_facts["lock_values"]["config"]["lead_model"]
     worker_profile = "omc-pair" if worker_policy == "medium-first" else "omc-routine"
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
@@ -307,7 +311,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     record = STATE / "sessions" / (name + ".json")
     record.parent.mkdir(parents=True, exist_ok=True)
     release.atomic_file(record, release.encoded({"repository": scope[0], "team_root": scope[1],
-        "worker_policy": worker_policy, "worker_profile": worker_profile,
+        "lead_model": lead_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
         "effective_effort": runtime_facts["lock_values"]["config"]["worker_profile_efforts"][worker_profile],
         "candidate_root": str(root)}), 0o600)
     command = shlex.join([
@@ -318,7 +322,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "OMC_CAGE_LEDGER_INDEX=" + str(record.with_suffix(".ledgers.jsonl")),
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
-        str(CLAUDE), *lead_permissions(), "--model", "claude-fable-5-1[1m]", "--effort", "high",
+        str(CLAUDE), *lead_permissions(), "--model", lead_model, "--effort", "high",
         "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
             "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
         "--append-system-prompt", instructions, *([" ".join(args)] if args else []),
@@ -365,8 +369,9 @@ def main() -> int:
         if args == ["--check"]:
             manifest = release.object_at(MANIFEST)
             verify_candidate(manifest, require_current_source=True)
-            inspect_shared_runtime()
-            print("Supervised OMC runtime and shared worker profiles verified.")
+            facts = inspect_shared_runtime()
+            print("Supervised OMC runtime and shared worker profiles verified. "
+                  + "Claude lead: " + facts["lock_values"]["config"]["lead_model"])
             return 0
         if args[:1] == ["--worker-policy"]:
             if len(args) < 2:

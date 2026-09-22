@@ -44,7 +44,7 @@
  - Checkpoint publication is worker guidance only. Recovery activation is enforced by the runtime wrapper, not by prompt compliance.
 +${supervisedCodex ? `
 +## Supervised Collaboration — B (omc-pair)
-+The Fable lead owns overall direction; you own evidence and implementation within the approved step.
++The selected Claude lead owns overall direction; you own evidence and implementation within the approved step.
 +Step lifecycle and acceptance are gated; an OMC tool hook also rejects recognizable gate bypass and protected-file edits. Hooks are guardrails, not a hostile-code sandbox.
 +${'__OMC_EXECUTION_CHARTER__'}
 +The fixed acceptance contract is your tripwire. Existing falsifiers and verification configuration are immutable; do not weaken assertions, replace test discovery, bypass hooks or set override variables. A contradiction requires a consult and audited lead amendment. New in-scope plain tests may be added; they never replace the pinned checks.
@@ -86,7 +86,7 @@
 +- Claims expire after 15 minutes. Heartbeats and checkpoints do NOT renew them. Check leased_until; when less than two minutes remain and no timely continuation is available, publish a checkpoint and step release while the claim is still valid. Confirm outer ok and data.phase, report kind "claim_released" and the saved boundary, and stop working. A release clears ownership; it is not a resume authorization.
 +- After release, do not reclaim until the leader explicitly directs this worker to do so. Re-read the task, claim with expected_version, and obtain a NEW consultation/decision bound to the new claim version before any resumed edit. If ownership changed or the lease already expired, report it and wait for the existing recovery workflow; never edit lifecycle JSON or accept an old decision.
 +- On recovery/adoption, invalidate prior decisions even for the same task. Report the adopted version and checkpoint to the lead and request a fresh decision before crossing the saved boundary.
-+- "finish" permits the normal completion transition only after your verification evidence is recorded. Then remain available for follow-up. Worker completion is a claim for Fable to verify, not permission to integrate, commit, deploy, or declare the user's overall goal complete.
++- "finish" permits the normal completion transition only after your verification evidence is recorded. Then remain available for follow-up. Worker completion is a claim for the lead to verify, not permission to integrate, commit, deploy, or declare the user's overall goal complete.
 +` : ''}
 
  ## Identity

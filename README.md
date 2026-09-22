@@ -35,6 +35,8 @@ omc step status --input '{}'  # inspect the durable recovery ledger
 omc --legacy               # explicitly use the older unsupervised fallback
 ```
 
+The Claude lead follows your saved Claude model selection, including `opus[1m]` when you temporarily switch away from Fable. For a single new session use `ANTHROPIC_MODEL='opus[1m]' omc`; use `ANTHROPIC_MODEL='claude-fable-5-1[1m]' omc` to select Fable again. `omc --check` shows the resolved lead model. Installs preserve your saved selection. Astra worker routing stays fixed. Reattaching keeps the existing session; these launch selections apply to new sessions. The check verifies configuration and runtime compatibility, not model availability or remaining credits.
+
 `omc-pair` remains a compatibility alias. Reasoning effort is separate from supervision: the lead uses high, supervised workers default to medium, high is available when justified, and independent review can use xhigh. Every worker uses the default service tier with Fast mode disabled. Medium-first remains experimental; the first matched trial was inconclusive.
 
 If Claude is signed out, both `omc` and `omc-check` report it directly: run `claude auth login` in that terminal, then retry `omc`. An existing login in a different `CLAUDE_CONFIG_DIR` does not establish authentication for the current shell. Authentication failures do not change the runtime lock.

@@ -606,6 +606,40 @@ class RuntimeCheckTests(unittest.TestCase):
             self.assertEqual(lock.read_bytes(), original, "A check must not automatically accept new lock values")
             return code, json.loads(output.getvalue())
 
+    def test_lead_selection_is_advisory_but_worker_model_remains_locked(self):
+        self.saved["config"]["lead_model"] = checker.LEAD_MODEL
+        for model in ("opus[1m]", "claude-opus-5-5", checker.LEAD_MODEL):
+            observed = copy.deepcopy(self.saved)
+            observed["config"]["lead_model"] = model
+            code, result = self.check(observed)
+            self.assertEqual(code, 0)
+            self.assertEqual(result["lock_values"]["config"]["lead_model"], model)
+            self.assertEqual(bool(result["notices"]), model != checker.LEAD_MODEL)
+            observed["config"]["worker_model"] = "other-worker"
+            code, result = self.check(observed)
+            self.assertEqual(code, 1)
+            self.assertTrue(any("config.worker_model" in item for item in result["failures"]))
+
+    def test_lead_selection_resolves_settings_environment_and_default(self):
+        self.assertEqual(checker.selected_lead_model({"model": "opus[1m]"}, {}), "opus[1m]")
+        self.assertEqual(checker.selected_lead_model({"model": "opus[1m]"},
+                         {"ANTHROPIC_MODEL": checker.LEAD_MODEL}), checker.LEAD_MODEL)
+        self.assertEqual(checker.selected_lead_model({}, {}), checker.LEAD_MODEL)
+        for model in (123, ["opus"], "opus --dangerous", "opus\n"):
+            with self.assertRaises(checker.CheckFailure):
+                checker.selected_lead_model({"model": model}, {})
+
+    def test_installer_preserves_user_model_and_only_defaults_a_fresh_install(self):
+        patch = kit.read_json(kit.ROOT / "config/claude-settings.json")
+        for model in ("opus[1m]", "claude-opus-5-5", checker.LEAD_MODEL):
+            base = {"model": model, "env": {"ANTHROPIC_MODEL": "opus"}}
+            result = kit.merge_settings(base, patch)
+            self.assertEqual(result["model"], model)
+            self.assertEqual(result["env"]["ANTHROPIC_MODEL"], "opus")
+            self.assertEqual(kit.merge_settings(result, patch), result)
+            self.assertEqual(base["model"], model)
+        self.assertEqual(kit.merge_settings({}, patch)["model"], checker.LEAD_MODEL)
+
     def test_claude_client_is_never_locked_or_reported(self) -> None:
         # The lock carries no Claude Code version, so client updates cannot cause drift.
         observed = copy.deepcopy(self.saved)

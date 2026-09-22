@@ -45,7 +45,7 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def merge_settings(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
-    result = deep_merge(base, {k: v for k, v in patch.items() if k != "hooks"})
+    result = deep_merge(base, {k: v for k, v in patch.items() if k != "hooks" and not (k == "model" and "model" in base)})
     hooks = copy.deepcopy(base.get("hooks", {}))
     markers = ("# omc-native-session", "# omc-runtime-lock-gate", "# omc-entry-policy")
     for event, additions in patch.get("hooks", {}).items():

@@ -98,6 +98,14 @@ def merged_settings(project: Path) -> dict[str, Any]:
     return result
 
 
+def selected_lead_model(settings: dict[str, Any], env: dict[str, str]) -> str:
+    """Resolve the user's Claude selection; the launcher passes it explicitly."""
+    model = env.get("ANTHROPIC_MODEL") or settings.get("model") or LEAD_MODEL
+    if not isinstance(model, str) or not model or any(char.isspace() for char in model):
+        raise CheckFailure("Invalid Claude lead model selection; choose a model in Claude settings or ANTHROPIC_MODEL")
+    return model
+
+
 def wrapper_target(source: str) -> tuple[str, Path, bool]:
     """Recognize the installed shell/macOS or Python/Linux wrapper target assignment."""
     shell = re.findall(r"(?m)^REAL=(.+)$", source)
@@ -189,8 +197,7 @@ def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
     if failures:
         raise CheckFailure("\n".join(failures))
     auth = inspect_claude_auth(clis["claude"], env)
-    lead_model = env.get("ANTHROPIC_MODEL") or settings.get("model")
-    check(lead_model == LEAD_MODEL, f"Lead model differs from {LEAD_MODEL}", failures)
+    lead_model = selected_lead_model(settings, env)
     node_code = """
 const {loadConfig, getConfigPaths, loadJsoncFile} = await import(process.argv[1]);
 const {normalizeClaudeLaunchArgs} = await import(new URL('../cli/launch.js', process.argv[1]));
@@ -380,11 +387,20 @@ def differences(expected: Any, actual: Any, prefix: str = "") -> list[str]:
 def runtime_differences(saved: dict, observed: dict) -> tuple[list[str], list[str]]:
     """Release labels are evidence; inspect_runtime probes actual CLI compatibility.
 
-    Keep every managed hash/config/path strict, including immutable Mac worker
+    Keep managed hashes, worker configuration and paths strict, including immutable Mac worker
     bytes. Never rewrite the saved lock just because an external updater ran.
     """
-    expected = {**saved, "versions": dict(saved.get("versions", {}))}
+    expected = {**saved, "versions": dict(saved.get("versions", {})), "config": dict(saved.get("config", {}))}
     notices = []
+    # Lead selection is a user preference, not a worker/integrity invariant.
+    # Keep it visible while allowing temporary quota-driven model switches.
+    if "lead_model" in observed.get("config", {}):
+        actual = observed["config"]["lead_model"]
+        selected_lead_model({"model": actual}, {})
+        before = expected["config"].get("lead_model")
+        if before != actual:
+            notices.append(f"config.lead_model: locked={before!r}, selected={actual!r}; user-selected Claude lead")
+        expected["config"]["lead_model"] = actual
     for key in ("codex_npm", "codex_worker"):
         actual = observed.get("versions", {}).get(key)
         if not isinstance(actual, str) or not re.fullmatch(r"codex-cli \d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", actual):
@@ -404,7 +420,8 @@ Exit codes: 0 healthy, 1 drift/failed check, 2 invalid invocation or inspection 
 The Claude Code client auto-updates and is not locked (reported under --json only);
 Codex client version changes are advisory: worker CLI capabilities and safeguards
 are checked directly. Normal checks never rewrite the lock. Managed OMC versions,
-configuration, paths, and integrity (including pinned Mac worker bytes) stay exact.
+worker configuration, paths, and integrity (including pinned Mac worker bytes) stay exact.
+The Claude lead model follows your settings or ANTHROPIC_MODEL; changes are notices.
 Run this check before new sessions; never use it to veto continuation or cleanup.
 
 Deliberate lock review/update (never automatic):

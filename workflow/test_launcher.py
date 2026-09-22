@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import shutil
+import shlex
 import uuid
 from pathlib import Path
 import tempfile
@@ -145,7 +146,7 @@ class LauncherTests(unittest.TestCase):
                     baseline_calls.append(args)
                     return subprocess.CompletedProcess(args, 0)
                 if args == [str(launcher.HOME / ".local/bin/omc-check"), "--json"]:
-                    facts = {"ok": True, "lock_values": {"config": {"worker_profile_efforts":
+                    facts = {"ok": True, "lock_values": {"config": {"lead_model": "opus[1m]", "worker_profile_efforts":
                         {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}}}}
                     return subprocess.CompletedProcess(args, 0, stdout=json.dumps(facts))
                 if args[0] == "tmux":
@@ -179,11 +180,14 @@ class LauncherTests(unittest.TestCase):
                     first = attached[-1]
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "medium")
+                    self.assertEqual(record["lead_model"], "opus[1m]")
                     environment = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first, "#{pane_start_command}"], capture_output=True, text=True, check=True).stdout
                     launch_file = root / 'state/sessions' / (first + '.sh')
                     self.assertIn(str(launch_file), environment)
                     self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-pair", launch_file.read_text())
                     self.assertIn('cage.py', launch_file.read_text())
+                    argv = shlex.split(launch_file.read_text().partition("\n")[2])
+                    self.assertEqual(argv[argv.index("--model") + 1], "opus[1m]")
                     self.assertEqual(launch_file.stat().st_mode & 0o777, 0o700)
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
@@ -244,7 +248,7 @@ class LauncherTests(unittest.TestCase):
     def test_trial_requires_verified_effective_profiles(self):
         expected = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
         for mapping in ({}, {**expected, "omc-pair": "high"}, expected):
-            facts = {"ok": True, "lock_values": {"config": {"worker_profile_efforts": mapping}}}
+            facts = {"ok": True, "lock_values": {"config": {"lead_model": "opus[1m]", "worker_profile_efforts": mapping}}}
             with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(facts))):
                 if mapping == expected:
                     self.assertEqual(launcher.inspect_shared_runtime(), facts)
