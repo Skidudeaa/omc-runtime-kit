@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import throttle
 
@@ -137,6 +138,62 @@ class ThrottleTests(unittest.TestCase):
         self.assertEqual(body["trigger"], "leader_pending")
         self.assertEqual(body["request_message_id"], "req-1")
         self.assertIn("recorded budget", body["text"])
+
+    def test_linked_baseline_teams_are_discovered_from_session_ledger_index(self):
+        project = Path(self.tmp.name) / "project"
+        base = project / ".omc/baselines/review-1"
+        team = base / ".omc/state/team/review-team"
+        team.mkdir(parents=True)
+        (team / "config.json").write_text(json.dumps({"tmux_session": "omc-pair-x:0"}))
+        foreign = base / ".omc/state/team/other-session"
+        foreign.mkdir(parents=True)
+        (foreign / "config.json").write_text(json.dumps({"tmux_session": "omc-pair-y:0"}))
+        index = project / "ledgers.jsonl"
+        index.write_text(json.dumps(str(base / ".omc/state/pair-ledger")) + "\n")
+        roots = throttle.team_roots(project / ".omc/state/team", index, "omc-pair-x")
+        self.assertEqual(roots, [team.resolve()])
+
+    def test_completed_team_needs_native_and_ledger_terminal_proof(self):
+        config = json.loads((self.root / "config.json").read_text())
+        config["lifecycle_state"] = "running"
+        (self.root / "config.json").write_text(json.dumps(config))
+        self.task("1", "completed", None)
+        task_file = self.root / "tasks/task-1.json"
+        task = json.loads(task_file.read_text())
+        task["completed_at"] = iso(-timedelta(minutes=3))
+        task_file.write_text(json.dumps(task))
+        step = {"phase": "completed", "binding": {"team": "team-a", "task": "1"}}
+        with mock.patch.object(throttle, "ledger_steps", return_value=[step]):
+            self.assertTrue(throttle.completed_team_ready(self.root, NOW))
+            task["completed_at"] = iso(-timedelta(seconds=30))
+            task_file.write_text(json.dumps(task))
+            self.assertFalse(throttle.completed_team_ready(self.root, NOW))
+            self.assertTrue(throttle.completed_team_ready(self.root, NOW, grace=timedelta(0)))
+            task["status"] = "in_progress"
+            task_file.write_text(json.dumps(task))
+            self.assertFalse(throttle.completed_team_ready(self.root, NOW, grace=timedelta(0)))
+            task["status"] = "completed"
+            task_file.write_text(json.dumps(task))
+        with mock.patch.object(throttle, "ledger_steps", return_value=[{**step, "phase": "held"}]):
+            self.assertFalse(throttle.completed_team_ready(self.root, NOW, grace=timedelta(0)))
+
+    def test_terminal_shutdown_uses_native_gate_from_exact_baseline(self):
+        project = Path(self.tmp.name) / "project"
+        team = project / ".omc/state/team/terminal-team"
+        team.mkdir(parents=True)
+        (team / "config.json").write_text(json.dumps({"lifecycle_state": "running"}))
+        logs = []
+        ok_status = mock.Mock(returncode=0, stdout="team=terminal-team phase=completed\nleader_next_action=shutdown\n", stderr="")
+        preserved = mock.Mock(returncode=1, stdout="", stderr="Team shutdown preserved: worktrees_preserved")
+        with mock.patch.object(throttle.subprocess, "run", side_effect=[ok_status, preserved]) as run:
+            throttle.shutdown_completed(Path("/runtime"), team, logs.append)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[1].args[0], ["/runtime", "team", "shutdown", "terminal-team"])
+        self.assertEqual(run.call_args_list[1].kwargs["cwd"], project)
+        self.assertIn("worktrees_preserved", logs[0]["output"])
+        with mock.patch.object(throttle.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="phase=working", stderr="")) as run:
+            throttle.shutdown_completed(Path("/runtime"), team, logs.append)
+        self.assertEqual(run.call_count, 1)
 
 
 if __name__ == "__main__":

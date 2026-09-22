@@ -8,11 +8,15 @@ Watch durable team state and inject a `throttle_checkin` mailbox message when
   * a working worker has gone quiet with no message for too long, or
   * recorded reports, failed checks or lead instructions repeat unchanged.
 
+After every native task and bound step in a team is completed, shut that team
+down through the native lifecycle gate. This preserves dirty worktrees and
+recovery evidence while releasing idle Codex workers.
+
 Repetition is a cue for judgment, not proof of wasted work. Time, complexity
 and failed-attempt counts never establish loss of direction by themselves.
 
-It never edits task lifecycle, never resends uncertain messages, and never
-kills anything. It exits when the B tmux session it belongs to disappears.
+It never edits task lifecycle or resends uncertain messages. It exits when the
+B tmux session it belongs to disappears.
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ WORKER_QUIET = timedelta(minutes=25)
 LEASE_WARNING = timedelta(minutes=3)
 REPEAT_EVERY = timedelta(minutes=5)
 POLL_SECONDS = 30
+COMPLETED_GRACE = timedelta(minutes=2)
 REQUEST_KINDS = {"consult", "step_ready"}
 
 
@@ -334,6 +339,60 @@ def team_belongs_to_session(team_root: Path, session: str) -> bool:
     return tmux_session.split(":", 1)[0] == session
 
 
+def team_roots(default_dir: Path, ledger_index: Path, session: str) -> list[Path]:
+    """Discover linked baseline teams through the lead's existing cage index."""
+    dirs = {default_dir}
+    if ledger_index.exists():
+        if ledger_index.is_symlink():
+            raise ValueError("linked cage journal index")
+        for line in ledger_index.read_text().splitlines():
+            journal = Path(json.loads(line))
+            if not journal.is_absolute():
+                raise ValueError("invalid cage journal path")
+            journal = journal.resolve()
+            if (journal.name != "pair-ledger" or journal.parent.name != "state"
+                    or journal.parent.parent.name != ".omc"):
+                raise ValueError("invalid cage journal path")
+            dirs.add(journal.parent / "team")
+    return sorted(team for directory in dirs if directory.is_dir()
+                  for team in directory.iterdir() if team.is_dir() and not team.is_symlink()
+                  and team_belongs_to_session(team, session))
+
+
+def completed_team_ready(team_root: Path, now: datetime, *, grace: timedelta = COMPLETED_GRACE) -> bool:
+    """Require native and supervised terminal proof before automatic shutdown."""
+    config = read_json(team_root / "config.json") or {}
+    if config.get("lifecycle_state") != "running":
+        return False
+    tasks = [read_json(path) for path in (team_root / "tasks").glob("task-*.json")]
+    if not tasks or any(not task or task.get("status") != "completed"
+                        or not parse_ts(task.get("completed_at"))
+                        or now - parse_ts(task["completed_at"]) < grace for task in tasks):
+        return False
+    steps = ledger_steps(team_root)
+    task_ids = {str(task["id"]) for task in tasks}
+    return (bool(steps) and {str((step.get("binding") or {}).get("task")) for step in steps} == task_ids
+            and all(step.get("phase") == "completed" and not step.get("pending") for step in steps))
+
+
+def shutdown_completed(runtime: Path, team_root: Path, log) -> None:
+    """Let native status and shutdown arbitrate termination and dirty-worktree preservation."""
+    project = team_root.parents[3]  # <project>/.omc/state/team/<name>
+    status = subprocess.run([str(runtime), "team", "status", team_root.name], cwd=project,
+                            capture_output=True, text=True, timeout=60)
+    lines = set(status.stdout.splitlines())
+    if (status.returncode or f"team={team_root.name} phase=completed" not in lines
+            or "leader_next_action=shutdown" not in lines):
+        log({"event": "terminal_status_changed", "team": team_root.name,
+             "exit": status.returncode, "output": status.stdout + status.stderr})
+        return
+    result = subprocess.run([str(runtime), "team", "shutdown", team_root.name], cwd=project,
+                            capture_output=True, text=True, timeout=120)
+    config = read_json(team_root / "config.json") or {}
+    log({"event": "terminal_shutdown", "team": team_root.name, "exit": result.returncode,
+         "lifecycle_state": config.get("lifecycle_state"), "output": result.stdout + result.stderr})
+
+
 def send(runtime: Path, project: Path, finding: Finding, log) -> None:
     payload = {"team_name": finding.team, "from_worker": SENDER, "to_worker": finding.recipient, "body": render(finding)}
     result = subprocess.run([str(runtime), "team", "api", "send-message", "--input", json.dumps(payload), "--json"],
@@ -364,34 +423,38 @@ def main() -> int:
     from pair_runtime import Native
     native = Native(args.project, args.runtime.parent.parent)
     team_dir = native.team_root("pair-ledger").parent
+    ledger_index = Path.home() / ".local/share/omc-pair/sessions" / (args.session + ".ledgers.jsonl")
 
     log({"event": "start", "session": args.session, "project": str(args.project), "pid": os.getpid()})
     last_sent: dict[str, datetime] = {}
     while True:
-        if not lead_alive(args.session):
+        lead_present = lead_alive(args.session)
+        now = datetime.now(timezone.utc)
+        try:
+            roots = team_roots(team_dir, ledger_index, args.session)
+        except (OSError, ValueError) as error:
+            log({"event": "discovery_error", "error": str(error)})
+            roots = []
+        for team_root in roots:
+            try:
+                if completed_team_ready(team_root, now, grace=COMPLETED_GRACE if lead_present else timedelta(0)):
+                    shutdown_completed(args.runtime, team_root, log)
+                    continue
+                if lead_present:
+                    findings = evaluate(team_root, now)
+                    for finding in findings:
+                        previous = last_sent.get(finding.key)
+                        if previous and now - previous < REPEAT_EVERY:
+                            continue
+                        send(args.runtime, team_root.parents[3], finding, log)
+                        last_sent[finding.key] = now
+            except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+                log({"event": "inspect_error", "team": team_root.name, "error": str(error)})
+        if not lead_present:
             log({"event": "exit", "reason": "lead_pane_gone"})
             # Take the now-empty session down with us so it cannot block A.
             subprocess.run(["tmux", "kill-session", "-t", args.session], capture_output=True)
             return 0
-        now = datetime.now(timezone.utc)
-        if team_dir.is_dir():
-            for team_root in sorted(p for p in team_dir.iterdir() if p.is_dir()):
-                if not team_belongs_to_session(team_root, args.session):
-                    continue
-                try:
-                    findings = evaluate(team_root, now)
-                except (OSError, ValueError, sqlite3.Error) as error:
-                    log({"event": "inspect_error", "team": team_root.name, "error": str(error)})
-                    continue
-                for finding in findings:
-                    previous = last_sent.get(finding.key)
-                    if previous and now - previous < REPEAT_EVERY:
-                        continue
-                    try:
-                        send(args.runtime, args.project, finding, log)
-                    except (OSError, subprocess.SubprocessError) as error:
-                        log({"event": "send_error", "key": finding.key, "error": str(error)})
-                    last_sent[finding.key] = now
         time.sleep(args.poll_seconds)
 
 
