@@ -1,5 +1,7 @@
 # Consolidated source — 2026-09-18
 
+Latest repair: [user-selected Claude leads and Opus quota fallback](../HANDOFF-2026-09-22-LEAD-MODEL-SELECTION.md). **Mac active; DigitalOcean tested and staged while sessions run.** Opus 5.5 also requires updating the droplet's Claude Code 2.1.277 to at least 2.1.280. Earlier both-host activation statements below refer to previous releases.
+
 Latest: [direction supervision and both-host activation](../HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md). Older notes below are historical.
 
 Current behavior and activation: [execution authority and acceptance recovery](../HANDOFF-2026-09-21-EXECUTION-MANDATE.md). The older two-strike/mandatory-orientation notes below are historical; existing ledgers retain their original limits, while new registrations use the current STEP_PROTOCOL.

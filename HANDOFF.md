@@ -1,5 +1,7 @@
 # Current OMC handoff
 
+Latest repair: [user-selected Claude leads and Opus quota fallback](HANDOFF-2026-09-22-LEAD-MODEL-SELECTION.md). **Mac active; DigitalOcean tested and staged while sessions run.** Opus 5.5 also requires updating the droplet's Claude Code 2.1.277 to at least 2.1.280. Earlier both-host activation statements below refer to previous releases.
+
 Current release: [direction supervision](HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md) is active on **Mac and DigitalOcean**. It adds objective-linked evidence notices and scrutiny of lead instructions without automatically pausing useful work. Both installed checks pass. This handoff supersedes the active runtime paths below.
 
 Latest work: [execution authority and recovery from bad acceptance](HANDOFF-2026-09-21-EXECUTION-MANDATE.md). This supersedes the earlier two-attempt and pre-implementation-only correction guidance. See that handoff for current activation evidence and limits.
