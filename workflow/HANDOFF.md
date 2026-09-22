@@ -1,6 +1,6 @@
 # Consolidated source — 2026-09-18
 
-Latest repair: [user-selected Claude leads and both-host activation](../HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md). **Mac and DigitalOcean active.** Completed droplet teams were shut down with dirty worktrees preserved. Earlier activation statements below are historical.
+Latest repair: [user-selected Claude leads and linked-team cleanup](../HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md). **Mac and DigitalOcean active.** The session monitor now sees linked baseline teams and shuts down fully completed ones through the native gate. Earlier activation statements below are historical.
 
 Latest: [direction supervision and both-host activation](../HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md). Older notes below are historical.
 

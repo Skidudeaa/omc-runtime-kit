@@ -1,6 +1,6 @@
 # Current OMC handoff
 
-Latest repair: [user-selected Claude leads, both-host activation, and completed-team cleanup](HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md). **Mac and DigitalOcean active.** The droplet's Claude Code is 2.1.280; completed workers were stopped with their dirty worktrees preserved. Automatic shutdown of completed teams remains a separate lifecycle issue. Earlier activation statements below are historical.
+Latest repair: [user-selected Claude leads and linked-team process cleanup](HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md). **Mac and DigitalOcean active.** The droplet's Claude Code is 2.1.280. The session monitor now discovers linked baseline teams and retires fully completed ones through native shutdown while preserving dirty worktrees. Earlier activation statements below are historical.
 
 Current release: [direction supervision](HANDOFF-2026-09-21-DIRECTION-SUPERVISION.md) is active on **Mac and DigitalOcean**. It adds objective-linked evidence notices and scrutiny of lead instructions without automatically pausing useful work. Both installed checks pass. This handoff supersedes the active runtime paths below.
 
