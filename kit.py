@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 from typing import Any
 from uuid import uuid4
 
@@ -66,6 +67,12 @@ def installation_lead_model(project: Path) -> str:
     checker = runpy.run_path(str(ROOT / "runtime/omc-check.py"))
     settings = checker["merged_settings"](project)
     return checker["selected_lead_model"](settings, checker["effective_settings_env"](settings, dict(os.environ)))
+
+
+def installation_direct_codex_model(home: Path) -> str | None:
+    # OMC workers override this personal default. Keep the reviewed install
+    # candidate equal to the observed value so advisory drift does not veto it.
+    return tomllib.loads((home / ".codex/config.toml").read_text()).get("model")
 
 
 def merge_instructions(existing: str, block: str) -> str:
@@ -361,6 +368,7 @@ def prepare(project: Path, python_override: str | None = None) -> tuple[release.
         if sys.platform == "linux":
             expected["integrity"]["legacy_omc_entry_sha256"] = release.sha256(Path(ctx["legacyEntry"]).read_bytes())
     expected["config"]["lead_model"] = installation_lead_model(project)
+    expected["config"]["direct_codex_model"] = installation_direct_codex_model(layout.home)
     expected["integrity"]["entry_policy_sha256"] = release.sha256(entry_content)
     expected["integrity"]["observer_session_sha256"] = release.sha256(observer_source)
     expected["integrity"].update(worker_wrapper_sha256=release.sha256(wrapper.read_bytes()),

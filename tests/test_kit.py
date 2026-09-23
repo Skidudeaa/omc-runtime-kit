@@ -40,6 +40,13 @@ class KitTests(unittest.TestCase):
         drift, _ = checker.runtime_differences(saved, observed)
         self.assertTrue(any('config.worker_model' in item for item in drift))
 
+    def test_install_candidate_records_personal_codex_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / '.codex').mkdir()
+            (home / '.codex/config.toml').write_text('model = "gpt-6-sol"\n')
+            self.assertEqual(kit.installation_direct_codex_model(home), 'gpt-6-sol')
+
     def test_vendor_verification_keeps_only_changed_payload_and_still_checks_omitted_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
