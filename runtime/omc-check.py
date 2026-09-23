@@ -237,7 +237,8 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         check(config.get("roles", {}).get(role) == {"provider": "codex", "model": WORKER_MODEL},
               f"Worker role {role} is not explicitly routed to Astra", failures)
     direct_config = tomllib.loads((Path.home() / ".codex/config.toml").read_text())
-    check(direct_config.get("model") == WORKER_MODEL, "Direct Codex model is not Astra", failures)
+    # The personal Codex default does not select OMC workers. The wrapper and
+    # effective OMC role routes are checked independently below and above.
     wrapper = Path.home() / ".local/bin/codex"
     _, worker_target, _ = wrapper_target(wrapper.read_text())
     npm_codex = npm_root / "@openai/codex/bin/codex.js"
@@ -409,6 +410,12 @@ def runtime_differences(saved: dict, observed: dict) -> tuple[list[str], list[st
         if before != actual:
             notices.append(f"config.lead_model: locked={before!r}, selected={actual!r}; user-selected Claude lead")
         expected["config"]["lead_model"] = actual
+    if "direct_codex_model" in observed.get("config", {}):
+        actual = observed["config"]["direct_codex_model"]
+        before = expected["config"].get("direct_codex_model")
+        if before != actual:
+            notices.append(f"config.direct_codex_model: locked={before!r}, observed={actual!r}; personal Codex default, OMC worker route checked separately")
+        expected["config"]["direct_codex_model"] = actual
     for key in ("codex_npm", "codex_worker"):
         actual = observed.get("versions", {}).get(key)
         if not isinstance(actual, str) or not re.fullmatch(r"codex-cli \d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", actual):
@@ -430,6 +437,7 @@ Codex client version changes are advisory: worker CLI capabilities and safeguard
 are checked directly. Normal checks never rewrite the lock. Managed OMC versions,
 worker configuration, paths, and integrity (including pinned Mac worker bytes) stay exact.
 The Claude lead model follows your settings or ANTHROPIC_MODEL; changes are notices.
+Your personal Codex default is a notice; OMC worker model and safeguards remain strict.
 Run this check before new sessions; never use it to veto continuation or cleanup.
 
 Deliberate lock review/update (never automatic):

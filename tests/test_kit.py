@@ -28,6 +28,18 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_personal_codex_default_is_advisory_but_worker_route_is_strict(self):
+        saved = {'versions': {'codex_npm': 'codex-cli 1.2.3', 'codex_worker': 'codex-cli 1.2.3'},
+                 'config': {'direct_codex_model': 'gpt-6-astra', 'worker_model': 'gpt-6-astra'}}
+        observed = copy.deepcopy(saved)
+        observed['config']['direct_codex_model'] = 'gpt-6-sol'
+        drift, notices = checker.runtime_differences(saved, observed)
+        self.assertEqual(drift, [])
+        self.assertTrue(any('personal Codex default' in notice for notice in notices))
+        observed['config']['worker_model'] = 'gpt-6-sol'
+        drift, _ = checker.runtime_differences(saved, observed)
+        self.assertTrue(any('config.worker_model' in item for item in drift))
+
     def test_vendor_verification_keeps_only_changed_payload_and_still_checks_omitted_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
