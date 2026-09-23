@@ -22,6 +22,30 @@ class TripwireTests(unittest.TestCase):
     claimed = test_step_runtime.StepTests.claimed
     request = test_step_runtime.StepTests.request
     # Reuse the real Git/ledger fixture and its normal lifecycle helpers.
+    def test_broken_pytest_harness_is_rejected_before_worker_registration(self):
+        from pair_runtime import Ledger
+
+        tests = self.repo / 'tests'
+        tests.mkdir()
+        (tests / 'test_sample.py').write_text('def test_feature(): assert True\n')
+        subprocess.run(['git', '-C', self.repo, 'add', 'tests/test_sample.py'], check=True)
+        subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                        '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'acceptance'], check=True)
+        pytest = self.root / 'pytest'
+        pytest.write_text('#!/bin/sh\nexit 4\n')
+        pytest.chmod(0o755)
+        journal = Ledger(self.root / 'probe-journal', self.native)
+        try:
+            with self.assertRaisesRegex(ValueError, 'pytest harness failed before worker registration'):
+                journal.register({'work_id': 'broken-harness', 'workspace': str(self.repo), 'scope': ['main.py'],
+                                  'acceptance_files': ['tests/test_sample.py'],
+                                  'acceptance_argv': [str(pytest), 'tests/test_sample.py'],
+                                  'brief': 'Feature works', 'rollback': 'restore main.py', 'external_effects': []})
+            self.assertEqual(journal.db.execute('SELECT count(*) FROM steps').fetchone()[0], 0)
+            self.assertFalse(list(tests.glob('test_omc_harness_*.py')))
+        finally:
+            journal.db.close()
+
     def test_committing_cannot_hide_out_of_scope_changes(self):
         self.claimed()
         (self.repo / 'unowned.txt').write_text('outside contract')

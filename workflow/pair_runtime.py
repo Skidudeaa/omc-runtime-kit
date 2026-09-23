@@ -569,6 +569,15 @@ class Ledger:
             contract['reviewed_commit'] = args['reviewed_commit']
         else:
             contract['tripwire'] = tripwire.prepare(root, files, argv, args.get('falsifiers', []), args['brief'])
+            skip_reason = args.get('harness_probe_skip_reason')
+            require(skip_reason is None or (isinstance(skip_reason, str) and skip_reason.strip()),
+                    'harness_probe_skip_reason must explain why baseline setup cannot pass')
+            if skip_reason:
+                contract['harness_probe_skip_reason'] = skip_reason
+            else:
+                for check in contract['tripwire']['checks']:
+                    tripwire.probe_pytest_harness(check, root)
+            require(not changed_files(root), 'acceptance harness probe changed the registration workspace')
         with self.transaction():
             require(not self.db.execute("SELECT 1 FROM steps WHERE id=?", (work_id,)).fetchone(), "work_id already exists; resume its journal")
             for other in self.all():

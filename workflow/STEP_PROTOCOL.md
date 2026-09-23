@@ -22,6 +22,8 @@ On Linux, preflight also requires the live session observer. Its identity is car
 
 New registrations default to `execution_mode:"autonomous"`: a fresh bound claim enters `working`, authorizing the assignment without an initial consult/continue/ack exchange. Use `execution_mode:"consult-first"` when an unresolved decision warrants it. A released/reclaimed or adopted generation still needs a fresh decision. A material consultation pauses work normally, and finish always requires checked proof and acknowledgement.
 
+Registration probes recognizable pytest commands against a temporary sibling test under the same clean environment used by `step check`. The probe runs pytest setup and package imports without executing the feature assertions, then removes its file. A plugin or root-package failure rejects registration before any worker claim. If baseline package setup intentionally depends on the unimplemented feature, provide a concrete `harness_probe_skip_reason` in the registration; the normal fixed acceptance still runs at `step check`. Runner flags and pytest import mode are part of the frozen contract, so correct them before dispatch.
+
 `attempt_limit` is optional: omitted or null means no fixed cap, a positive integer sets an explicit ceiling. Honor any user budget. Failure classification and recovery are still required before revise/replacement, and attempts never reset across teams. Older contracts lacking these fields retain consult-first and the original two-attempt limit. There is no automatic retry loop; the lead must choose a changed approach from evidence.
 
 ### One tripwire, several falsifiers

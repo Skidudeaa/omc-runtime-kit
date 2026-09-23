@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import time
+import uuid
 
 
 CONFIG_NAMES = {'conftest.py', 'pytest.ini', 'tox.ini', 'setup.cfg', 'pyproject.toml',
@@ -118,6 +119,51 @@ def environment(source=None):
             env.pop(key)
     env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTHONDONTWRITEBYTECODE='1', GIT_TERMINAL_PROMPT='0')
     return env
+
+
+def probe_pytest_harness(check, root, timeout=30):
+    """Exercise pytest setup with a trivial test before freezing a worker contract.
+
+    The real acceptance test may correctly fail on the baseline because the
+    feature is missing. A sibling test instead checks plugin loading, package
+    import and collection without executing that feature's assertions.
+    """
+    argv = check['argv']
+    executable = Path(argv[0]).name
+    module = len(argv) > 2 and argv[1:3] == ['-m', 'pytest']
+    if not (module or executable in {'pytest', 'py.test'}):
+        return None
+    targets = []
+    for index, arg in enumerate(argv[3:] if module else argv[1:], start=3 if module else 1):
+        name = arg.split('::', 1)[0]
+        if name.endswith('.py') and name in check['files']:
+            targets.append((index, name))
+    if not targets:
+        return None
+    parent = (root / targets[0][1]).parent
+    if not parent.is_dir() or parent.is_symlink():
+        raise ValueError('pytest harness target directory is missing or linked')
+    path = parent / f'test_omc_harness_{uuid.uuid4().hex}.py'
+    if path.exists():
+        raise ValueError('pytest harness probe path already exists')
+    path.write_text('def test_omc_harness_probe():\n    assert True\n')
+    try:
+        positions = {index for index, _ in targets}
+        probe_argv = [arg for index, arg in enumerate(argv) if index not in positions]
+        probe_argv.append(str(path.relative_to(root)))
+        # Keep pytest from leaving a cache in the clean registration workspace.
+        probe_argv.extend(['-p', 'no:cacheprovider'])
+        try:
+            result = subprocess.run(probe_argv, cwd=root, env=environment(), capture_output=True,
+                                    text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError('pytest harness probe timed out before worker registration') from exc
+        if result.returncode:
+            detail = (result.stdout + result.stderr).strip()[-1200:]
+            raise ValueError(f'pytest harness failed before worker registration (exit {result.returncode}): {detail}')
+        return {'argv': probe_argv, 'returncode': 0}
+    finally:
+        path.unlink()
 
 
 def run_checks(checks, root, folder, identity, timeout, started_child, verify_inputs=lambda: None, clean_environment=True):
