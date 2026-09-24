@@ -47,7 +47,7 @@ PINNED = [
     "skill-bodies/team/SKILL.md", "skill-bodies/autopilot/SKILL.md",
     "bridge/cli.cjs", "bridge/team.js", "bridge/runtime-cli.cjs",
     "dist/team/worker-bootstrap.js", "dist/team/team-ops.js", "dist/team/monitor.js", "dist/team/team-evidence-archive.js", "dist/utils/omc-cli-rendering.js",
-    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "python_runtime.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md",
+    "bin/omc-pair-runtime", "coordinator.txt", "throttle.py", "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "observer_session.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "python_runtime.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
@@ -223,7 +223,7 @@ def build(args) -> int:
     restore_kit_source(candidate)
     shutil.copyfile(KIT / "runtime/observer_session.py", candidate / "observer_session.py")
     shutil.copyfile(KIT / "runtime/python_runtime.py", candidate / "python_runtime.py")
-    for name in ("coordinator.txt", "throttle.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
+    for name in ("coordinator.txt", "throttle.py", "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
         shutil.copyfile(HERE / name, candidate / name)
     if freeze_source(KIT, candidate / "kit") != initial_source:
         raise ValueError("OMC source changed while freezing it; candidate was not activated")

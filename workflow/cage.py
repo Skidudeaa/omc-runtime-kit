@@ -14,8 +14,10 @@ import shlex
 import sqlite3
 import sys
 import time
+from datetime import datetime
 
 import tripwire
+import dispatch_budget
 
 
 WRITE_TOOLS = {'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'}
@@ -26,6 +28,46 @@ MUTATORS = {'rm', 'mv', 'cp', 'ln', 'sed', 'perl', 'patch', 'truncate', 'tee', '
 def deny(reason):
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                    'permissionDecisionReason': 'OMC tripwire: ' + reason}}
+
+
+def budget_lifecycle_command(data):
+    """Allow only native status/checkpoint/hold traffic after the hard cap."""
+    if data.get('tool_name') != 'Bash':
+        return False
+    command = (data.get('tool_input') or {}).get('command', '')
+    try:
+        words = shlex.split(command)
+    except (TypeError, ValueError):
+        return False
+    if not words or Path(words[0]).name not in {'omc', 'omc-pair-runtime'}:
+        return False
+    args = words[1:]
+    if len(args) >= 2 and args[0] == 'step' and args[1] in {'status', 'request', 'release', 'progress'}:
+        return True
+    return len(args) >= 3 and args[:2] == ['team', 'api'] and args[2] in {
+        'send-message', 'read-task', 'read-worker-status', 'write-worker-status',
+        'checkpoint-task', 'mailbox-list', 'update-worker-heartbeat'}
+
+
+def budget_limit_state() -> str | None:
+    path_text = os.environ.get('OMC_PAIR_BUDGET_FILE')
+    if not path_text:
+        return None
+    path = Path(path_text)
+    status = path.with_suffix('.status.json')
+    try:
+        saved = json.loads(status.read_text())
+        if time.time() - datetime.fromisoformat(saved['at']).timestamp() < 10:
+            view = saved
+        else:
+            view = dispatch_budget.snapshot(dispatch_budget.load(path))
+    except (OSError, ValueError, KeyError, TypeError):
+        view = dispatch_budget.snapshot(dispatch_budget.load(path))
+    if view['hard_limit_reached']:
+        return 'hard'
+    if view['lead_review_required']:
+        return 'review'
+    return None
 
 
 def targets(tool, payload):
@@ -214,6 +256,12 @@ def main():
     ledger = None
     try:
         data = json.load(sys.stdin)
+        if os.environ.get('OMC_TEAM_WORKER'):
+            limit = budget_limit_state()
+            if limit and not budget_lifecycle_command(data):
+                reason = ('OMC raw-token budget reached' if limit == 'hard' else 'OMC lead budget review required')
+                print(json.dumps(deny(reason + '; checkpoint and pause the native step')))
+                return 0
         # Use OMC's native state resolver, not an invented .git directory layout.
         from pair_runtime import Native
         leader = Path(os.environ.get('OMC_TEAM_LEADER_CWD') or os.environ.get('OMC_CAGE_LEADER') or data['cwd'])

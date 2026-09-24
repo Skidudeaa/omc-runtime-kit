@@ -17,6 +17,8 @@ Source repository for Amo's project-independent Fable-lead / Astra-worker setup,
 - Credentials, authentication files, transcripts, memories, active teams, project code, node_modules, and unrelated settings are excluded.
 
 ## Commands
+Supervised sessions expose `omc --budget` for raw Codex worker traffic and remaining launches. A lead review hold is cleared with `omc budget decide --evidence TEXT --next-action TEXT` after examining the work. Defaults are 3 teams, 4 worker launches, 2 workers per team, and 5 million raw worker tokens per session, plus 20 million raw worker tokens across supervised sessions on one host in a rolling seven days. These counts are not the account's weighted weekly allowance. At a hard limit, worker tools pause at the next hook boundary while native status, checkpoint, and release commands remain available. The preserved legacy mode is outside this supervised budget.
+
 Use Python 3.11 or newer from the target repository. Adjust `kit` if you move this saved release:
 ```sh
 kit="$HOME/jan25/omc/kit.py"

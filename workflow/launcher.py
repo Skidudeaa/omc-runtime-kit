@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import uuid
+import dispatch_budget
 from candidate_source import source_identity
 from host_runtime import executable, legacy_entry, lead_permissions, process_cwd, prefer_managed_commands
 from collections.abc import Iterator
@@ -317,8 +318,14 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "lead_model": lead_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
         "effective_effort": runtime_facts["lock_values"]["config"]["worker_profile_efforts"][worker_profile],
         "candidate_root": str(root)}), 0o600)
+    budget_file = STATE / "budgets" / (name + ".json")
+    dispatch_budget.create(budget_file, Path.cwd(), name)
     command = shlex.join([
-        "env", "-u", "ANTHROPIC_API_KEY", "OMC_PAIR_ACTIVE=1", "SHELL=/bin/bash", "OMC_TEAM_NO_RC=1",
+        "env", "-u", "ANTHROPIC_API_KEY", "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
+        "OMC_PAIR_BUDGET_FILE=" + str(budget_file),
+        "OMC_PAIR_BUDGET_SCRIPT=" + str(root / "dispatch_budget.py"),
+        "OMC_PAIR_BUDGET_PYTHON=" + select_python(),
+        "SHELL=/bin/bash", "OMC_TEAM_NO_RC=1",
         "OMC_CODEX_WORKER_PROFILE=" + worker_profile,
         "OMC_CAGE_LEADER=" + str(Path.cwd()),
         "OMC_CAGE_RUNTIME=" + str(root),
@@ -345,10 +352,31 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "--session", name, "--project", str(Path.cwd()),
         "--runtime", str(root / "bin/omc-pair-runtime"),
         "--log", str(STATE / "throttle" / f"{name}.jsonl"),
+        "--budget-file", str(budget_file),
     ])
     subprocess.run(["tmux", "new-window", "-d", "-t", name, "-n", "throttle", throttle], env=child_env, check=True)
     subprocess.run(["tmux", "select-window", "-t", f"{name}:0"], env=child_env)
     return name
+
+
+def budget_command(args: list[str]) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(prog="omc budget")
+    parser.add_argument("operation", nargs="?", choices=("status", "decide"), default="status")
+    parser.add_argument("--evidence", default="")
+    parser.add_argument("--next-action", default="")
+    parsed = parser.parse_args(args)
+    if os.environ.get("OMC_PAIR_BUDGET_FILE"):
+        path = Path(os.environ["OMC_PAIR_BUDGET_FILE"])
+    else:
+        scope = project_scope(Path.cwd())
+        files = sorted((STATE / "budgets").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        path = next((p for p in files if release.object_at(p).get("project") == str(Path.cwd().resolve())), None)
+        if path is None:
+            raise ValueError(f"No supervised OMC budget for {scope[0]}")
+    view = dispatch_budget.run(path, parsed.operation, evidence=parsed.evidence, next_action=parsed.next_action)
+    print(json.dumps(view, indent=2))
+    return 0
 
 
 def main() -> int:
@@ -360,6 +388,8 @@ def main() -> int:
                   "omc --worker-policy high-first [task] — supervised work with high effort.\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
+                  "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
+                  "omc budget decide --evidence TEXT --next-action TEXT — record the lead's direction at a review hold.\n"
                   "omc --check — verify the runtime without launching.\n"
                   "omc team status/shutdown ...; omc step ... — supervised inspection and recovery.\n"
                   "omc --legacy [args] — explicit unsupervised fallback.\n"
@@ -377,6 +407,10 @@ def main() -> int:
         if args == ["--status"]:
             print(json.dumps(describe(), indent=2))
             return 0
+        if args == ["--budget"]:
+            return budget_command([])
+        if args[:1] == ["budget"]:
+            return budget_command(args[1:])
         if args == ["--check"]:
             manifest = release.object_at(MANIFEST)
             verify_candidate(manifest, require_current_source=True)

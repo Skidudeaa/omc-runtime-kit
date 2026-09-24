@@ -526,11 +526,13 @@
    };
    const startupContext: StartupPaneContext = await spawnOwnedWorkerInPane(
      opts.sessionName,
-@@ -1435,6 +1453,9 @@
+@@ -1435,6 +1453,11 @@
    const promptMode = isPromptModeAgent(agentType);
    const providerEnv = {
      ...getModelWorkerEnv(input.teamName, sagaInput.workerName, agentType),
 +    ...(process.env.OMC_PAIR_ACTIVE === '1' ? { OMC_PAIR_ACTIVE: '1' } : {}),
++    ...(process.env.OMC_PAIR_BUDGET_FILE ? { OMC_PAIR_BUDGET_FILE: process.env.OMC_PAIR_BUDGET_FILE } : {}),
++    ...(process.env.OMC_PAIR_BUDGET_SCRIPT ? { OMC_PAIR_BUDGET_SCRIPT: process.env.OMC_PAIR_BUDGET_SCRIPT } : {}),
 +    ...(process.env.OMC_PAIR_OBSERVER_SESSION
 +      ? { OMC_PAIR_OBSERVER_SESSION: process.env.OMC_PAIR_OBSERVER_SESSION } : {}),
      OMC_TEAM_STATE_ROOT: teamStateRoot(input.cwd, input.teamName),
@@ -569,6 +571,27 @@
        ...(config.tasks[i].delegation ? { delegation: config.tasks[i].delegation } : {}),
        created_at: new Date().toISOString(),
      }, null, 2), 'utf-8');
+@@ -3253,5 +3274,19 @@
+   const sanitized = sanitizeTeamName(config.teamName);
+   const leaderCwd = resolve(config.cwd);
+   validateTeamName(sanitized);
++  // Reserve the host-local B budget before team state or a provider exists.
++  // All CLI, job, and native v2 dispatch paths converge here.
++  if (process.env.OMC_PAIR_BUDGET_FILE) {
++    const script = process.env.OMC_PAIR_BUDGET_SCRIPT;
++    const python = process.env.OMC_PAIR_BUDGET_PYTHON;
++    if (!script || !python) throw new Error('OMC dispatch budget configuration is incomplete');
++    try {
++      execFileSync(python, [script, 'reserve', '--file', process.env.OMC_PAIR_BUDGET_FILE,
++        '--team', sanitized, '--workers', String(config.workerCount)],
++        { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
++    } catch (error) {
++      throw new Error(`OMC dispatch budget denied: ${error instanceof Error ? error.message : String(error)}`);
++    }
++  }
+-
++
+   // Resolve routing snapshot ONCE at team creation. The snapshot is immutable
 @@ -3607,6 +3638,16 @@
        workerIndex,
        agentType: prepared.agentType,

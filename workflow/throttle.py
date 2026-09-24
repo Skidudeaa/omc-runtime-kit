@@ -33,6 +33,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from pair_runtime import process_identity
+import dispatch_budget
 
 LEADER = "leader-fixed"
 SENDER = "omc-pair-throttle"
@@ -288,7 +289,15 @@ def evaluate(team_root: Path, now: datetime) -> list[Finding]:
 
 def render(finding: Finding) -> str:
     d = finding.detail
-    if finding.kind == "direction_review":
+    if finding.kind == "budget_review":
+        text = ("OMC worker traffic crossed another million raw tokens. Inspect artifacts and repeated attempts, "
+                "then record `omc budget decide` with evidence and the next action before any further dispatch. "
+                "This is not the account's weighted weekly allowance.")
+    elif finding.kind == "budget_stop":
+        text = ("The supervised session reached its hard raw-token budget. At the next safe boundary, "
+                "checkpoint and pause the worker through the native step lifecycle. Do not launch or continue implementation. "
+                "Preserve claims, worktrees, and evidence; report the state to the user.")
+    elif finding.kind == "direction_review":
         text = ("Review direction against the objective and attached evidence, including your own instructions. "
                 "These are repeated records, not a verdict that the work is wasted. Check whether the repetition is an intentional "
                 "experiment, whether anything new was learned, and whether the current route still advances the objective. "
@@ -412,6 +421,7 @@ def main() -> int:
     parser.add_argument("--project", required=True, type=Path)
     parser.add_argument("--runtime", required=True, type=Path, help="B omc runtime (bin/omc-pair-runtime)")
     parser.add_argument("--log", required=True, type=Path)
+    parser.add_argument("--budget-file", type=Path)
     parser.add_argument("--poll-seconds", type=int, default=POLL_SECONDS)
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -435,6 +445,33 @@ def main() -> int:
         except (OSError, ValueError) as error:
             log({"event": "discovery_error", "error": str(error)})
             roots = []
+        if args.budget_file:
+            try:
+                budget = dispatch_budget.snapshot(dispatch_budget.load(args.budget_file))
+                dispatch_budget.atomic_write(args.budget_file.with_suffix(".status.json"),
+                                             {"at": now.isoformat(), **budget})
+                trigger = "budget_stop" if budget["hard_limit_reached"] else (
+                    "budget_review" if budget["lead_review_required"] else None)
+                if trigger:
+                    level = budget["raw_tokens"] // dispatch_budget.REVIEW_EVERY_TOKENS
+                    for team_root in roots:
+                        recipients = [LEADER]
+                        if trigger == "budget_stop":
+                            config = read_json(team_root / "config.json") or {}
+                            recipients += [w["name"] for w in config.get("workers", [])
+                                           if isinstance(w, dict) and isinstance(w.get("name"), str)]
+                        for recipient in recipients:
+                            finding = Finding(trigger, team_root.name, recipient,
+                                              f"{trigger}:{level}:{recipient}",
+                                              {"raw_tokens": budget["raw_tokens"],
+                                               "max_raw_tokens": budget["max_raw_tokens"]})
+                            previous = last_sent.get(finding.key)
+                            if previous and now - previous < REPEAT_EVERY:
+                                continue
+                            send(args.runtime, team_root.parents[3], finding, log)
+                            last_sent[finding.key] = now
+            except (OSError, ValueError, TypeError) as error:
+                log({"event": "budget_inspect_error", "error": str(error)})
         for team_root in roots:
             try:
                 if completed_team_ready(team_root, now, grace=COMPLETED_GRACE if lead_present else timedelta(0)):
