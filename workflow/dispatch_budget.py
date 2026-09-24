@@ -20,6 +20,7 @@ REVIEW_EVERY_TOKENS = 1_000_000
 MAX_TEAMS = 3
 MAX_WORKERS_TOTAL = 4
 MAX_WORKERS_PER_TEAM = 2
+MAX_WORKER_ATTEMPTS_PER_TEAM = 3
 
 
 def utcnow() -> datetime:
@@ -39,7 +40,7 @@ def create(path: Path, project: Path, session: str) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     state = {"version": 1, "session": session, "project": str(project.resolve()),
              "started_at": utcnow().isoformat(), "host_budget_dir": str(path.parent.resolve()),
-             "launches": [], "reviews": []}
+             "launches": [], "worker_attempts": [], "reviews": []}
     with path.open("x") as handle:
         json.dump(state, handle, sort_keys=True)
         handle.flush()
@@ -49,7 +50,8 @@ def create(path: Path, project: Path, session: str) -> dict:
 
 def load(path: Path) -> dict:
     state = json.loads(path.read_text())
-    if state.get("version") != 1 or not isinstance(state.get("launches"), list):
+    if state.get("version") != 1 or not isinstance(state.get("launches"), list) \
+            or not isinstance(state.get("worker_attempts"), list):
         raise ValueError("invalid OMC dispatch budget record")
     return state
 
@@ -123,6 +125,7 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
         if datetime.fromisoformat(other["started_at"]) >= cutoff:
             host_total += usage(other, codex_home)["raw_tokens"]
     launches = state["launches"]
+    attempts = state["worker_attempts"]
     reviewed_through = max((r["raw_tokens"] for r in state["reviews"]), default=0)
     pending_review = spent["raw_tokens"] >= REVIEW_EVERY_TOKENS and \
         spent["raw_tokens"] - reviewed_through >= REVIEW_EVERY_TOKENS
@@ -130,14 +133,15 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
             "max_raw_tokens": MAX_RAW_TOKENS, "remaining_raw_tokens": max(0, MAX_RAW_TOKENS - spent["raw_tokens"]),
             "host_seven_day_raw_tokens": host_total,
             "max_host_seven_day_raw_tokens": MAX_HOST_SEVEN_DAY_RAW_TOKENS,
-            "launches": launches, "team_launches_remaining": max(0, MAX_TEAMS - len(launches)),
-            "worker_launches_remaining": max(0, MAX_WORKERS_TOTAL - sum(x["workers"] for x in launches)),
+            "launches": launches, "worker_attempts": attempts,
+            "team_launches_remaining": max(0, MAX_TEAMS - len(launches)),
+            "worker_launches_remaining": max(0, MAX_WORKERS_TOTAL - len(attempts)),
             "lead_review_required": pending_review,
             "hard_limit_reached": spent["raw_tokens"] >= MAX_RAW_TOKENS or host_total >= MAX_HOST_SEVEN_DAY_RAW_TOKENS,
             "last_review": state["reviews"][-1] if state["reviews"] else None}
 
 
-def run(path: Path, operation: str, *, team: str = "", workers: int = 0,
+def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker: str = "",
         evidence: str = "", next_action: str = "", codex_home: Path | None = None) -> dict:
     if path.is_symlink():
         raise ValueError("budget path must not be a symlink")
@@ -161,6 +165,21 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0,
                                       "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"]})
             atomic_write(path, state)
             view = snapshot(state, codex_home)
+        elif operation == "reserve-worker":
+            if not team or not worker or not any(x["team"] == team for x in state["launches"]):
+                raise ValueError("worker launch requires a reserved team")
+            names = {x["worker"] for x in state["worker_attempts"] if x["team"] == team}
+            if worker not in names and len(names) >= MAX_WORKERS_PER_TEAM:
+                raise ValueError("OMC team worker fanout budget exhausted")
+            if view["hard_limit_reached"] or view["worker_launches_remaining"] < 1 \
+                    or sum(x["team"] == team for x in state["worker_attempts"]) >= MAX_WORKER_ATTEMPTS_PER_TEAM:
+                raise ValueError("OMC worker launch budget exhausted; preserve current team state")
+            if view["lead_review_required"]:
+                raise ValueError("OMC lead review required before another worker launch")
+            state["worker_attempts"].append({"team": team, "worker": worker,
+                                             "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"]})
+            atomic_write(path, state)
+            view = snapshot(state, codex_home)
         elif operation == "decide":
             if not evidence.strip() or not next_action.strip():
                 raise ValueError("lead review needs evidence and next action")
@@ -176,15 +195,16 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("status", "reserve", "decide"))
+    parser.add_argument("operation", choices=("status", "reserve", "reserve-worker", "decide"))
     parser.add_argument("--file", required=True, type=Path)
     parser.add_argument("--team", default="")
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--worker", default="")
     parser.add_argument("--evidence", default="")
     parser.add_argument("--next-action", default="")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.file, args.operation, team=args.team, workers=args.workers,
+        print(json.dumps(run(args.file, args.operation, team=args.team, workers=args.workers, worker=args.worker,
                              evidence=args.evidence, next_action=args.next_action), indent=2))
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"omc budget: {error}", file=sys.stderr)

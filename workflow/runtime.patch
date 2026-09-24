@@ -1036,6 +1036,14 @@
          ...attempt,
 --- a/src/team/tmux-session.ts
 +++ b/src/team/tmux-session.ts
+@@ -11,6 +11,6 @@
+ import { existsSync } from 'fs';
+ import { createHash } from 'crypto';
+-import { execFile } from 'child_process';
++import { execFile, execFileSync } from 'child_process';
+ import { promisify } from 'util';
+ import { join, basename, isAbsolute, win32 } from 'path';
+ import fs from 'fs/promises';
 @@ -444,6 +444,8 @@
    launchStateCwd?: string;
    launchContext?: WorkerLaunchContext;
@@ -1045,7 +1053,22 @@
  }
  
  /** Shells known to support the `-lc 'exec "$@"'` invocation pattern. */
-@@ -1513,8 +1515,12 @@
+@@ -1505,4 +1507,14 @@
+   if (!config.provider) throw new Error('worker_launch_provider_missing');
+   if (!config.launchBootstrapPath) throw new Error('worker_launch_bootstrap_path_missing');
+   if (!config.launchStateCwd) throw new Error('worker_launch_state_cwd_missing');
++  // Recovery and scale-up also reach this entry point. Charge every provider
++  // attempt before creating its durable launch identity or starting a process.
++  if (process.env.OMC_PAIR_BUDGET_FILE) {
++    const script = process.env.OMC_PAIR_BUDGET_SCRIPT;
++    const python = process.env.OMC_PAIR_BUDGET_PYTHON;
++    if (!script || !python) throw new Error('OMC worker budget configuration is incomplete');
++    execFileSync(python, [script, 'reserve-worker', '--file', process.env.OMC_PAIR_BUDGET_FILE,
++      '--team', config.teamName, '--worker', config.workerName],
++      { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
++  }
+   const attempt = await prepareWorkerLaunchAttempt({
+@@ -1513,8 +1527,13 @@
      ...(config.launchContext ? { context: config.launchContext } : {}),
    });
    try {
@@ -1053,6 +1076,7 @@
      const launchEnv: Record<string, string> = {
        ...config.envVars,
 +      ...(process.env.OMC_PAIR_ACTIVE === '1' ? { OMC_PAIR_ACTIVE: '1' } : {}),
++      ...(process.env.OMC_PAIR_BUDGET_FILE ? { OMC_PAIR_BUDGET_FILE: process.env.OMC_PAIR_BUDGET_FILE } : {}),
 +      ...(process.env.OMC_PAIR_OBSERVER_SESSION
 +        ? { OMC_PAIR_OBSERVER_SESSION: process.env.OMC_PAIR_OBSERVER_SESSION } : {}),
        OMC_WORKER_LAUNCH_ATTEMPT_ID: attempt.attempt_id,

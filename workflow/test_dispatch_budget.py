@@ -62,6 +62,20 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exhausted"):
             budget.run(self.file, "reserve", team="four", workers=1, codex_home=self.codex)
 
+    def test_recovery_and_scale_up_consume_worker_attempts(self):
+        budget.run(self.file, "reserve", team="first", workers=2, codex_home=self.codex)
+        for worker in ("worker-1", "worker-2", "worker-1"):
+            budget.run(self.file, "reserve-worker", team="first", worker=worker, codex_home=self.codex)
+        self.assertEqual(budget.run(self.file, "status", codex_home=self.codex)["worker_launches_remaining"], 1)
+        with self.assertRaisesRegex(ValueError, "fanout"):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-3", codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-2", codex_home=self.codex)
+        budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
+        budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
+            budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
+
     def test_host_seven_day_cap_spans_sessions(self):
         for index in range(4):
             path = self.root / f"omc-pair-other-{index}.json"
