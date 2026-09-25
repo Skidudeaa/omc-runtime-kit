@@ -2,8 +2,11 @@
 import copy
 import json
 import subprocess
+import sys
+from pathlib import Path
 from unittest import mock
 
+import pair_runtime
 from pair_runtime import GateError, Ledger
 import test_step_runtime
 import unittest
@@ -75,3 +78,54 @@ class ReviewTests(unittest.TestCase):
             '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'reviewer commit'],check=True)
         with self.assertRaisesRegex(GateError, 'review commit changed'):
             self.decide('finish')
+
+    def abide(self, stdout, returncode):
+        """Commit a change on the fixture and install a fake Abide CLI that prints stdout."""
+        (self.repo / 'main.py').write_text('try:\n    answer = 42\nexcept Exception:\n    pass\n')
+        subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+            '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'change'], check=True)
+        cli = self.root / 'abide' / 'dist'
+        cli.mkdir(parents=True)
+        (cli / 'bin.js').write_text(f'import sys\nprint({stdout!r})\nsys.exit({returncode})\n')
+        home = self.root / 'home'
+        (home / '.abide').mkdir(parents=True)
+        (home / '.abide' / 'global.json').write_text(json.dumps({'rules': [
+            {'id': 'no-swallowed-errors', 'text': 'Banned slop: try/except that swallows errors.', 'source': {'path': '~/.claude/CLAUDE.md', 'line': 81}}]}))
+        patches = [mock.patch.object(pair_runtime.codex_cage, 'abide_install', return_value=(Path(sys.executable), cli / 'abide-hook.js')),
+                   mock.patch('pathlib.Path.home', return_value=home)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return subprocess.check_output(['git', '-C', self.repo, 'rev-parse', 'HEAD'], text=True).strip()
+
+    def register_review(self, commit, **extra):
+        return self.ledger.register({'work_id': 'abide-review', 'kind': 'review', 'workspace': str(self.repo),
+            'reviewed_commit': commit, 'brief': 'Review exact commit', 'rollback': 'Read only', 'external_effects': [], **extra})
+
+    def test_opted_in_review_records_abide_findings_for_reviewer(self):
+        verdicts = [{'ruleId': 'no-swallowed-errors', 'probability': 0.99, 'band': 'act'},
+                    {'ruleId': 'no-profanity', 'probability': 0.02, 'band': 'clear'}]
+        commit = self.abide(json.dumps({'root': '/r', 'spendUsd': 0.001, 'all': False, 'sections': [
+            {'phase': 'edit', 'files': ['main.py'], 'modelRules': 2, 'calls': 1, 'latencyMs': 300, 'verdicts': verdicts}]}), 1)
+        with self.assertRaisesRegex(GateError, 'review_base must be the full SHA'):
+            self.register_review(commit)
+        state = self.register_review(commit, review_base=self.commit)
+        report = json.loads(Path(state['contract']['abide_report']).read_text())
+        self.assertEqual(report['base'], self.commit)
+        self.assertEqual(report['findings'], [{'phase': 'edit', 'files': ['main.py'], 'rule': 'no-swallowed-errors',
+            'band': 'act', 'probability': 0.99, 'text': 'Banned slop: try/except that swallows errors.',
+            'source': {'path': '~/.claude/CLAUDE.md', 'line': 81}}])
+
+    def test_abide_failure_is_recorded_not_hidden(self):
+        commit = self.abide('No API key found.', 2)
+        state = self.register_review(commit, review_base=self.commit)
+        report = json.loads(Path(state['contract']['abide_report']).read_text())
+        self.assertEqual(report['error'], 'No API key found.')
+        self.assertNotIn('findings', report)
+
+    def test_review_base_must_be_an_ancestor(self):
+        commit = self.abide('{}', 0)
+        orphan = subprocess.check_output(['git', '-C', self.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+            'commit-tree', 'HEAD^{tree}', '-m', 'unrelated'], text=True).strip()
+        with self.assertRaisesRegex(GateError, 'ancestor'):
+            self.register_review(commit, review_base=orphan)

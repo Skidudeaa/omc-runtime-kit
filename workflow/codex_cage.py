@@ -83,21 +83,32 @@ def project_root(cwd):
     return Path(result.stdout.strip()).parent.resolve() if result.returncode == 0 else None
 
 
-def abide_groups(cwd):
-    """Abide's Codex hook groups when this host opted the project in, else {}.
+def abide_install(cwd):
+    """(node, hook) when this host opted cwd's project into Abide, else None.
 
     ABIDE_CONFIG is {"node": path, "hook": path to abide-hook.js, "projects": [main checkout paths]}.
-    SessionStart is left out: its rubric-compile request would take over a worker's step.
     Raises ValueError when an opted-in project's node or hook is missing.
     """
     if not ABIDE_CONFIG.is_file():
-        return {}
+        return None
     config = json.loads(ABIDE_CONFIG.read_text())
     if str(project_root(cwd)) not in config['projects']:
-        return {}
+        return None
     node, hook = Path(config['node']), Path(config['hook'])
     if not (node.is_file() and hook.is_file()):
         raise ValueError('Abide is enabled for this project but its node or hook is missing; worker has not launched')
+    return node, hook
+
+
+def abide_groups(cwd):
+    """Abide's Codex hook groups for an opted-in project, else {}.
+
+    SessionStart is left out: its rubric-compile request would take over a worker's step.
+    """
+    install = abide_install(cwd)
+    if install is None:
+        return {}
+    node, hook = install
     def group(name, timeout, matcher=None):
         entry = {'hooks': [{'type':'command', 'command':shlex.join([str(node), str(hook), name]), 'timeout':timeout}]}
         return [{'matcher':matcher, **entry} if matcher else entry]

@@ -7,6 +7,8 @@ Node calls and arbitrary edits bypass it. All B lifecycle commands use this gate
 from __future__ import annotations
 
 import argparse
+import codex_cage
+import tempfile
 import tripwire
 import process_observer
 from workspace_preflight import require_workspace_trust, is_team_start
@@ -29,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 NODE = executable("node")
 PROFILES = {"omc-pair": "medium", "omc-routine": "high", "omc-review": "xhigh"}
 CLASSES = {"ambiguity", "context", "environment", "reasoning"}
+ABIDE_TIMEOUT_SECONDS = 180
 
 
 class GateError(ValueError):
@@ -45,6 +48,38 @@ def validate_review_result(value, commit):
     require(value['kind'] == 'omc-code-review' and value['reviewedCommit'] == commit, 'review result commit mismatch')
     require(value['verdict'] in {'approved', 'rejected'} and isinstance(value['summary'], str) and value['summary'].strip(), 'review verdict and summary required')
     return value
+
+
+def abide_review_report(root, base, commit, task):
+    """Abide's act/flag verdicts on base..commit, each with the rule text and source it quotes.
+
+    Advisory reviewer input, never a gate. If Abide cannot produce a result, the returned
+    report carries "error" so the reviewer knows the rules were not checked.
+    """
+    node, hook = codex_cage.abide_install(root)
+    report = {'base': base, 'commit': commit}
+    with tempfile.NamedTemporaryFile(suffix='.patch') as patch:
+        patch.write(git(root, 'diff', '--no-color', base, commit))
+        patch.flush()
+        try:
+            result = subprocess.run([str(node), str(hook.with_name('bin.js')), 'check', '--diff', patch.name,
+                                     '--task', task, '--json'], cwd=root, capture_output=True, text=True,
+                                    timeout=ABIDE_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            return {**report, 'error': f'abide check exceeded {ABIDE_TIMEOUT_SECONDS}s'}
+    # Exit 1 means an act-band verdict, which is a finding rather than a failure.
+    if result.returncode not in (0, 1) or not result.stdout.lstrip().startswith('{'):
+        return {**report, 'error': (result.stderr or result.stdout).strip()[-2000:]}
+    data = json.loads(result.stdout)
+    rules = {}
+    for rubric in (Path.home() / '.abide/global.json', root / '.abide/rubric.json'):
+        if rubric.is_file():
+            rules.update({rule['id']: rule for rule in json.loads(rubric.read_text())['rules']})
+    findings = [{'phase': section['phase'], 'files': section['files'], 'rule': verdict['ruleId'],
+                 'band': verdict['band'], 'probability': verdict['probability'],
+                 'text': rules.get(verdict['ruleId'], {}).get('text'), 'source': rules.get(verdict['ruleId'], {}).get('source')}
+                for section in data['sections'] for verdict in section['verdicts'] if verdict['band'] in ('act', 'flag')]
+    return {**report, 'spendUsd': data['spendUsd'], 'findings': findings}
 
 
 def stamp():
@@ -565,8 +600,16 @@ class Ledger:
                         repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
                         acceptance_hashes={p: file_hash(root, p) for p in files}, timeout_seconds=int(args.get("timeout_seconds", 300)))
         require(1 <= contract["timeout_seconds"] <= 900, "acceptance timeout must be 1..900 seconds")
+        abide_report = None
         if reviewing:
             contract['reviewed_commit'] = args['reviewed_commit']
+            if codex_cage.abide_install(root) is not None:
+                base = args.get('review_base')
+                require(isinstance(base, str) and bool(re.fullmatch(r'[0-9a-f]{40}', base)),
+                        'Abide is enabled for this repository; review_base must be the full SHA the reviewed change is based on')
+                require(subprocess.run(['git', 'merge-base', '--is-ancestor', base, args['reviewed_commit']], cwd=root).returncode == 0,
+                        'review_base must be an ancestor of reviewed_commit')
+                abide_report = abide_review_report(root, base, args['reviewed_commit'], objective)
         else:
             contract['tripwire'] = tripwire.prepare(root, files, argv, args.get('falsifiers', []), args['brief'])
             skip_reason = args.get('harness_probe_skip_reason')
@@ -590,6 +633,9 @@ class Ledger:
                 target = snapshot / 'inputs' / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes((root / name).read_bytes())
+            if abide_report is not None:
+                (snapshot / 'abide-check.json').write_text(json.dumps(abide_report, indent=2) + '\n')
+                contract['abide_report'] = str(snapshot / 'abide-check.json')
             (snapshot / 'contract.json').write_text(json.dumps(contract, indent=2) + '\n')
             contract['snapshot'] = str(snapshot)
             if 'tripwire' in contract:

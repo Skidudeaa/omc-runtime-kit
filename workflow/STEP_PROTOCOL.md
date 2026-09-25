@@ -155,6 +155,8 @@ Register a clean linked review baseline checked out at the exact committed imple
 {"work_id":"review-import","kind":"review","workspace":"/absolute/review/worktree","reviewed_commit":"<full commit SHA>","brief":"Independently inspect the exact diff and verification evidence; report concrete findings.","rollback":"Read-only review; preserve findings.","external_effects":[]}
 ```
 
+When the host opted the repository into Abide (`~/.config/claude-omc/abide.json`), registration also requires `review_base`: the full SHA the reviewed change is based on, an ancestor of `reviewed_commit`. The runtime runs `abide check` on `review_base..reviewed_commit` and records `contract.abide_report`, a JSON file of act/flag verdicts with the rule text and source each quotes, or an `error` when the check could not run. Name that path in the reviewer's brief. The verdicts are leads to confirm or dismiss against the diff, never a verdict of their own; an `error` means the rules were not checked.
+
 Launch `OMC_CODEX_WORKER_PROFILE=omc-review R team 1:codex:code-reviewer --no-decompose "<work_id and bounded review brief>"` asynchronously from that review baseline. Here `R` means the supplied runtime path, as above. The runtime marks the native review task `role=code-reviewer, requires_code_change=false`. Bind its actual worker cwd with `profile=omc-review`; observed effort must be xhigh. The normal claim, execution-mode, decision, acknowledgement and lease rules still apply. Review does not exempt a task from native ownership.
 
 The reviewer's `step request` with `kind=step_ready` includes `result`:
