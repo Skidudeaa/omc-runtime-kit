@@ -19,6 +19,10 @@ except ModuleNotFoundError:
     from python_runtime import select_python
 
 
+ABIDE_CONFIG = Path.home() / '.config/claude-omc/abide.json'
+EVENT_NAMES = {'PreToolUse':'preToolUse', 'PostToolUse':'postToolUse', 'UserPromptSubmit':'userPromptSubmit', 'Stop':'stop'}
+
+
 def toml(value):
     if isinstance(value, dict):
         return '{' + ','.join(json.dumps(k) + '=' + toml(v) for k, v in value.items()) + '}'
@@ -72,24 +76,60 @@ def list_hooks(real, cwd, overrides):
         child.stdout.close()
 
 
+def project_root(cwd):
+    """Main checkout of cwd's repository, so a linked worker worktree resolves to its project."""
+    result = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=cwd,
+                            capture_output=True, text=True, timeout=5)
+    return Path(result.stdout.strip()).parent.resolve() if result.returncode == 0 else None
+
+
+def abide_groups(cwd):
+    """Abide's Codex hook groups when this host opted the project in, else {}.
+
+    ABIDE_CONFIG is {"node": path, "hook": path to abide-hook.js, "projects": [main checkout paths]}.
+    SessionStart is left out: its rubric-compile request would take over a worker's step.
+    Raises ValueError when an opted-in project's node or hook is missing.
+    """
+    if not ABIDE_CONFIG.is_file():
+        return {}
+    config = json.loads(ABIDE_CONFIG.read_text())
+    if str(project_root(cwd)) not in config['projects']:
+        return {}
+    node, hook = Path(config['node']), Path(config['hook'])
+    if not (node.is_file() and hook.is_file()):
+        raise ValueError('Abide is enabled for this project but its node or hook is missing; worker has not launched')
+    def group(name, timeout, matcher=None):
+        entry = {'hooks': [{'type':'command', 'command':shlex.join([str(node), str(hook), name]), 'timeout':timeout}]}
+        return [{'matcher':matcher, **entry} if matcher else entry]
+    return {'UserPromptSubmit': group('turn-start', 10), 'PostToolUse': group('post-tool-use', 20, 'apply_patch'),
+            'Stop': group('stop', 30)}
+
+
 def overrides(real, cwd, runtime):
     command = shlex.join([select_python(), str(runtime / 'cage.py')])
-    groups = [{'matcher':'Bash|apply_patch', 'hooks':[{'type':'command', 'command':command, 'timeout':10}]}]
-    base = ['hooks.PreToolUse=' + toml(groups)]
+    groups = {'PreToolUse': [{'matcher':'Bash|apply_patch', 'hooks':[{'type':'command', 'command':command, 'timeout':10}]}],
+              **abide_groups(cwd)}
+    base = [f'hooks.{event}=' + toml(value) for event, value in groups.items()]
     hooks = list_hooks(real, cwd, base)
-    owned = [h for h in hooks if h.get('source') == 'sessionFlags' and h.get('eventName') == 'preToolUse'
-             and h.get('command') == command and h.get('matcher') == 'Bash|apply_patch']
-    if len(owned) != 1:
-        raise ValueError('Installed Codex did not load the exact OMC cage; worker has not launched')
-    own = owned[0]
+    owned = []
+    for event, value in groups.items():
+        for group in value:
+            found = [h for h in hooks if h.get('source') == 'sessionFlags' and h.get('eventName') == EVENT_NAMES[event]
+                     and h.get('command') == group['hooks'][0]['command'] and h.get('matcher') == group.get('matcher')]
+            if len(found) != 1:
+                raise ValueError(f'Installed Codex did not load the exact OMC {event} hook; worker has not launched')
+            owned.append(found[0])
+    keys = {own['key'] for own in owned}
     state = {h['key']: {'enabled':False} for h in hooks if not h.get('isManaged')}
-    state[own['key']] = {'enabled':True, 'trusted_hash':own['currentHash']}
+    for own in owned:
+        state[own['key']] = {'enabled':True, 'trusted_hash':own['currentHash']}
     result = [*base, 'hooks.state=' + toml(state)]
     verified = list_hooks(real, cwd, result)
-    if not any(h['key'] == own['key'] and h.get('enabled') and h.get('trustStatus') == 'trusted'
-               and h.get('currentHash') == own['currentHash'] for h in verified):
-        raise ValueError('Codex did not accept exact OMC hook trust; worker has not launched')
-    if any(h.get('enabled') and not h.get('isManaged') and h['key'] != own['key'] for h in verified):
+    for own in owned:
+        if not any(h['key'] == own['key'] and h.get('enabled') and h.get('trustStatus') == 'trusted'
+                   and h.get('currentHash') == own['currentHash'] for h in verified):
+            raise ValueError('Codex did not accept exact OMC hook trust; worker has not launched')
+    if any(h.get('enabled') and not h.get('isManaged') and h['key'] not in keys for h in verified):
         raise ValueError('Unrelated Codex hooks remain enabled; worker has not launched')
     return ['features.hooks=true', *result]
 

@@ -5,5 +5,7 @@ dist/
 
 # Local runtime telemetry and Finder metadata are not source.
 .omc/
+# Abide's per-worktree event log; the rubric lives in ~/.abide/global.json.
+.abide/
 .DS_Store
 .pytest_cache/
