@@ -16,6 +16,37 @@ import build_candidate
 
 
 class LauncherTests(unittest.TestCase):
+    def test_budget_status_ignores_newer_status_cache(self):
+        import contextlib
+        import io
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            folder = root / 'budgets'
+            folder.mkdir()
+            state = launcher.dispatch_budget.create(folder / 'omc-pair-test.json', Path.cwd(), 'omc-pair-test')
+            cache = folder / 'omc-pair-test.status.json'
+            cache.write_text(json.dumps({'project': str(Path.cwd()), 'raw_tokens': 123}))
+            os.utime(cache, (2_000_000_000, 2_000_000_000))
+            with mock.patch.object(launcher, 'STATE', root), mock.patch.dict(launcher.os.environ, {}, clear=True), \
+                 mock.patch.object(launcher.dispatch_budget, 'run', return_value={}) as run, contextlib.redirect_stdout(io.StringIO()):
+                launcher.budget_command([])
+                self.assertEqual(run.call_args.args[0], folder / 'omc-pair-test.json')
+
+    def test_owner_budget_extension_requires_exact_session_and_forwards_absolute_limits(self):
+        import contextlib
+        import io
+        with self.assertRaisesRegex(ValueError, '--session'):
+            launcher.budget_command(['extend', '--teams', '4', '--reason', 'Owner approval'])
+        with self.assertRaisesRegex(ValueError, 'invalid budget session'):
+            launcher.budget_command(['extend', '--session', '../other', '--teams', '4'])
+        with mock.patch.object(launcher.dispatch_budget, 'extend', return_value={}) as extend, contextlib.redirect_stdout(io.StringIO()):
+            launcher.budget_command(['extend', '--session', 'omc-pair-test', '--teams', '4',
+                                    '--raw-tokens', '8000000', '--reason', 'One final review'])
+            self.assertEqual(extend.call_args.args, (launcher.STATE / 'budgets/omc-pair-test.json',))
+            self.assertEqual(extend.call_args.kwargs, {'limits': {'teams': 4, 'raw_tokens': 8_000_000},
+                                                       'reason': 'One final review'})
+
     def test_review_worktree_can_stage_but_cannot_activate_as_canonical(self):
         from types import SimpleNamespace
         for stage_only in (True, False):

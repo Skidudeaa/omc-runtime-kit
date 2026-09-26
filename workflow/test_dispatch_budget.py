@@ -2,7 +2,8 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from unittest import mock
 from pathlib import Path
 
 import dispatch_budget as budget
@@ -94,6 +95,126 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(view["host_seven_day_raw_tokens"], 20_000_000)
         with self.assertRaisesRegex(ValueError, "exhausted"):
             budget.run(self.file, "reserve", team="new", workers=1, codex_home=self.codex)
+
+    def test_evening_logs_on_previous_local_date_are_counted(self):
+        budget.run(self.file, "reserve", team="first", workers=1, codex_home=self.codex)
+        self.add_usage(count=5_100_000)
+        folder = self.codex / "sessions" / datetime.now(timezone.utc).strftime("%Y/%m/%d")
+        yesterday = self.codex / "sessions" / (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y/%m/%d")
+        yesterday.mkdir(parents=True)
+        (folder / "first.jsonl").rename(yesterday / "first.jsonl")
+        view = budget.snapshot(budget.load(self.file), self.codex)
+        self.assertEqual(view["raw_tokens"], 5_100_000)
+        self.assertEqual(view["host_seven_day_raw_tokens"], 5_100_000)
+        self.assertEqual(view["stop_reasons"], ["session_raw_tokens"])
+
+    def test_rolling_host_counts_recent_responses_from_old_sessions_only(self):
+        now = datetime.now(timezone.utc)
+        path = self.root / "omc-pair-old.json"
+        state = budget.create(path, self.root, "omc-pair-old")
+        state["started_at"] = (now - timedelta(days=10)).isoformat()
+        state["launches"] = [{"team": "old", "workers": 1}]
+        budget.atomic_write(path, state)
+        output = self.codex / "sessions" / (now - timedelta(days=10)).strftime("%Y/%m/%d") / "old.jsonl"
+        output.parent.mkdir(parents=True)
+        rows = [{"type": "session_meta", "payload": {"cwd": str(self.root / ".omc/team/old/worktrees/worker-1"),
+                                                        "timestamp": state["started_at"]}}]
+        for response, age, count in (("expired", 8, 30_000_000), ("recent", 1, 2_000_000)):
+            rows.append({"type": "token_usage_record", "timestamp": (now - timedelta(days=age)).isoformat(),
+                         "payload": {"response_id": response, "usage": {"total_tokens": count}}})
+        output.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+        self.assertEqual(budget.snapshot(budget.load(self.file), self.codex)["host_seven_day_raw_tokens"], 2_000_000)
+        self.assertEqual(budget.snapshot(state, self.codex)["raw_tokens"], 32_000_000)
+
+    def test_partial_append_retains_usage_but_corrupt_complete_record_fails(self):
+        budget.run(self.file, "reserve", team="first", workers=1, codex_home=self.codex)
+        self.add_usage()
+        path = next(self.codex.rglob("*.jsonl"))
+        original = path.read_text()
+        path.write_text(original + '{"type":')
+        self.assertEqual(budget.snapshot(budget.load(self.file), self.codex)["raw_tokens"], 1_100_000)
+        path.write_text(original + 'broken\n')
+        with self.assertRaisesRegex(ValueError, "cannot read Codex usage"):
+            budget.snapshot(budget.load(self.file), self.codex)
+
+    def test_duplicate_files_and_session_attribution_do_not_double_host_usage(self):
+        budget.run(self.file, "reserve", team="first", workers=1, codex_home=self.codex)
+        self.add_usage()
+        path = next(self.codex.rglob("*.jsonl"))
+        path.with_name("duplicate.jsonl").write_bytes(path.read_bytes())
+        other = budget.load(self.file)
+        other["session"] = "omc-pair-duplicate"
+        budget.atomic_write(self.root / "omc-pair-duplicate.json", other)
+        view = budget.snapshot(budget.load(self.file), self.codex)
+        self.assertEqual(view["raw_tokens"], 1_100_000)
+        self.assertEqual(view["host_seven_day_raw_tokens"], 1_100_000)
+
+    def test_owner_extension_preserves_counters_and_review_hold(self):
+        for name in ("first", "second", "third"):
+            budget.run(self.file, "reserve", team=name, workers=1, codex_home=self.codex)
+            budget.run(self.file, "reserve-worker", team=name, worker="worker-1", codex_home=self.codex)
+        self.add_usage(count=5_100_000)
+        before = budget.load(self.file)
+        with mock.patch.dict(budget.os.environ, {"OMC_PAIR_ACTIVE": "1"}):
+            with self.assertRaisesRegex(ValueError, "owner terminal"):
+                budget.extend(self.file, limits={"teams": 4}, reason="Approved final review", codex_home=self.codex)
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            view = budget.extend(self.file, limits={"teams": 4, "worker_launches": 5, "raw_tokens": 8_000_000},
+                                 reason="Owner approved one final review", codex_home=self.codex)
+        after = budget.load(self.file)
+        self.assertEqual(after["launches"], before["launches"])
+        self.assertEqual(after["worker_attempts"], before["worker_attempts"])
+        self.assertEqual(view["raw_tokens"], 5_100_000)
+        self.assertFalse(view["hard_limit_reached"])
+        self.assertTrue(view["lead_review_required"])
+        self.assertEqual(view["team_launches_remaining"], 1)
+        self.assertEqual(len(after["extensions"]), 1)
+        budget.run(self.file, "decide", evidence="Reviewed corrected work", next_action="Final review", codex_home=self.codex)
+        budget.run(self.file, "reserve", team="fourth", workers=1, codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "exhausted"):
+            budget.run(self.file, "reserve", team="fifth", workers=1, codex_home=self.codex)
+
+    def test_host_extension_is_shared_expires_and_does_not_clear_review(self):
+        other_path = self.root / "omc-pair-owner.json"
+        budget.create(other_path, self.root, "omc-pair-owner")
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            budget.extend(other_path, limits={"host_raw_tokens": 25_000_000}, reason="Owner weekly grant", codex_home=self.codex)
+        self.assertEqual(budget.snapshot(budget.load(self.file), self.codex)["max_host_seven_day_raw_tokens"], 25_000_000)
+        other = budget.load(other_path)
+        other["extensions"][0]["at"] = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        budget.atomic_write(other_path, other)
+        self.assertEqual(budget.snapshot(budget.load(self.file), self.codex)["max_host_seven_day_raw_tokens"], 20_000_000)
+
+    def test_reused_team_name_does_not_charge_new_worker_to_old_session(self):
+        now = datetime.now(timezone.utc)
+        old = budget.load(self.file)
+        old["started_at"] = (now - timedelta(days=1)).isoformat()
+        old["launches"] = [{"team": "first"}]
+        budget.atomic_write(self.file, old)
+        newer_path = self.root / "omc-pair-newer.json"
+        newer = budget.create(newer_path, self.root, "omc-pair-newer")
+        newer["launches"] = [{"team": "first"}]
+        budget.atomic_write(newer_path, newer)
+        # Write a new worker log attributed to the newer launch.
+        original_file = self.file
+        self.file = newer_path
+        self.add_usage(count=1234)
+        self.file = original_file
+        self.assertEqual(budget.snapshot(old, self.codex)["raw_tokens"], 0)
+        self.assertEqual(budget.snapshot(newer, self.codex)["raw_tokens"], 1234)
+
+    def test_status_does_not_create_cache_or_lock_files(self):
+        before = set(self.root.iterdir())
+        budget.run(self.file, "status", codex_home=self.codex)
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_extension_rejects_implicit_or_lower_limits(self):
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            for limits, reason in (({}, "reason"), ({"teams": 4}, ""), ({"teams": 2}, "reason"),
+                                   ({"teams": True}, "reason"), ({"teams": 3}, "reason")):
+                with self.assertRaises(ValueError):
+                    budget.extend(self.file, limits=limits, reason=reason, codex_home=self.codex)
+
 
 
 if __name__ == "__main__":

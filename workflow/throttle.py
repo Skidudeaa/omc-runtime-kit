@@ -287,6 +287,52 @@ def evaluate(team_root: Path, now: datetime) -> list[Finding]:
     return findings
 
 
+def budget_findings(team_root: Path, budget: dict) -> list[Finding]:
+    """One notice per hold, only to workers with unfinished active tasks.
+
+    Keys deliberately exclude growing token counts. Increasing spend must not
+    generate a new wake to tell a stopped worker to remain stopped.
+    """
+    tasks = [read_json(p) for p in (team_root / "tasks").glob("task-*.json")]
+    unfinished = [t for t in tasks if t and t.get("status") not in {"completed", "failed", "cancelled"}]
+    if not unfinished:
+        return []
+    hard = budget["hard_limit_reached"]
+    if not hard and not budget["lead_review_required"]:
+        return []
+    kind = "budget_stop" if hard else "budget_review"
+    episode = (json.dumps(budget["limits"], sort_keys=True) if hard
+               else str(budget["reviewed_through_raw_tokens"]))
+    # A lead shared by multiple teams receives only one notice for this hold.
+    key = f"{kind}:{budget['session']}:{episode}"
+    detail = {k: budget[k] for k in ("raw_tokens", "max_raw_tokens", "host_seven_day_raw_tokens",
+                                    "max_host_seven_day_raw_tokens", "stop_reasons")}
+    findings = [Finding(kind, team_root.name, LEADER, key + ":leader", detail)]
+    if hard:
+        workers = {t.get("owner") for t in unfinished if t.get("status") == "in_progress" and t.get("owner")}
+        for worker in sorted(workers):
+            status = read_json(team_root / "workers" / worker / "status.json") or {}
+            if status.get("state") in {"idle", "blocked", "completed", "done"}:
+                continue
+            findings.append(Finding(kind, team_root.name, worker,
+                                    key + ":" + team_root.name + ":" + worker, detail))
+    return findings
+
+
+def sent_budget_keys(log_path: Path) -> set[str]:
+    """Retain deduplication if the monitor restarts; failed sends remain retryable."""
+    keys = set()
+    if log_path.exists():
+        for line in log_path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("event") == "sent" and row.get("ok") and row.get("trigger") in {"budget_stop", "budget_review"}:
+                keys.add(row["key"])
+    return keys
+
+
 def render(finding: Finding) -> str:
     d = finding.detail
     if finding.kind == "budget_review":
@@ -294,7 +340,7 @@ def render(finding: Finding) -> str:
                 "then record `omc budget decide` with evidence and the next action before any further dispatch. "
                 "This is not the account's weighted weekly allowance.")
     elif finding.kind == "budget_stop":
-        text = ("The supervised session reached its hard raw-token budget. At the next safe boundary, "
+        text = ("The session or host reached its hard raw-token budget. At the next safe boundary, "
                 "checkpoint and pause the worker through the native step lifecycle. Do not launch or continue implementation. "
                 "Preserve claims, worktrees, and evidence; report the state to the user.")
     elif finding.kind == "direction_review":
@@ -402,7 +448,7 @@ def shutdown_completed(runtime: Path, team_root: Path, log) -> None:
          "lifecycle_state": config.get("lifecycle_state"), "output": result.stdout + result.stderr})
 
 
-def send(runtime: Path, project: Path, finding: Finding, log) -> None:
+def send(runtime: Path, project: Path, finding: Finding, log) -> bool:
     payload = {"team_name": finding.team, "from_worker": SENDER, "to_worker": finding.recipient, "body": render(finding)}
     result = subprocess.run([str(runtime), "team", "api", "send-message", "--input", json.dumps(payload), "--json"],
                             cwd=project, capture_output=True, text=True, timeout=60)
@@ -413,6 +459,7 @@ def send(runtime: Path, project: Path, finding: Finding, log) -> None:
     except ValueError:
         outcome["stderr"] = result.stderr[-300:]
     log({"event": "sent", "trigger": finding.kind, "team": finding.team, "to": finding.recipient, "key": finding.key, **outcome})
+    return result.returncode == 0 and outcome.get("ok") is True
 
 
 def main() -> int:
@@ -437,6 +484,7 @@ def main() -> int:
 
     log({"event": "start", "session": args.session, "project": str(args.project), "pid": os.getpid()})
     last_sent: dict[str, datetime] = {}
+    budget_sent = sent_budget_keys(args.log)
     while True:
         lead_present = lead_alive(args.session)
         now = datetime.now(timezone.utc)
@@ -445,31 +493,22 @@ def main() -> int:
         except (OSError, ValueError) as error:
             log({"event": "discovery_error", "error": str(error)})
             roots = []
+        budget = None
         if args.budget_file:
             try:
                 budget = dispatch_budget.snapshot(dispatch_budget.load(args.budget_file))
                 dispatch_budget.atomic_write(args.budget_file.with_suffix(".status.json"),
                                              {"at": now.isoformat(), **budget})
-                trigger = "budget_stop" if budget["hard_limit_reached"] else (
-                    "budget_review" if budget["lead_review_required"] else None)
-                if trigger:
-                    level = budget["raw_tokens"] // dispatch_budget.REVIEW_EVERY_TOKENS
-                    for team_root in roots:
-                        recipients = [LEADER]
-                        if trigger == "budget_stop":
-                            config = read_json(team_root / "config.json") or {}
-                            recipients += [w["name"] for w in config.get("workers", [])
-                                           if isinstance(w, dict) and isinstance(w.get("name"), str)]
-                        for recipient in recipients:
-                            finding = Finding(trigger, team_root.name, recipient,
-                                              f"{trigger}:{level}:{recipient}",
-                                              {"raw_tokens": budget["raw_tokens"],
-                                               "max_raw_tokens": budget["max_raw_tokens"]})
-                            previous = last_sent.get(finding.key)
-                            if previous and now - previous < REPEAT_EVERY:
-                                continue
-                            send(args.runtime, team_root.parents[3], finding, log)
-                            last_sent[finding.key] = now
+                for team_root in roots:
+                    for finding in budget_findings(team_root, budget):
+                        if finding.key in budget_sent:
+                            continue
+                        previous = last_sent.get(finding.key)
+                        if previous and now - previous < REPEAT_EVERY:
+                            continue
+                        if send(args.runtime, team_root.parents[3], finding, log):
+                            budget_sent.add(finding.key)
+                        last_sent[finding.key] = now
             except (OSError, ValueError, TypeError) as error:
                 log({"event": "budget_inspect_error", "error": str(error)})
         for team_root in roots:
@@ -477,7 +516,7 @@ def main() -> int:
                 if completed_team_ready(team_root, now, grace=COMPLETED_GRACE if lead_present else timedelta(0)):
                     shutdown_completed(args.runtime, team_root, log)
                     continue
-                if lead_present:
+                if lead_present and not (budget and budget["hard_limit_reached"]):
                     findings = evaluate(team_root, now)
                     for finding in findings:
                         previous = last_sent.get(finding.key)

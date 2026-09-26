@@ -195,6 +195,47 @@ class ThrottleTests(unittest.TestCase):
             throttle.shutdown_completed(Path("/runtime"), team, logs.append)
         self.assertEqual(run.call_count, 1)
 
+    def budget_view(self, **changes):
+        return {"session": "omc-pair-x", "limits": {"raw_tokens": 5_000_000, "host_raw_tokens": 20_000_000},
+                "raw_tokens": 5_100_000, "max_raw_tokens": 5_000_000,
+                "host_seven_day_raw_tokens": 5_100_000, "max_host_seven_day_raw_tokens": 20_000_000,
+                "stop_reasons": ["session_raw_tokens"], "hard_limit_reached": True,
+                "lead_review_required": True, "reviewed_through_raw_tokens": 0, **changes}
+
+    def test_budget_never_wakes_completed_idle_or_blocked_workers(self):
+        self.task("3", "completed", None)
+        self.assertEqual(throttle.budget_findings(self.root, self.budget_view()), [])
+        self.task("3", "in_progress", timedelta(minutes=8))
+        for state in ("idle", "blocked", "completed"):
+            (self.root / "workers/worker-1/status.json").write_text(json.dumps({"state": state}))
+            findings = throttle.budget_findings(self.root, self.budget_view())
+            self.assertEqual([f.recipient for f in findings], ["leader-fixed"])
+
+    def test_budget_stop_key_does_not_change_as_spending_grows(self):
+        self.task("3", "in_progress", timedelta(minutes=8))
+        original = throttle.budget_findings(self.root, self.budget_view())
+        later = throttle.budget_findings(self.root, self.budget_view(raw_tokens=7_100_000))
+        self.assertEqual([f.key for f in original], [f.key for f in later])
+        self.assertEqual([f.recipient for f in original], ["leader-fixed", "worker-1"])
+        log = Path(self.tmp.name) / "throttle.jsonl"
+        log.write_text("\n".join(json.dumps({"event": "sent", "trigger": f.kind, "key": f.key, "ok": True})
+                                 for f in original) + "\n")
+        self.assertEqual(throttle.sent_budget_keys(log), {f.key for f in later})
+
+    def test_budget_review_notices_rearm_only_after_recorded_decision(self):
+        self.task("3", "in_progress", timedelta(minutes=8))
+        first = throttle.budget_findings(self.root, self.budget_view(hard_limit_reached=False))
+        grown = throttle.budget_findings(self.root, self.budget_view(hard_limit_reached=False, raw_tokens=6_000_000))
+        reviewed = throttle.budget_findings(self.root, self.budget_view(hard_limit_reached=False, reviewed_through_raw_tokens=5_000_000))
+        self.assertEqual(first[0].key, grown[0].key)
+        self.assertNotEqual(first[0].key, reviewed[0].key)
+        self.assertEqual([f.recipient for f in first], ["leader-fixed"])
+
+    def test_failed_budget_send_is_retryable_after_monitor_restart(self):
+        log = Path(self.tmp.name) / "throttle.jsonl"
+        log.write_text(json.dumps({"event": "sent", "trigger": "budget_stop", "key": "retry", "ok": False}))
+        self.assertEqual(throttle.sent_budget_keys(log), set())
+
 
 if __name__ == "__main__":
     unittest.main()

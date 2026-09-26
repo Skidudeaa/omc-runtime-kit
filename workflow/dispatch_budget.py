@@ -68,83 +68,197 @@ def worker_cwd(cwd: str, project: Path, teams: set[str]) -> bool:
     return False
 
 
-def usage(state: dict, codex_home: Path | None = None) -> dict:
-    teams = {item["team"] for item in state["launches"]}
-    if not teams:
-        return {"raw_tokens": 0, "calls": 0, "worker_sessions": 0, "source": "Codex token_usage_record"}
+def timestamp(value: str) -> datetime:
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.tzinfo is None:
+        raise ValueError("budget timestamp requires a timezone")
+    return result
+
+
+def session_limits(state: dict) -> dict:
+    limits = {"teams": MAX_TEAMS, "worker_launches": MAX_WORKERS_TOTAL,
+              "raw_tokens": MAX_RAW_TOKENS}
+    for extension in state.get("extensions", []):
+        for key in limits:
+            limits[key] = max(limits[key], extension["limits"].get(key, limits[key]))
+    return limits
+
+
+def budget_states(state: dict) -> list[dict]:
+    # Include old sessions: a worker started before the rolling window can still
+    # generate traffic inside it. Count by response timestamp, not session age.
+    states = [state]
+    for sibling in Path(state["host_budget_dir"]).glob("omc-pair-*.json"):
+        if sibling.name.endswith(".status.json"):
+            continue
+        other = load(sibling)
+        if other["session"] != state["session"]:
+            states.append(other)
+    return states
+
+
+def traffic(states: list[dict], codex_home: Path | None = None) -> dict:
+    """Read matched worker logs once, independent of local-vs-UTC folder dates.
+
+    Deduplicate provider response IDs across files and sessions. Guardian traffic
+    is included, as before. Cached input is reported separately but stays in raw.
+    """
     home = codex_home or Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-    start = datetime.fromisoformat(state["started_at"])
-    day = start.date()
-    end = utcnow().date()
-    total = calls = sessions = 0
-    seen_responses: set[str] = set()
+    owners: dict[str, list[dict]] = {}
+    for state in states:
+        for launch in state["launches"]:
+            owners.setdefault(launch["team"], []).append(state)
+    rows, sessions = {}, {s["session"]: set() for s in states}
+    if not owners:
+        return {"responses": rows, "sessions": sessions}
+    # A UTC date may be filed on either adjacent local date (including UTC+14).
+    day = min(timestamp(s["started_at"]).date() for s in states) - timedelta(days=1)
+    end = utcnow().date() + timedelta(days=1)
     while day <= end:
-        folder = home / "sessions" / f"{day.year:04d}" / f"{day.month:02d}" / f"{day.day:02d}"
-        for file in folder.glob("*.jsonl"):
-            try:
-                with file.open() as handle:
-                    first = json.loads(next(handle))
-                    meta = first.get("payload", {}) if first.get("type") == "session_meta" else {}
-                    if not worker_cwd(str(meta.get("cwd", "")), Path(state["project"]), teams):
-                        continue
-                    begun = datetime.fromisoformat(str(meta.get("timestamp", "")).replace("Z", "+00:00"))
-                    if begun < start:
-                        continue
-                    sessions += 1
-                    for line in handle:
+        folder = home / "sessions" / day.strftime("%Y/%m/%d")
+        for file in sorted(folder.glob("*.jsonl")):
+            with file.open() as handle:
+                header = handle.readline()
+                if not header:
+                    continue
+                try:
+                    first = json.loads(header)
+                except ValueError:
+                    if not header.endswith("\n"):
+                        continue  # writer has not finished its first record
+                    raise ValueError(f"cannot read Codex usage record: {file}") from None
+                meta = first.get("payload", {}) if first.get("type") == "session_meta" else {}
+                cwd = str(meta.get("cwd", ""))
+                matched = [s for team, candidates in owners.items()
+                           if worker_cwd(cwd, Path("/"), {team}) for s in candidates]
+                if not matched:
+                    continue
+                begun = timestamp(meta["timestamp"])
+                matched = [s for s in matched if begun >= timestamp(s["started_at"])]
+                if not matched:
+                    continue
+                # Team names can be reused. Prefer this checkout, then the most
+                # recent owning session; never charge a later launch to an old session.
+                same_project = [s for s in matched if Path(cwd).is_relative_to(Path(s["project"]))]
+                matched = same_project or matched  # linked external baselines use their registered team
+                latest = max(timestamp(s["started_at"]) for s in matched)
+                identities = {s["session"] for s in matched if timestamp(s["started_at"]) == latest}
+                for identity in identities:
+                    sessions[identity].add(str(file))
+                for line in handle:
+                    try:
                         row = json.loads(line)
-                        if row.get("type") != "token_usage_record":
-                            continue
-                        payload = row.get("payload", {})
-                        response = payload.get("response_id")
-                        if not isinstance(response, str) or response in seen_responses:
-                            continue
-                        count = (payload.get("usage") or {}).get("total_tokens")
-                        if type(count) is int and count >= 0:
-                            seen_responses.add(response)
-                            total += count
-                            calls += 1
-            except (OSError, StopIteration, ValueError, TypeError):
-                # An active JSONL can end with a partial line. Do not conceal
-                # unreadable history when making a new dispatch decision.
-                if file.exists() and file.stat().st_size > 0:
-                    raise ValueError(f"cannot read Codex usage record: {file}")
+                    except ValueError:
+                        if not line.endswith("\n") and not handle.read(1):
+                            break  # active append; retain all complete records
+                        raise ValueError(f"cannot read Codex usage record: {file}") from None
+                    if row.get("type") != "token_usage_record":
+                        continue
+                    payload = row.get("payload", {})
+                    response = payload.get("response_id")
+                    usage = payload.get("usage") or {}
+                    count = usage.get("total_tokens")
+                    if not isinstance(response, str) or type(count) is not int or count < 0:
+                        continue
+                    at = timestamp(row.get("timestamp") or meta["timestamp"])
+                    if response in rows:
+                        rows[response]["sessions"].update(identities)
+                        continue
+                    rows[response] = {"at": at, "sessions": identities, "raw_tokens": count,
+                                      "cached_input_tokens": usage.get("cached_input_tokens", 0),
+                                      "output_tokens": usage.get("output_tokens", 0)}
         day += timedelta(days=1)
-    return {"raw_tokens": total, "calls": calls, "worker_sessions": sessions,
-            "source": "Codex token_usage_record"}
+    return {"responses": rows, "sessions": sessions}
+
+
+def usage(state: dict, codex_home: Path | None = None) -> dict:
+    return session_usage(state, traffic([state], codex_home))
+
+
+def session_usage(state: dict, data: dict) -> dict:
+    rows = [r for r in data["responses"].values() if state["session"] in r["sessions"]]
+    return {key: sum(r[key] for r in rows) for key in
+            ("raw_tokens", "cached_input_tokens", "output_tokens")} | {
+        "calls": len(rows), "worker_sessions": len(data["sessions"][state["session"]]),
+        "source": "Codex token_usage_record"}
 
 
 def snapshot(state: dict, codex_home: Path | None = None) -> dict:
-    spent = usage(state, codex_home)
-    host_total = spent["raw_tokens"]
-    cutoff = utcnow() - timedelta(days=7)
-    for sibling in Path(state["host_budget_dir"]).glob("omc-pair-*.json"):
-        if sibling.name.endswith(".status.json") or sibling.name == state["session"] + ".json":
-            continue
-        other = load(sibling)
-        if datetime.fromisoformat(other["started_at"]) >= cutoff:
-            host_total += usage(other, codex_home)["raw_tokens"]
+    states = budget_states(state)
+    data = traffic(states, codex_home)
+    spent = session_usage(state, data)
+    now = utcnow()
+    cutoff = now - timedelta(days=7)
+    host_total = sum(r["raw_tokens"] for r in data["responses"].values() if cutoff <= r["at"] <= now)
+    limits = session_limits(state)
+    host_limit = MAX_HOST_SEVEN_DAY_RAW_TOKENS
+    for other in states:
+        for extension in other.get("extensions", []):
+            if cutoff <= timestamp(extension["at"]) <= now:
+                host_limit = max(host_limit, extension["limits"].get("host_raw_tokens", host_limit))
     launches = state["launches"]
     attempts = state["worker_attempts"]
     reviewed_through = max((r["raw_tokens"] for r in state["reviews"]), default=0)
-    pending_review = spent["raw_tokens"] >= REVIEW_EVERY_TOKENS and \
-        spent["raw_tokens"] - reviewed_through >= REVIEW_EVERY_TOKENS
+    pending_review = spent["raw_tokens"] - reviewed_through >= REVIEW_EVERY_TOKENS
+    stops = []
+    if spent["raw_tokens"] >= limits["raw_tokens"]:
+        stops.append("session_raw_tokens")
+    if host_total >= host_limit:
+        stops.append("host_seven_day_raw_tokens")
     return {"session": state["session"], "project": state["project"], **spent,
-            "max_raw_tokens": MAX_RAW_TOKENS, "remaining_raw_tokens": max(0, MAX_RAW_TOKENS - spent["raw_tokens"]),
+            "limits": {**limits, "host_raw_tokens": host_limit},
+            "max_raw_tokens": limits["raw_tokens"],
+            "remaining_raw_tokens": max(0, limits["raw_tokens"] - spent["raw_tokens"]),
             "host_seven_day_raw_tokens": host_total,
-            "max_host_seven_day_raw_tokens": MAX_HOST_SEVEN_DAY_RAW_TOKENS,
+            "max_host_seven_day_raw_tokens": host_limit,
             "launches": launches, "worker_attempts": attempts,
-            "team_launches_remaining": max(0, MAX_TEAMS - len(launches)),
-            "worker_launches_remaining": max(0, MAX_WORKERS_TOTAL - len(attempts)),
-            "lead_review_required": pending_review,
-            "hard_limit_reached": spent["raw_tokens"] >= MAX_RAW_TOKENS or host_total >= MAX_HOST_SEVEN_DAY_RAW_TOKENS,
+            "team_launches_remaining": max(0, limits["teams"] - len(launches)),
+            "worker_launches_remaining": max(0, limits["worker_launches"] - len(attempts)),
+            "lead_review_required": pending_review, "hard_limit_reached": bool(stops),
+            "stop_reasons": stops,
+            "reviewed_through_raw_tokens": reviewed_through,
+            "extensions": state.get("extensions", []),
             "last_review": state["reviews"][-1] if state["reviews"] else None}
+
+
+def extend(path: Path, *, limits: dict, reason: str, codex_home: Path | None = None) -> dict:
+    """Explicit owner operation; never called by reserve, decide, or a monitor.
+
+    This is a cooperation boundary, like the existing runtime controls, not a
+    security boundary against an agent deliberately stripping its environment.
+    """
+    if os.environ.get("OMC_PAIR_ACTIVE") == "1" or os.environ.get("OMC_TEAM_WORKER"):
+        raise ValueError("budget extensions must be approved from an owner terminal outside OMC")
+    allowed = {"teams", "worker_launches", "raw_tokens", "host_raw_tokens"}
+    if not reason.strip() or not limits or set(limits) - allowed:
+        raise ValueError("extension requires a reason and explicit new limits")
+    if any(type(value) is not int or value <= 0 for value in limits.values()):
+        raise ValueError("limits must be positive integers")
+    if path.is_symlink():
+        raise ValueError("budget path must not be a symlink")
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load(path)
+        before = snapshot(state, codex_home)
+        if any(value < before["limits"][key] for key, value in limits.items()):
+            raise ValueError("extension cannot lower a limit")
+        if all(value == before["limits"][key] for key, value in limits.items()):
+            raise ValueError("extension must raise at least one limit")
+        state.setdefault("extensions", []).append({"at": utcnow().isoformat(), "limits": limits,
+            "reason": reason.strip(), "raw_tokens_at_approval": before["raw_tokens"],
+            "host_raw_tokens_at_approval": before["host_seven_day_raw_tokens"]})
+        atomic_write(path, state)
+        # Invalidate the hook cache; a grant does not acknowledge a lead review.
+        path.with_suffix(".status.json").unlink(missing_ok=True)
+        return snapshot(state, codex_home)
 
 
 def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker: str = "",
         evidence: str = "", next_action: str = "", codex_home: Path | None = None) -> dict:
     if path.is_symlink():
         raise ValueError("budget path must not be a symlink")
+    if operation == "status":
+        return snapshot(load(path), codex_home)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = load(path)
@@ -158,7 +272,9 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
                 raise ValueError("team already reserved in this B session")
             if view["hard_limit_reached"] or view["team_launches_remaining"] < 1 \
                     or view["worker_launches_remaining"] < workers:
-                raise ValueError("OMC dispatch budget exhausted; finish or inspect this session with `omc --budget`")
+                raise ValueError(f"OMC dispatch budget exhausted; teams remaining={view['team_launches_remaining']}, "
+                                 f"worker launches remaining={view['worker_launches_remaining']}, "
+                                 f"token stops={view['stop_reasons']}; inspect with `omc --budget`")
             if view["lead_review_required"]:
                 raise ValueError("OMC lead review required before another launch; use `omc budget decide` with evidence and next action")
             state["launches"].append({"team": team, "workers": workers,
@@ -189,7 +305,8 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
             view = snapshot(state, codex_home)
         elif operation != "status":
             raise ValueError("unknown budget operation")
-        atomic_write(path.with_suffix(".status.json"), {"at": utcnow().isoformat(), **view})
+        if operation != "status":
+            atomic_write(path.with_suffix(".status.json"), {"at": utcnow().isoformat(), **view})
         return view
 
 

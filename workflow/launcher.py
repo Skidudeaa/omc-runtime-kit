@@ -361,20 +361,41 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
 
 def budget_command(args: list[str]) -> int:
     import argparse
+    import re
     parser = argparse.ArgumentParser(prog="omc budget")
-    parser.add_argument("operation", nargs="?", choices=("status", "decide"), default="status")
+    parser.add_argument("operation", nargs="?", choices=("status", "decide", "extend"), default="status")
+    parser.add_argument("--session", help="exact session name; required for owner extensions")
     parser.add_argument("--evidence", default="")
     parser.add_argument("--next-action", default="")
+    parser.add_argument("--reason", default="")
+    for name in ("teams", "worker-launches", "raw-tokens", "host-raw-tokens"):
+        parser.add_argument("--" + name, type=int, help="new absolute ceiling, not an increment")
     parsed = parser.parse_args(args)
-    if os.environ.get("OMC_PAIR_BUDGET_FILE"):
+    limits = {key: getattr(parsed, key) for key in
+              ("teams", "worker_launches", "raw_tokens", "host_raw_tokens")
+              if getattr(parsed, key) is not None}
+    if parsed.operation != "extend" and (limits or parsed.reason):
+        raise ValueError("new limits and reason require budget extend")
+    if parsed.operation == "extend" and not parsed.session:
+        raise ValueError("budget extend requires --session NAME")
+    if parsed.session:
+        if not re.fullmatch(r"omc-pair-[A-Za-z0-9_-]+", parsed.session):
+            raise ValueError("invalid budget session name")
+        path = STATE / "budgets" / (parsed.session + ".json")
+    elif os.environ.get("OMC_PAIR_BUDGET_FILE"):
         path = Path(os.environ["OMC_PAIR_BUDGET_FILE"])
     else:
-        scope = project_scope(Path.cwd())
-        files = sorted((STATE / "budgets").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-        path = next((p for p in files if release.object_at(p).get("project") == str(Path.cwd().resolve())), None)
+        # Status caches are snapshots, never authoritative session ledgers.
+        files = sorted((STATE / "budgets").glob("omc-pair-*.json"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        path = next((p for p in files if not p.name.endswith(".status.json")
+                     and release.object_at(p).get("project") == str(Path.cwd().resolve())), None)
         if path is None:
-            raise ValueError(f"No supervised OMC budget for {scope[0]}")
-    view = dispatch_budget.run(path, parsed.operation, evidence=parsed.evidence, next_action=parsed.next_action)
+            raise ValueError(f"No supervised OMC budget for {Path.cwd()}")
+    if parsed.operation == "extend":
+        view = dispatch_budget.extend(path, limits=limits, reason=parsed.reason)
+    else:
+        view = dispatch_budget.run(path, parsed.operation, evidence=parsed.evidence, next_action=parsed.next_action)
     print(json.dumps(view, indent=2))
     return 0
 
@@ -390,6 +411,7 @@ def main() -> int:
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
                   "omc budget decide --evidence TEXT --next-action TEXT — record the lead's direction at a review hold.\n"
+                  "omc budget extend --session NAME --teams N --worker-launches N --raw-tokens N --reason TEXT — owner-approved absolute ceilings; run outside OMC.\n"
                   "omc --check — verify the runtime without launching.\n"
                   "omc team status/shutdown ...; omc step ... — supervised inspection and recovery.\n"
                   "omc --legacy [args] — explicit unsupervised fallback.\n"
