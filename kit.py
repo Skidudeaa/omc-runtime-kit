@@ -27,6 +27,12 @@ from python_runtime import pinned_interpreters, select_python
 
 BEGIN = "<!-- amo-omc-kit:begin -->"
 END = "<!-- amo-omc-kit:end -->"
+MAC_INTERACTIVE_CODEX = (
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+    "/Applications/ChatGPT.app/Contents/Resources/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+)
 
 
 def read_json(path: Path, default: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -238,7 +244,8 @@ def context(python_override: str | None = None) -> dict[str, Any]:
     # underlying volta-shim changes the command and fails before inspection.
     return {"layout": layout, "pinned": pinned, "node": str(Path(node).absolute()),
             "legacyEntry": entry if sys.platform == "linux" else None,
-            "python": python, "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary)}
+            "python": python, "psPython": ps_python, "binary": str(binary), "directBinary": str(direct_binary),
+            "directBinaries": MAC_INTERACTIVE_CODEX if sys.platform == "darwin" else (str(direct_binary),)}
 
 
 def launcher_entry(python: str, home: Path) -> str:
@@ -262,6 +269,7 @@ def render(name: str, ctx: dict[str, Any], helper: Path) -> bytes:
     values = {"PYTHON": ctx["python"], "NODE": ctx["node"], "PS_PYTHON": ctx["psPython"] or ctx["python"],
               "CODEX_BINARY": ctx["binary"], "DIRECT_CODEX_BINARY": ctx["directBinary"], "WORKER_HELPER": str(helper)}
     if name.endswith(".sh"):
+        text = text.replace("@@DIRECT_CODEX_CANDIDATES@@", shlex.join(ctx.get("directBinaries", (ctx["directBinary"],))))
         for key, value in values.items():
             text = text.replace(f"@@{key}@@", shlex.quote(value))
     else:

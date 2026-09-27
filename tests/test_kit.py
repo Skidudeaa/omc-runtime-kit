@@ -216,6 +216,39 @@ class KitTests(unittest.TestCase):
                     env={"OMC_TEAM_WORKER": team}, capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout.strip(), expected)
 
+    def test_app_relocation_and_update_do_not_change_wrapper_or_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            old = root / "My App.app/Contents/Resources/codex"
+            new = old.parent / "codex-cli/bin/codex"
+            worker, helper, wrapper = (root / name for name in ("worker", "helper.py", "wrapper"))
+            def binary(path, label):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\nprintf '%s\\n' '" + label + "' \"$@\"\n")
+                path.chmod(0o755)
+            binary(old, "old-app")
+            binary(worker, "pinned-worker")
+            helper.write_text("import os, sys\nos.execv(sys.argv[3], [sys.argv[3], *sys.argv[5:]])\n")
+            ctx = {"python": sys.executable, "node": "/unused", "psPython": sys.executable,
+                   "binary": str(worker), "directBinary": str(old), "directBinaries": (str(new), str(old))}
+            content = kit.render("codex.sh", ctx, helper)
+            wrapper.write_bytes(content)
+            def launch(team=""):
+                return subprocess.run(["/bin/sh", str(wrapper), "a spaced argument", "--version"],
+                    env={"OMC_TEAM_WORKER": team}, capture_output=True, text=True)
+            self.assertEqual(launch().stdout.splitlines(), ["old-app", "a spaced argument", "--version"])
+            old.unlink()
+            binary(new, "moved-app")
+            self.assertEqual(launch().stdout.splitlines()[0], "moved-app")
+            binary(new, "updated-app")
+            self.assertEqual(launch().stdout.splitlines()[0], "updated-app")
+            self.assertEqual(launch("team/worker-1").stdout.splitlines(),
+                             ["pinned-worker", "a spaced argument", "--version"])
+            new.unlink()
+            self.assertEqual(launch().returncode, 127)
+            self.assertEqual(launch("team/worker-1").returncode, 0)
+            self.assertEqual(wrapper.read_bytes(), content)
+
     def test_packaged_codex_readiness_ignores_historical_loading_banner(self) -> None:
         cases = [
             ("model: loading\nAsk Codex\nmodel: gpt-6-astra high\nAsk Codex", False),
