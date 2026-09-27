@@ -47,6 +47,7 @@ Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing
 ## What updates and shutdown mean for you
 
 - Compatible Codex updates no longer trigger the version-lock freeze during continuation or shutdown. You don't need to repair the lock every day.
+- Interactive Codex resolves the current app CLI when launched, including the nested `codex-cli/bin/codex` layout. Moving, updating or removing that app does not change OMC's pinned worker path or require rewriting its wrapper. Managed worker integrity checks remain in place.
 - New sessions still check compatibility and runtime integrity. A genuinely incompatible update can prevent a new launch, with a diagnostic explaining why.
 - Installations reuse matching runtimes and archive unused copies automatically.
 - Shutdown can preserve unfinished or uncommitted work. A preservation message does not necessarily mean workers are still running; check the reported shutdown reason before treating it as a frozen session.
