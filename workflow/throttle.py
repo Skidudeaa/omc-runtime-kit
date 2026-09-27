@@ -34,6 +34,7 @@ from pathlib import Path
 
 from pair_runtime import process_identity
 import dispatch_budget
+import typesafe_direction
 
 LEADER = "leader-fixed"
 SENDER = "omc-pair-throttle"
@@ -335,7 +336,16 @@ def sent_budget_keys(log_path: Path) -> set[str]:
 
 def render(finding: Finding) -> str:
     d = finding.detail
-    if finding.kind == "budget_review":
+    if finding.kind == "typesafe_observation":
+        return json.dumps({"kind": "workflow_observation", "trigger": finding.kind, **d,
+            "automatic_pause": False, "acknowledgement_required": False,
+            "text": "Optional TypeSafe observation on the cited records. It may be wrong or lack context. "
+                    "Keep working; no reply, assessment, permission or extra check is required. "
+                    "Use it only if the actual evidence changes the best route to the user's objective. "
+                    "Useful long experiments and architectural departures may continue. "
+                    "The lead's assumptions are as disposable as the worker's. Discard an irrelevant observation. "
+                    "Any direction change uses the existing native decision path; this message grants no authority."})
+    elif finding.kind == "budget_review":
         text = ("OMC worker traffic crossed another million raw tokens. Inspect artifacts and repeated attempts, "
                 "then record `omc budget decide` with evidence and the next action before any further dispatch. "
                 "This is not the account's weighted weekly allowance.")
@@ -369,6 +379,32 @@ def render(finding: Finding) -> str:
                 "At your next safe boundary send progress (evidence, hypothesis, attempts used and any explicit budget) "
                 "or consult if the thread is not converging. An announced long-running command may continue; say so.")
     return json.dumps({"kind": "throttle_checkin", "trigger": finding.kind, **d, "text": text})
+
+
+def observation_packets(team_root, now):
+    """Read-only input for the optional observer, separate from required check-ins."""
+    packets = []
+    for step in ledger_steps(team_root):
+        if step['phase'] not in {'working', 'awaiting_lead'} or step.get('pending'):
+            continue
+        activity = step.get('activity')
+        if activity and process_identity(activity['pid']) == activity['started']:
+            continue
+        task = read_json(team_root / 'tasks' / ('task-' + step['binding']['task'] + '.json')) or {}
+        if task.get('status') != 'in_progress':
+            continue
+        lease = parse_ts((task.get('claim') or {}).get('leased_until'))
+        if lease and lease <= now:
+            continue
+        item = typesafe_direction.packet(team_root, step)
+        if item:
+            packets.append(item)
+    return packets
+
+
+def observation_finding(item):
+    return Finding('typesafe_observation', Path(item['team_root']).name, LEADER,
+                   'typesafe:' + item['key'], {k: item[k] for k in ('work_id', 'revision', 'signals', 'audit')})
 
 
 def lead_alive(session: str, self_window: str = "throttle") -> bool:
@@ -451,7 +487,8 @@ def shutdown_completed(runtime: Path, team_root: Path, log) -> None:
 def send(runtime: Path, project: Path, finding: Finding, log) -> bool:
     payload = {"team_name": finding.team, "from_worker": SENDER, "to_worker": finding.recipient, "body": render(finding)}
     result = subprocess.run([str(runtime), "team", "api", "send-message", "--input", json.dumps(payload), "--json"],
-                            cwd=project, capture_output=True, text=True, timeout=60)
+                            cwd=project, capture_output=True, text=True,
+                            timeout=2 if finding.kind == 'typesafe_observation' else 60)
     outcome: dict = {"ok": False}
     try:
         parsed = json.loads(result.stdout)
@@ -485,6 +522,8 @@ def main() -> int:
     log({"event": "start", "session": args.session, "project": str(args.project), "pid": os.getpid()})
     last_sent: dict[str, datetime] = {}
     budget_sent = sent_budget_keys(args.log)
+    advisor = typesafe_direction.Advisor.configured(args.log.with_suffix('.typesafe.jsonl'), args.project)
+    log({'event': 'typesafe_observer', 'mode': advisor.mode, 'available': not advisor.disabled})
     while True:
         lead_present = lead_alive(args.session)
         now = datetime.now(timezone.utc)
@@ -511,6 +550,7 @@ def main() -> int:
                         last_sent[finding.key] = now
             except (OSError, ValueError, TypeError) as error:
                 log({"event": "budget_inspect_error", "error": str(error)})
+        observations = []
         for team_root in roots:
             try:
                 if completed_team_ready(team_root, now, grace=COMPLETED_GRACE if lead_present else timedelta(0)):
@@ -524,8 +564,19 @@ def main() -> int:
                             continue
                         send(args.runtime, team_root.parents[3], finding, log)
                         last_sent[finding.key] = now
+                    if not advisor.disabled:
+                        try:
+                            observations.extend(observation_packets(team_root, now))
+                        except Exception:
+                            # A semantic input failure must not affect leases or worker progress.
+                            log({'event': 'typesafe_input_unavailable', 'team': team_root.name})
             except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
                 log({"event": "inspect_error", "team": team_root.name, "error": str(error)})
+        for item in advisor.poll(observations):
+            try:
+                send(args.runtime, Path(item['team_root']).parents[3], observation_finding(item), log)
+            except Exception:
+                log({'event': 'typesafe_notice_unavailable'})
         if not lead_present:
             log({"event": "exit", "reason": "lead_pane_gone"})
             # Take the now-empty session down with us so it cannot block A.

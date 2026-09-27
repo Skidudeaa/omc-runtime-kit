@@ -28,6 +28,7 @@ Uses the shared runtime in the parent directory (`../runtime/release_manager.py`
 Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; B explicitly selects `omc-pair/medium`, with `omc-routine/high` for exceptions. `omc --worker-policy high-first [task]` launches the control arm. Startup refuses if the installed checker cannot prove both profile settings. Workers receive no automatic skills catalog or plugin MCPs; include a specific skill path in a brief when required. `omc-pair --check` verifies candidate hashes and the shared runtime's effective prompt/MCP isolation. Existing sessions retain the context loaded at startup.
 
 ## Files
+- `typesafe_direction.py` — optional background TypeSafe observations; see [configuration and evidence limits](TYPESAFE.md). It adds no lifecycle gate or acknowledgement requirement.
 - `launcher.py` — supervised `omc` and explicit `omc --legacy` fallback. Reattaches to a live B session.
 - `build_candidate.py` — rebuilds B from the installed plugin, the kit's reviewed source archive, and `runtime.patch` and pins hashes.
 - `coordinator.txt` — lead system prompt appended at B launch.
