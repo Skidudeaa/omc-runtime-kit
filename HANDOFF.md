@@ -1,6 +1,6 @@
 # Current OMC handoff
 
-Latest source change: [optional TypeSafe workflow observations](HANDOFF-2026-09-27-TYPESAFE.md). Implemented and tested locally; candidate staged, not activated. No live TypeSafe calls or judgment calibration yet. This adds no execution gate or worker acknowledgement requirement.
+Latest source change: [optional TypeSafe workflow observations](HANDOFF-2026-09-27-TYPESAFE.md). Key configured for this project's shadow mode; live API and frozen-observer fixture passed. Candidate remains staged: activation was refused while Dictum and Noctober24_UNBLOCKED sessions were running. Judgment calibration remains open. This adds no execution gate or worker acknowledgement requirement.
 
 Latest: [frozen runtime source, stable Python pins, omc-pair alias](HANDOFF-2026-09-22-FROZEN-SOURCE.md). **Mac and DigitalOcean active at `cb8c201`.** Edits to this checkout no longer affect a running `omc`; deploy with `kit.py install` then `workflow/build_candidate.py` on each host. Same-day leftover-worktree cleanup and its `refs/omc-preserved/20260922/*` recovery refs are recorded there. Earlier entries below are historical.
 
