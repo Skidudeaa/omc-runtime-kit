@@ -117,6 +117,8 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
                 raise ValueError(f"Invalid project ownership record: {pane.session}")
             owned = shared_scope(scope, (data["repository"], data["team_root"]))
         else:
+            if not release.omc_owned_pane(pane):
+                continue
             owned = belongs(pane.cwd)
         if owned:
             panes.append(pane)
@@ -129,10 +131,7 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
     for process in snapshot.processes:
         if process.pid in owned_pids or process.pid == os.getpid():
             continue
-        words = process.command.split(maxsplit=1)
-        executable = Path(words[0]).name if words else ""
-        if executable not in {"claude", "codex"} and not any(part in process.command for part in (
-            "/bridge/runtime-cli.cjs", "/bridge/cli.cjs", "/bridge/team", "/claude/versions/", "/@anthropic-ai/claude-code/")):
+        if not release.omc_owned_process(process):
             continue
         cwd = process_cwd(process.pid)
         if not cwd:
@@ -143,7 +142,10 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
             raise ValueError(f"Cannot establish project ownership for live runtime pid {process.pid}")
         if belongs(cwd):
             owned_pids.add(process.pid)
-    return release.RuntimeSnapshot(tuple(p for p in snapshot.processes if p.pid in owned_pids), tuple(panes))
+    # Keep ordinary processes as liveness evidence for registered worker PIDs.
+    # Their presence alone does not make them OMC owners or launch blockers.
+    return release.RuntimeSnapshot(tuple(p for p in snapshot.processes
+                                         if p.pid in owned_pids or not release.omc_owned_process(p)), tuple(panes))
 
 
 def pair_blockers(snapshot: release.RuntimeSnapshot) -> list[str]:
@@ -213,7 +215,7 @@ def inspect_shared_runtime(lead_model_override: str | None = None) -> dict:
 def blockers_for_b(snapshot: release.RuntimeSnapshot) -> list[str]:
     layout = release.production_layout()
     scope = project_scope(Path.cwd())
-    return release.runtime_blockers(layout, Path.cwd(), snapshot, team_roots={Path(scope[1])}, include_unmanaged_agents=True)
+    return release.runtime_blockers(layout, Path.cwd(), snapshot, team_roots={Path(scope[1])})
 
 
 def describe() -> dict:

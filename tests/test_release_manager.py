@@ -232,12 +232,11 @@ class ReleaseManagerTests(unittest.TestCase):
         self.prepare()
         self.assertFalse(self.manager.check()["activationAllowed"])
 
-    def test_standalone_claude_does_not_block_shared_runtime_but_blocks_project_launch(self) -> None:
-        for command in ("claude", "/Users/example/.local/share/claude/versions/2.1.274"):
-            snapshot = release.RuntimeSnapshot((release.Process(9999, 5, command),), ())
+    def test_standalone_agents_do_not_own_omc_runtime(self) -> None:
+        for command in ("claude", "codex", "/Users/example/.local/share/claude/versions/2.1.274"):
+            pane = release.Pane("ordinary-work", "%1", 9999, False, "claude", str(self.project), command)
+            snapshot = release.RuntimeSnapshot((release.Process(9999, 5, command),), (pane,))
             self.assertEqual(release.runtime_blockers(self.layout, self.project, snapshot, team_roots=set()), [])
-            self.assertTrue(release.runtime_blockers(self.layout, self.project, snapshot, team_roots=set(),
-                                                     include_unmanaged_agents=True))
         snapshot = release.RuntimeSnapshot((release.Process(9999, 5, "node /runtime/bridge/runtime-cli.cjs"),), ())
         self.assertTrue(release.runtime_blockers(self.layout, self.project, snapshot, team_roots=set()))
 

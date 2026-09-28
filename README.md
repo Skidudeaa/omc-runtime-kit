@@ -78,6 +78,10 @@ The GitHub source is [Skidudeaa/omc-runtime-kit](https://github.com/Skidudeaa/om
 
 See [storage layout and retention](STORAGE.md) for the full map and archive inspection/restore commands.
 
+## Running alongside Claude Code
+
+Standalone Claude Code and Codex sessions can run in the same repository as OMC. The launch gate checks OMC-owned sessions, workers, and unresolved startup state. It does not treat every agent in the checkout as an OMC owner. Re-running `omc` reattaches to that project's existing OMC session.
+
 ## Spending controls
 
 `omc --budget` reports raw worker traffic, cached input, model responses, and remaining team/worker launches. Raw traffic includes cached input and guardian responses; it does not measure the account's weighted weekly allowance. Token totals are **advisory**. The historical 5M session and 20M host thresholds appear in `advisory_reasons`, but never stop work or prevent a new project from launching. `token_policy` reports `advisory`; `hard_limit_reached` remains false and `stop_reasons` remains empty for raw traffic.

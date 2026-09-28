@@ -453,10 +453,43 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.scoped_snapshot(snapshot, ("other", "other-state")).processes, (process,))
 
     def test_unidentifiable_live_runtime_blocks_launch(self):
-        process = launcher.release.Process(123, 1, "claude")
+        process = launcher.release.Process(123, 1, "node /candidate/bridge/runtime-cli.cjs")
         with mock.patch.object(launcher, "process_cwd", return_value=None), \
              mock.patch.object(launcher.os, "kill"), self.assertRaisesRegex(ValueError, "Cannot establish project"):
             launcher.scoped_snapshot(launcher.release.RuntimeSnapshot((process,), ()), ("here", "state"))
+
+    def test_standalone_agents_in_same_repo_do_not_block_launch(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher, "STATE", Path(directory)), \
+                mock.patch.object(launcher, "project_scope", return_value=(directory, directory + '/teams')), \
+                mock.patch.object(launcher, "process_cwd", side_effect=AssertionError('ordinary agent cwd is irrelevant')):
+            for command in ('claude', 'codex', '/Users/example/.local/share/claude/versions/2.1.283',
+                            'node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js'):
+                with self.subTest(command=command):
+                    process = launcher.release.Process(30786, 1, command)
+                    pane = launcher.release.Pane('personal-claude', '%1', 30786, False, 'claude', directory, command)
+                    snapshot = launcher.scoped_snapshot(launcher.release.RuntimeSnapshot((process,), (pane,)),
+                                                        (directory, directory + '/teams'))
+                    self.assertEqual(launcher.blockers_for_b(snapshot), [])
+
+    def test_actual_omc_process_still_blocks_launch_in_same_repo(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher, "STATE", Path(directory)), \
+                mock.patch.object(launcher, "project_scope", return_value=(directory, directory + '/teams')), \
+                mock.patch.object(launcher, "process_cwd", return_value=directory):
+            process = launcher.release.Process(30786, 1, 'node /candidate/bridge/runtime-cli.cjs')
+            snapshot = launcher.scoped_snapshot(launcher.release.RuntimeSnapshot((process,), ()),
+                                                (directory, directory + '/teams'))
+            self.assertIn('Live OMC/runtime owner process: pid 30786', launcher.blockers_for_b(snapshot))
+
+    def test_registered_orphan_worker_is_still_live_without_an_omc_pane(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher, "STATE", Path(directory)), \
+                mock.patch.object(launcher, "project_scope", return_value=(str(Path(directory).resolve()), str(Path(directory).resolve() / 'teams'))):
+            team = Path(directory) / 'teams/demo'
+            team.mkdir(parents=True)
+            (team / 'config.json').write_text(json.dumps({'workers': [{'name': 'worker-1', 'pid': 30786}]}))
+            process = launcher.release.Process(30786, 1, 'codex')
+            snapshot = launcher.scoped_snapshot(launcher.release.RuntimeSnapshot((process,), ()),
+                                                (directory, directory + '/teams'))
+            self.assertIn('Live registered worker: demo/worker-1', launcher.blockers_for_b(snapshot))
 
     def test_pair_launch_and_reattach_are_project_scoped_and_release_lock_before_attach(self):
         for same_project in [False, True]:

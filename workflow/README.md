@@ -5,8 +5,8 @@ This is the default behind `omc`. Historical A/B terminology below refers to the
 ## Supervised Fable/Astra collaboration
 
 The supervised workflow is `omc`; `omc-pair` is a legacy alias that execs it. The unsupervised fallback is `omc --legacy`. Independent projects may run concurrently.
-Launch locks cover both Git common-directory and native OMC team-state identity. Sessions sharing either resource are blocked, including linked worktrees; same-repository concurrency requires further explicit isolation.
-`omc` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. Unclassifiable live runtimes block launch.
+Standalone Claude Code and Codex sessions may run alongside OMC in the same repository. Launch locks cover OMC ownership of both the Git common-directory and native team-state identity. A second OMC session sharing either resource is blocked, including linked worktrees.
+`omc` without arguments reattaches only to the current project's session. New session names include a project hash and random suffix; recorded ownership survives a lead changing directories. An unclassifiable OMC runtime blocks launch; ordinary agent processes do not require ownership inspection.
 Shared runtime upgrades keep the machine-wide maintenance guard. A registered Git worktree of the canonical OMC source may build with `--stage-only` while sessions run; activation still requires merging into canonical source and passing the idle-runtime gate. Existing sessions continue with their loaded instructions; direct absolute CLI invocations bypass the shell launcher.
 
 ## What B changes

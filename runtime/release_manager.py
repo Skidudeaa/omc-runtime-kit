@@ -273,17 +273,26 @@ def known_team_roots(layout: Layout, project: Path, snapshot: RuntimeSnapshot) -
     return roots
 
 
+def omc_owned_pane(pane: Pane) -> bool:
+    return (pane.session.startswith("omc") or ".omc/" in pane.cwd
+            or "oh-my-claudecode" in pane.start_command or "OMC_PAIR_ACTIVE=1" in pane.start_command)
+
+
+def omc_owned_process(process: Process) -> bool:
+    patterns = ("OMC_TEAM_WORKER=", "/.omc/team/", "/.omc/state/team/", "/bridge/runtime-cli.cjs", "/bridge/team-mcp.cjs",
+                "/oh-my-claude-sisyphus/bridge/cli.cjs")
+    pair_runtime = any(root in process.command for root in ("/omc-pair/", "/omc-runtime-kit/runtimes/")) and any(
+        part in process.command for part in ("/bridge/cli.cjs", "/bridge/team", "/bin/omc-pair-runtime"))
+    return any(pattern in process.command for pattern in patterns) or pair_runtime
+
+
 def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot,
-                     *, team_roots: set[Path] | None = None, include_unmanaged_agents: bool = False) -> list[str]:
+                     *, team_roots: set[Path] | None = None) -> list[str]:
     pids = {process.pid for process in snapshot.processes}
     blockers: set[str] = set()
     for pane in snapshot.panes:
-        # Shared runtime maintenance concerns OMC owners. Project launch exclusion
-        # separately includes ordinary agents that could edit the same checkout.
-        relevant = (pane.session.startswith("omc") or ".omc/" in pane.cwd
-                    or "oh-my-claudecode" in pane.start_command or "OMC_PAIR_ACTIVE=1" in pane.start_command
-                    or (include_unmanaged_agents and (pane.command in ("claude", "codex")
-                        or bool(re.search(r"(?:^|[/\s])claude(?:\s|$)", pane.start_command)))))
+        # Ordinary Claude/Codex sessions may share the checkout with OMC.
+        relevant = omc_owned_pane(pane)
         shell = next((process for process in snapshot.processes if process.pid == pane.pid), None)
         # A retained tmux shell is not a running engine. Unknown commands or children
         # stay blocked; launch-attempt evidence below independently gates startup.
@@ -294,15 +303,10 @@ def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot,
             quiet_shell = quiet_shell and "-c" not in shell_words and not any(process.parent_pid == pane.pid for process in snapshot.processes)
         if relevant and not pane.dead and not quiet_shell:
             blockers.add(f"Live OMC/agent tmux pane: {pane.session}:{pane.pane_id}")
-    patterns = ("OMC_TEAM_WORKER=", "/.omc/team/", "/.omc/state/team/", "/bridge/runtime-cli.cjs", "/bridge/team-mcp.cjs",
-                "/oh-my-claude-sisyphus/bridge/cli.cjs")
     for process in snapshot.processes:
         if process.pid == os.getpid():
             continue
-        unmanaged = (bool(re.match(r"^(?:\S*/)?(?:claude|codex)(?:\s|$)", process.command))
-                     or "/claude/versions/" in process.command or "/@anthropic-ai/claude-code/" in process.command)
-        pair_runtime = any(root in process.command for root in ("/omc-pair/", "/omc-runtime-kit/runtimes/")) and any(part in process.command for part in ("/bridge/cli.cjs", "/bridge/team", "/bin/omc-pair-runtime"))
-        if any(pattern in process.command for pattern in patterns) or pair_runtime or (include_unmanaged_agents and unmanaged):
+        if omc_owned_process(process):
             blockers.add(f"Live OMC/runtime owner process: pid {process.pid}")
     for root in known_team_roots(layout, project, snapshot) if team_roots is None else team_roots:
         if not root.exists():
