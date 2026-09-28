@@ -491,6 +491,24 @@ class LauncherTests(unittest.TestCase):
                                                 (directory, directory + '/teams'))
             self.assertIn('Live registered worker: demo/worker-1', launcher.blockers_for_b(snapshot))
 
+    def test_registered_runtime_remains_live_after_changing_projects_without_a_pane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            scope = (str(root), str(root / 'teams'))
+            other = root / 'other'
+            other_scope = (str(other), str(other / 'teams'))
+            process = launcher.release.Process(30786, 1, 'node /candidate/bridge/runtime-cli.cjs')
+            team = root / 'teams/demo'
+            team.mkdir(parents=True)
+            with mock.patch.object(launcher, 'STATE', root), \
+                    mock.patch.object(launcher, 'project_scope', side_effect=lambda p: other_scope if p == other else scope), \
+                    mock.patch.object(launcher, 'process_cwd', return_value=str(other)):
+                snapshot = launcher.scoped_snapshot(launcher.release.RuntimeSnapshot((process,), ()), scope)
+                # An unrelated OMC runtime is still allowed in another project.
+                self.assertEqual(launcher.blockers_for_b(snapshot), [])
+                (team / 'config.json').write_text(json.dumps({'workers': [{'name': 'worker-1', 'pid': 30786}]}))
+                self.assertIn('Live registered worker: demo/worker-1', launcher.blockers_for_b(snapshot))
+
     def test_pair_launch_and_reattach_are_project_scoped_and_release_lock_before_attach(self):
         for same_project in [False, True]:
             with self.subTest(same_project=same_project), tempfile.TemporaryDirectory() as directory, \

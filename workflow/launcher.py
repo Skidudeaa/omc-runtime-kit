@@ -142,10 +142,9 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
             raise ValueError(f"Cannot establish project ownership for live runtime pid {process.pid}")
         if belongs(cwd):
             owned_pids.add(process.pid)
-    # Keep ordinary processes as liveness evidence for registered worker PIDs.
-    # Their presence alone does not make them OMC owners or launch blockers.
-    return release.RuntimeSnapshot(tuple(p for p in snapshot.processes
-                                         if p.pid in owned_pids or not release.omc_owned_process(p)), tuple(panes))
+    # Registered owners remain live even after changing directories or losing a pane.
+    live_pids = snapshot.live_pids if snapshot.live_pids is not None else frozenset(p.pid for p in snapshot.processes)
+    return release.RuntimeSnapshot(tuple(p for p in snapshot.processes if p.pid in owned_pids), tuple(panes), live_pids)
 
 
 def pair_blockers(snapshot: release.RuntimeSnapshot) -> list[str]:

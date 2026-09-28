@@ -211,6 +211,7 @@ class Pane:
 class RuntimeSnapshot:
     processes: tuple[Process, ...]
     panes: tuple[Pane, ...]
+    live_pids: frozenset[int] | None = None
 
 
 def inspect_runtime() -> RuntimeSnapshot:
@@ -288,7 +289,7 @@ def omc_owned_process(process: Process) -> bool:
 
 def runtime_blockers(layout: Layout, project: Path, snapshot: RuntimeSnapshot,
                      *, team_roots: set[Path] | None = None) -> list[str]:
-    pids = {process.pid for process in snapshot.processes}
+    pids = snapshot.live_pids if snapshot.live_pids is not None else {process.pid for process in snapshot.processes}
     blockers: set[str] = set()
     for pane in snapshot.panes:
         # Ordinary Claude/Codex sessions may share the checkout with OMC.
