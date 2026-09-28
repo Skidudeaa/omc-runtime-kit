@@ -182,3 +182,16 @@ Untracked local `.omc/state/` hook output is runtime metadata, including when st
 ### Compile checks requiring lead resources
 
 `step check` and `verification verify` already execute from the lead process, outside the worker's sandbox. Register the real compile/typecheck argv as acceptance or as a named falsifier; a static source check does not certify compilation. A project-specific pinned runner may read authorized dependencies such as an existing SDK, DerivedData or a gitignored secret file, but it must compile the bound candidate tree and report failure normally. Use explicit source/build paths and keep outputs out of the source tree. Do not run an unrelated owner HEAD and attach its success to the worker commit. There is no arbitrary alternate-cwd pass flag: an external build workspace needs an explicit, verifiable connection to the tested commit. Do not read or copy secrets into OMC evidence.
+
+## Jev evidence context
+
+An opted-in project's background observer evaluates fresh ledger evidence every two seconds.
+Ordinary step responses may include an optional top-level `evidence_context` beside `data`.
+It contains original selected evidence, source journal/work/revision, model judgments and the
+audit path. It is omitted when decision inputs or ownership have changed, when older than
+one hour, or in shadow mode. It is never saved into the step or used for acceptance.
+
+Worker `progress` optionally accepts `next_action`; supply it when describing the next
+experiment. Jev can connect prior results to that action and to `step_ready` claims.
+No new progress report, acknowledgement, pause, approval or assessment is required.
+The source records remain authoritative over Jev's proposed relationships.

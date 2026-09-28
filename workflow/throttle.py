@@ -21,6 +21,8 @@ B tmux session it belongs to disappears.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import threading
 import hashlib
 import json
 import os
@@ -419,7 +421,7 @@ def lead_alive(session: str, self_window: str = "throttle") -> bool:
         return False
     for line in result.stdout.splitlines():
         window, _, dead = line.partition("\t")
-        if window != self_window and dead.strip() != "1":
+        if window not in {self_window, "throttle", "jev"} and dead.strip() != "1":
             return True
     return False
 
@@ -499,6 +501,52 @@ def send(runtime: Path, project: Path, finding: Finding, log) -> bool:
     return result.returncode == 0 and outcome.get("ok") is True
 
 
+def observe(args, log):
+    """Independent fast evidence loop. It has no lifecycle, budget or worker authority.
+
+    Also usable alongside an older frozen monitor. A session lock prevents duplicate
+    inference/delivery if an integrated monitor and a companion overlap.
+    """
+    advisor = typesafe_direction.Advisor.configured(args.log.with_suffix('.typesafe.jsonl'), args.project)
+    log({'event': 'typesafe_observer', 'mode': advisor.mode, 'available': not advisor.disabled,
+         'context_version': typesafe_direction.CONTEXT_VERSION, 'poll_seconds': 2,
+         'token_budget_per_hour': advisor.token_budget})
+    if advisor.disabled:
+        return
+    lock_path = Path.home() / '.local/share/omc-pair/throttle' / (args.session + '.jev.lock')
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log({'event': 'typesafe_observer_already_running'})
+            return
+        from pair_runtime import Native
+        default = Native(args.project, args.runtime.parent.parent).team_root('pair-ledger').parent.parent / 'pair-ledger'
+        index = Path.home() / '.local/share/omc-pair/sessions' / (args.session + '.ledgers.jsonl')
+        previous = None
+        while lead_alive(args.session):
+            try:
+                roots = team_roots(default.parent / 'team', index, args.session)
+                journals = typesafe_direction.evidence_journals(default, index)
+                packets = typesafe_direction.collect_packets(roots, journals)
+                identity = [(p['work_id'], p['snapshot'], typesafe_direction.fingerprint(p['state'])) for p in packets]
+                if identity != previous:
+                    log({'event': 'typesafe_inputs', 'eligible_work_items': len(packets),
+                         'journals': len(journals), 'retrieved_records': sum(len(p['state']['retrieved']) for p in packets)})
+                    previous = identity
+                for item in advisor.poll(packets):
+                    send(args.runtime, Path(item['team_root']).parents[3], observation_finding(item), log)
+                if advisor.disabled:
+                    log({'event': 'typesafe_observer_disabled'})
+                    return
+            except Exception as error:
+                # Only the error class: selected evidence or credentials must not leak through exception text.
+                log({'event': 'typesafe_observer_error', 'error': type(error).__name__})
+            time.sleep(2)
+        log({'event': 'typesafe_observer_exit', 'reason': 'lead_pane_gone'})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", required=True, help="B tmux session name this throttle belongs to")
@@ -506,6 +554,7 @@ def main() -> int:
     parser.add_argument("--runtime", required=True, type=Path, help="B omc runtime (bin/omc-pair-runtime)")
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--budget-file", type=Path)
+    parser.add_argument("--observer-only", action="store_true", help="Run only Jev evidence observation alongside an existing monitor")
     parser.add_argument("--poll-seconds", type=int, default=POLL_SECONDS)
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -514,6 +563,10 @@ def main() -> int:
         with args.log.open("a") as handle:
             handle.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), **record}) + "\n")
 
+    if args.observer_only:
+        observe(args, log)
+        return 0
+    threading.Thread(target=observe, args=(args, log), daemon=True).start()
     from pair_runtime import Native
     native = Native(args.project, args.runtime.parent.parent)
     team_dir = native.team_root("pair-ledger").parent
@@ -522,8 +575,6 @@ def main() -> int:
     log({"event": "start", "session": args.session, "project": str(args.project), "pid": os.getpid()})
     last_sent: dict[str, datetime] = {}
     budget_sent = sent_budget_keys(args.log)
-    advisor = typesafe_direction.Advisor.configured(args.log.with_suffix('.typesafe.jsonl'), args.project)
-    log({'event': 'typesafe_observer', 'mode': advisor.mode, 'available': not advisor.disabled})
     while True:
         lead_present = lead_alive(args.session)
         now = datetime.now(timezone.utc)
@@ -550,7 +601,6 @@ def main() -> int:
                         last_sent[finding.key] = now
             except (OSError, ValueError, TypeError) as error:
                 log({"event": "budget_inspect_error", "error": str(error)})
-        observations = []
         for team_root in roots:
             try:
                 if completed_team_ready(team_root, now, grace=COMPLETED_GRACE if lead_present else timedelta(0)):
@@ -564,19 +614,8 @@ def main() -> int:
                             continue
                         send(args.runtime, team_root.parents[3], finding, log)
                         last_sent[finding.key] = now
-                    if not advisor.disabled:
-                        try:
-                            observations.extend(observation_packets(team_root, now))
-                        except Exception:
-                            # A semantic input failure must not affect leases or worker progress.
-                            log({'event': 'typesafe_input_unavailable', 'team': team_root.name})
             except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
                 log({"event": "inspect_error", "team": team_root.name, "error": str(error)})
-        for item in advisor.poll(observations):
-            try:
-                send(args.runtime, Path(item['team_root']).parents[3], observation_finding(item), log)
-            except Exception:
-                log({'event': 'typesafe_notice_unavailable'})
         if not lead_present:
             log({"event": "exit", "reason": "lead_pane_gone"})
             # Take the now-empty session down with us so it cannot block A.

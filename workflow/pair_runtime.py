@@ -763,6 +763,8 @@ class Ledger:
                         self.actor(s)
                         require(args.get("evidence"), "progress evidence required")
                         s["progress"] = {"evidence": args["evidence"], "at": stamp()}
+                        if args.get("next_action"):
+                            s["progress"]["next_action"] = args["next_action"]
                         s["activity"] = None
                         if args.get("command_pid"):
                             pid = int(args["command_pid"])
@@ -976,7 +978,19 @@ def main():
             return 0
         ledger = Ledger(native.team_root("pair-ledger").parent.parent / "pair-ledger", native)
         result = ledger.gate_native(parsed.operation, args) if critical else ledger.execute(parsed.operation, args)
-        print(json.dumps({"ok": True, "data": result}))
+        output = {"ok": True, "data": result}
+        if not critical:
+            # Optional cached evidence travels with ordinary step responses, outside the ledger.
+            try:
+                from typesafe_direction import read_context
+                steps = result if isinstance(result, list) else [result]
+                contexts = [c for step in steps if isinstance(step, dict) and step.get('work_id')
+                            for c in [read_context(ledger.root, step)] if c and c.get('mode') == 'advise']
+                if contexts:
+                    output['evidence_context'] = contexts
+            except Exception:
+                pass
+        print(json.dumps(output))
         return 0
     except (GateError, KeyError, OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print(json.dumps({"ok": False, "error": str(error)}))

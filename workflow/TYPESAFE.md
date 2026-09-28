@@ -1,108 +1,120 @@
-# TypeSafe observations in the OMC workflow
+# Jev evidence in OMC
 
-TypeSafe can compare recent evidence with the current objective and approach. Its
-only output to the running workflow is an optional observation for the lead.
-The lead and workers keep their existing execution authority.
+Jev selects evidence that can change the next useful action. It evaluates current
+assumptions, proposed experiments and completion claims against original ledger
+records, including records from other work items and completed teams in the same
+session. It never pauses, approves, completes or grants authority to work.
 
-## The Three Pillars are the design contract
+## Inputs and judgments
 
-- **Raw grounding, disposable theories:** send complete selected ledger records and
-  complete small, hash-verified check outputs. Separate reported claims from observed
-  output. Missing context is unknown. Cite the actual records when suggesting a
-  contradiction. The lead's instruction is as open to correction as the worker's design.
-- **Tollbooth kill-switch:** no approval, acknowledgement, assessment, retry, hold,
-  completion condition, or new worker reporting ritual. Discard advice that does not
-  improve the next useful action. A TypeSafe failure disables or skips observation;
-  it never suspends implementation or the existing liveness monitor.
-- **Macro-driven execution:** look for contradicted assumptions and repeated findings
-  without new learning. Preserve deliberate sampling, useful failures, difficult
-  experiments, and large architectural departures. Relevance is recorded for evaluation;
-  a low score never independently generates a notice or limits a worker.
+The reader opens the session's registered SQLite journals read-only. For each
+eligible bound task it retains the objective, assignment, optional worker
+`next_action`, latest lead direction, acceptance definition and completion claim.
+It selects up to eight recent records from the current claim and retrieves up to
+six related original records from at most 512 relevant events per journal.
+Retrieval uses local word overlap; Jev judges each candidate's relevance and
+relationship: supports, contradicts, unblocks, already tested, context or unrelated.
+It can only rank evidence that retrieval found. Source journal, work ID, revision,
+time and complete selected content remain attached to every retrieved record.
 
-## What runs
+The batch also judges explicit contradiction, repetition without learning,
+productive experimentation, objective relevance, a proposed experiment already
+performed, and a completion claim exceeding demonstrated verification. The last
+two include an evidence-selection question. Independent questions share one HTTP
+request to https://api.typesafe.ai/v1/systemone; no SDK is required.
 
-The existing throttle collects a read-only snapshot after its normal supervision
-work. A daemon makes one TypeSafe HTTP request containing eight independent questions:
-two Noul judgments, two evidence-selection Choices for each judgment, a Noul for
-productive exploration, and a Score for relevance to the objective. This uses the
-[HTTP API](https://docs.typesafe.ai/api), without adding a runtime SDK dependency.
+Only registered evidence is read. No private reasoning, arbitrary repository files,
+whole conversation logs or claim tokens are sent. Check output must be complete,
+inside its journal evidence directory, hash-matching UTF-8 and at most 8,000 bytes.
+The packet is capped at 24,000 bytes. Oversized records are omitted whole; the
+context explicitly states that omitted history and unavailable outputs are unknown.
+Native-completed tasks and expired claims are excluded; a running command does not
+hide already available evidence. Command duration is never evidence of wasted work.
 
-The observer reads at most eight complete recent records for the current claim. It
-only reads check output inside the owned ledger evidence directory, verifies its
-recorded SHA256, and includes a file only when the whole UTF-8 output is at most
-8,000 bytes. Other outputs are marked unavailable. Packets over 24,000 bytes are
-skipped instead of abbreviated. Private reasoning and arbitrary repository files
-are not read. Selecting this bounded history is not a claim to know earlier events.
+## Delivery
 
-Confident potential contradictions and paraphrased repetition can produce notices
-with the exact selected evidence. A repetition notice additionally requires three
-reports and a strong negative judgment on productive exploration. Uncertain answers
-stay quiet. The initial 0.9 Noul / 0.8 evidence-selection confidence thresholds are
-experimental notice filters, **not calibrated probabilities of being right**.
-Preserve the full distributions; do not turn them into permission to act.
+- `advise`: save local context and deliver new useful evidence to the lead mailbox
+  as `workflow_observation`. Ordinary step responses also attach current cached
+  `evidence_context`, without any provider wait. The caller may use or ignore it.
+- `shadow`: save evaluations privately, with no mailbox or step-response exposure.
+- `off`, unlisted projects, invalid configuration or missing keys: no inference.
 
-There is one request in flight, no retry loop, at least two minutes between requests,
-and at most 40 requests per monitor session, retained across monitor restarts. There
-is no call when the same packet has already been attempted. Exhausting this allowance
-only silences the observer. A request exceeding 15 seconds is discarded; a still
-running request disables the observer instead of spawning more threads. Worker work
-and normal supervision never wait for inference. Optional mailbox delivery has a
-two-second timeout and is never retried automatically.
+The observer follows changes in durable evidence with a two-second polling and
+request interval. It runs independently of the ordinary 30-second supervision loop.
+Requests are deduplicated across restart. Revision-only changes do not invalidate
+v2 context, but changes to ownership, phase, evidence, contracts or decisions do.
+All original answers and token usage remain in the private audit for replay.
 
-Late results are discarded if the revision, claim, input records, eligibility or
-team has changed. Announced live commands and terminal steps are excluded. Notices
-go only to the lead, at most once per ten minutes per work item, with no repeated
-delivery of the same packet. Their kind is `workflow_observation`, deliberately
-separate from required `throttle_checkin` handling.
+New cited warnings can arrive promptly. Repeated evidence/relationship notices are
+suppressed across restart; ordinary related-evidence notices are spaced at least
+30 seconds apart. Other results remain available in cached step context. Selection
+thresholds are experimental: contradiction/repetition 0.9 with cited-choice
+confidence 0.8; repeated-action/unsupported-claim 0.85 with cited-choice confidence
+0.7; related evidence relevance 0.65. Repetition advice requires productive
+experiment probability at most 0.1. These values are filters, not measured accuracy.
+A relevance score alone never tells a worker to stop or changes lifecycle state.
 
-## Enable for a selected project
+## Configuration
 
-Default: off. A key alone enables nothing. Configure the host's
-`~/.config/omc/typesafe-direction.json` and include only projects whose selected
-reports and check output may be sent to TypeSafe:
+`~/.config/omc/typesafe-direction.json` explicitly selects projects on each host:
 
 ```json
 {
-  "mode": "shadow",
+  "mode": "advise",
   "projects": ["/Users/thomasamosson/jan25/omc"],
   "model": "jev-latest",
-  "api_key_file": "~/.config/omc/typesafe.key"
+  "api_key_file": "~/.config/omc/typesafe.key",
+  "token_budget_per_hour": 2000000
 }
 ```
 
-Keep the key file private (mode 0600). Alternatively omit `api_key_file` and supply
-`TYPESAFE_API_KEY` to the throttle process environment. Existing tmux servers may not
-inherit newly exported shell variables; the explicit key file works across that
-boundary. No key is written into launch commands, audit records or error messages.
+Keep the key file private, mode 0600. `TYPESAFE_API_KEY` is also supported when
+`api_key_file` is omitted. Only selected reports and check evidence from these
+projects and their session-registered journals are eligible for external inference.
 
-- `shadow`: calls TypeSafe and records observations locally; sends no notices.
-- `advise`: also sends eligible optional observations to the lead.
-- `off`, missing key, invalid configuration or an unlisted project: no calls.
+The allowance is input plus output tokens per observer over a rolling hour,
+retained across restart. Admission reserves an estimate based on request bytes and
+question count; actual reported usage replaces it on completion. It is a soft token
+allowance, not a dollar ceiling or provider quota. A single request may overshoot its
+estimate. There is no lifetime call cutoff. Exhaustion only delays observations
+until allowance returns; worker execution continues. One request is in flight.
+Provider failures back off up to 60 seconds; identical failed packets are not retried.
+A hung request disables that observer rather than accumulating inference threads.
 
-The runtime freezes this module along with the existing throttle. Rebuild/deploy
-through the normal candidate mechanism, then start a new OMC session. Editing the
-source or config does not retrofit a running session.
+## Deployment and existing sessions
+
+Build and verify through `workflow/build_candidate.py --stage-only`. New runtimes
+include observation in the throttle. Runtime activation still requires the existing
+maintenance checks; never modify frozen worker or lifecycle code in a live session.
+
+`typesafe_service.py` can run from a verified frozen candidate alongside existing
+sessions. It checks the host's explicit project configuration and launcher session
+metadata, then attaches a `jev` observer window using that session's existing
+native mailbox runtime. It never replaces workers, supervises lifecycle, or kills
+sessions. A per-session lock prevents overlap with integrated observation. The
+observer exits when the lead is gone. The service can be run under launchd/systemd
+and attaches future opted-in sessions too. `--once` performs one attachment pass.
+Older running runtimes receive mailbox evidence; automatic `evidence_context` in
+step responses and persistence of worker `next_action` require the new runtime.
 
 ## Evidence and evaluation
 
-The private `*.typesafe.jsonl` file beside the session's throttle log retains exact
-request packets, questions, model, responses, usage, discarded results and attempted
-notices. It contains project evidence and should be handled like the original
-ledger. It never changes the step journal or acceptance proof.
+Audit: `~/.local/share/omc-pair/throttle/SESSION.typesafe.jsonl`, or
+`SESSION.jev.typesafe.jsonl` for companion observers. Exact requests, responses,
+usage, stale results, proposed signals and notice attempts are retained privately.
+Actual mailbox success is recorded separately as `sent` in the monitor's log.
+Cached context lives in each journal's `typesafe-context/` directory and is advisory.
 
-Replay saved responses without a provider call:
+Replay saved responses without inference:
 
 ```sh
 python3 workflow/typesafe_direction.py AUDIT_FILE
 ```
 
-Replay evaluates the current notice policy against saved model answers; it does not
-retest changed questions. Start in shadow mode and manually label useful catches,
-false alarms on productive exploration, missed contradictions and incorrect advice
-that challenged a correct lead. Measure calls, tokens and end-to-end observation
-latency before choosing thresholds or enabling notices. Assess the cost of distracting
-the lead as well as missed opportunities to change a bad approach.
-
-Synthetic tests establish input/output handling, lifecycle isolation, silence on
-uncertainty, stale-result rejection and failure behavior. They do not establish live
-Jev accuracy, calibration, latency, cost or improved delivery outcomes.
+Tests must establish original-record provenance, retrieval across work items,
+current-claim isolation, fresh context delivery, token accounting, concurrency and
+continued execution on provider failure. Synthetic live examples establish transport
+and example behavior, not general quality. Evaluate real use by useful evidence
+surfaced, changed decisions, avoided duplicate work, false interruptions and missed
+relationships, alongside tokens and latency. An emitted notice alone proves none
+of those outcomes.

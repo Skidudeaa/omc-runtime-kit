@@ -35,10 +35,12 @@ def response(request, contradiction=.05, repetition=.05, productive=.05):
         kind = question['type']
         if kind == 'noul':
             answers[name] = {'type': kind, 'noul': {'contradiction': contradiction, 'repetition': repetition,
-                                                  'productive_experiment': productive}[name]}
+                                                  'productive_experiment': productive}.get(name, .05)}
         elif kind == 'choice':
             chosen = {'contradiction_first': 'r1', 'contradiction_second': 'r2',
-                      'repetition_first': 'r2', 'repetition_second': 'r4'}[name]
+                      'repetition_first': 'r2', 'repetition_second': 'r4'}.get(name, 'none')
+            if chosen not in question['criteria']:
+                chosen = next(iter(question['criteria']))
             answers[name] = {'type': kind, 'choice': chosen, 'confidence': .98,
                              'probabilities': {k: float(k == chosen) for k in question['criteria']}}
         else:
@@ -176,10 +178,74 @@ class ObserverTests(unittest.TestCase):
 
     def test_observation_budget_does_not_become_a_workflow_budget(self):
         advisor = self.advisor()
-        advisor.calls = td.MAX_CALLS
+        advisor.token_budget = 1
         self.assertEqual(advisor.poll([self.item], now=1000), [])
         self.assertFalse(self.audit.exists())
         self.assertFalse(advisor.disabled)
+
+    def test_new_evidence_runs_after_two_seconds_and_beyond_forty_calls(self):
+        advisor = self.advisor()
+        advisor.calls = 100
+        advisor.poll([self.item], now=1000)
+        self.finish(advisor)
+        self.item['state']['events']['r4']['reported_evidence'] = 'New discriminating experiment'
+        advisor.poll([self.item], now=1002)
+        self.finish(advisor, now=1003)
+        self.assertEqual(advisor.calls, 102)
+
+    def test_budget_survives_restart_and_refills_after_hour(self):
+        advisor = self.advisor()
+        advisor.poll([self.item], now=1000)
+        self.finish(advisor)
+        restarted = self.advisor()
+        restarted.token_budget = 20
+        self.assertEqual(sum(v[1] for v in restarted.usage.values()), 20)
+        self.item['revision'] += 1
+        self.assertEqual(restarted.poll([self.item], now=1100), [])
+        self.assertEqual(restarted.calls, 1)
+        restarted.token_budget = 100_000
+        restarted.poll([self.item], now=4700)
+        self.finish(restarted, now=4701)
+        self.assertEqual(restarted.calls, 2)
+
+    def test_v2_revision_only_change_keeps_answer_but_changed_evidence_invalidates(self):
+        self.item['snapshot'] = 'same-decision-inputs'
+        advisor = self.advisor(contradiction=.98)
+        advisor.poll([self.item], now=1000)
+        self.item['revision'] += 1
+        self.assertEqual(len(self.finish(advisor)), 1)
+        advisor.poll([self.item], now=1002)
+        self.assertEqual(advisor.calls, 1)
+
+    def test_related_evidence_is_ranked_with_exact_source_and_no_gate(self):
+        state = self.item['state']
+        state.update(context_version=2, next_action='Retry server delivery', completion_claim=None,
+                     retrieved={'e1': {'source': {'work_id': 'server', 'revision': 12},
+                                       'reported_evidence': 'Server committed the request; client discarded ack.'}})
+        request = {'questions': td.questions(state)}
+        result = response(request)
+        result['answers']['relevance_e1']['noul'] = .96
+        selected = result['answers']['relation_e1']
+        selected.update(choice='contradicts', confidence=.95,
+                        probabilities={k: float(k == 'contradicts') for k in selected['probabilities']})
+        signals = td.interpret(result, state)
+        self.assertEqual(signals[0]['relationship'], 'contradicts')
+        self.assertEqual(signals[0]['evidence']['e1'], state['retrieved']['e1'])
+        result['answers']['relevance_e1']['noul'] = .1
+        self.assertEqual(td.interpret(result, state), [])
+
+    def test_completion_gap_requires_claim_and_cited_evidence_judgments(self):
+        state = self.item['state']
+        state.update(context_version=2, next_action=None,
+                     completion_claim={'kind': 'step_ready', 'evidence': 'Device recording verified'}, retrieved={})
+        request = {'questions': td.questions(state)}
+        result = response(request)
+        result['answers']['unsupported_claim']['noul'] = .95
+        selection = result['answers']['unsupported_claim_evidence']
+        selection.update(choice='r2', confidence=.95,
+                         probabilities={k: float(k == 'r2') for k in selection['probabilities']})
+        self.assertEqual(td.interpret(result, state)[0]['kind'], 'unsupported_claim')
+
 
     def test_http_transport_batches_all_questions_and_reads_real_wire_response(self):
         received = []
@@ -284,6 +350,56 @@ class WorkflowIsolationTests(unittest.TestCase):
         task['status'] = 'completed'
         task_path.write_text(json.dumps(task))
         self.assertEqual(throttle.observation_packets(self.team, now), [])
+
+    def test_context_retrieval_uses_older_and_other_work_original_records(self):
+        self.reports(['Server committed the event before client lost acknowledgement'])
+        self.call('progress', as_worker=True, evidence='Client retries still lose acknowledgement',
+                  next_action='Inspect client acknowledgement state transition')
+        before = self.ledger.read('fix-answer')
+        self.assertEqual(before['progress']['next_action'], 'Inspect client acknowledgement state transition')
+        # A completed, distinct work item remains available after its team is gone.
+        other = copy.deepcopy(before)
+        other.update(work_id='server-proof', phase='completed', revision=40)
+        other['binding']['team'] = 'closed-server'
+        other['progress'] = {'evidence': 'Server acknowledged and committed the same event; client lost acknowledgement.'}
+        with self.ledger.transaction():
+            self.ledger.save(other, 'progress')
+        for i in range(10):
+            self.call('progress', as_worker=True, evidence=f'Client acknowledgement trace {i}',
+                      next_action='Inspect client acknowledgement state transition')
+        current = self.ledger.read('fix-answer')
+        packet = td.collect_packets([self.team], [self.ledger.root])[0]
+        self.assertTrue(any(r['source']['work_id'] == 'server-proof' for r in packet['state']['retrieved'].values()))
+        self.assertTrue(any('Server committed' in r.get('reported_evidence', '') for r in packet['state']['retrieved'].values()))
+        self.assertEqual(packet['state']['next_action'], current['progress']['next_action'])
+        self.assertEqual(self.ledger.read('fix-answer'), current)
+        audit = self.root / 'context-audit.jsonl'
+        advisor = td.Advisor(audit, 'advise', 'fake', transport=lambda req, key: response(req))
+        advisor.poll([packet], now=__import__('time').time())
+        result = advisor.results.get(timeout=2); advisor.results.put_nowait(result)
+        advisor.poll([packet], now=__import__('time').time())
+        context = td.read_context(self.ledger.root, current)
+        self.assertIsNotNone(context)
+        self.assertFalse(context['automatic_pause'])
+        changed = copy.deepcopy(current)
+        changed['claim']['token_hash'] = 'new-owner'
+        self.assertIsNone(td.read_context(self.ledger.root, changed))
+        self.assertEqual(self.ledger.read('fix-answer'), current)
+
+    def test_no_progress_required_and_live_commands_do_not_hide_evidence(self):
+        before = self.ledger.read('fix-answer')
+        packets = td.collect_packets([self.team], [self.ledger.root])
+        self.assertEqual(len(packets), 1)
+        # Old collector suppresses live commands; the v2 reader still supplies prior evidence.
+        before['activity'] = {'pid': 123, 'started': 'active'}
+        with self.ledger.transaction():
+            self.ledger.save(before, 'activity')
+        self.assertEqual(len(td.collect_packets([self.team], [self.ledger.root])), 1)
+        task_path = self.team / 'tasks/task-1.json'
+        task = json.loads(task_path.read_text()); task['status'] = 'completed'
+        task_path.write_text(json.dumps(task))
+        self.assertEqual(td.collect_packets([self.team], [self.ledger.root]), [])
+
 
     def test_oversized_evidence_skips_observer_without_truncation(self):
         self.reports(['raw observation', 'x' * (td.MAX_STATE_BYTES + 1)])

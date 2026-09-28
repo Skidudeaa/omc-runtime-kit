@@ -12,6 +12,8 @@ import math
 import os
 from pathlib import Path
 import queue
+import re
+import sqlite3
 import threading
 import time
 import urllib.request
@@ -19,9 +21,10 @@ import urllib.request
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 MAX_STATE_BYTES = 24_000
 MAX_OUTPUT_BYTES = 8_000
-MAX_CALLS = 40
-CALL_INTERVAL = 120
-NOTICE_INTERVAL = 600
+CALL_INTERVAL = 2
+NOTICE_INTERVAL = 30
+TOKEN_BUDGET_PER_HOUR = 2_000_000
+CONTEXT_VERSION = 2
 REQUEST_DEADLINE = 15
 
 
@@ -58,6 +61,8 @@ def packet(team_root, step):
         record = {k: event[k] for k in ('operation', 'revision', 'at')}
         if event['operation'] == 'progress':
             record['reported_evidence'] = (event.get('progress') or {}).get('evidence', '')
+            if (event.get('progress') or {}).get('next_action'):
+                record['next_action'] = event['progress']['next_action']
         elif event['operation'] == 'decide':
             record['lead_instruction'] = event.get('decision')
         else:
@@ -113,6 +118,25 @@ def questions(state):
         'criteria': ['The records establish no connection to the objective.',
                      'The records address a plausible prerequisite but do not establish its importance.',
                      'The records test or change a specific obstacle to achieving the objective.']}
+    if state.get('context_version') == CONTEXT_VERSION:
+        for name, question, selection in (
+            ('repeated_action', 'Does the proposed `next_action` repeat an experiment whose outcome is already in `events`, without a changed condition or a new discriminating measurement? Deliberate sampling is not redundant.',
+             'Which event already records the outcome of the proposed next action?'),
+            ('unsupported_claim', 'Does `completion_claim` explicitly claim a behavior is verified when `events` and `acceptance` demonstrate only a narrower result? Missing evidence alone means unknown. No completion claim means no.',
+             'Which event demonstrates the narrower verification actually performed?')):
+            result[name] = {'type': 'noul', 'instructions': question + ' ' + limits}
+            result[name + '_evidence'] = {'type': 'choice', 'instructions': selection + ' ' + limits, 'criteria': choices}
+        for key in state.get('retrieved', {}):
+            result['relevance_' + key] = {'type': 'noul', 'instructions':
+                f'Does the original record `retrieved.{key}` provide concrete evidence useful to the current assignment, next_action, or completion_claim? Require a specific shared fact, dependency, or tested assumption, not just topic similarity. ' + limits}
+            result['relation_' + key] = {'type': 'choice', 'instructions':
+                f'How does the original record `retrieved.{key}` relate to the current assignment, next_action, completion_claim and events? Compare the recorded facts and preserve differences of version, host and conditions. ' + limits,
+                'criteria': {'supports': 'Supplies supporting evidence for a current claim or assumption.',
+                             'contradicts': 'Contains explicit facts incompatible with a current claim or assumption under the same conditions.',
+                             'unblocks': 'Provides a specific result or existing artifact that could resolve the current obstacle.',
+                             'already_tested': 'Records the outcome of the proposed experiment under equivalent conditions.',
+                             'context': 'Useful context, with no stronger relationship established.',
+                             'unrelated': 'No useful relationship established or insufficient context.'}}
     return result
 
 
@@ -188,16 +212,186 @@ def interpret(response, state):
             continue
         signals.append({'kind': name, 'probability': answers[name]['noul'],
                         'evidence': {first['choice']: a, second['choice']: b}})
+    if state.get('context_version') == CONTEXT_VERSION:
+        for name in ('repeated_action', 'unsupported_claim'):
+            selected = answers[name + '_evidence']
+            if (answers[name]['noul'] >= .85 and selected['confidence'] >= .7
+                    and selected['choice'] != 'none'
+                    and state.get('next_action' if name == 'repeated_action' else 'completion_claim')
+                    and (name != 'repeated_action' or answers['productive_experiment']['noul'] <= .1)):
+                signals.append({'kind': name, 'probability': answers[name]['noul'],
+                                'evidence': {selected['choice']: state['events'][selected['choice']]}})
+        ranked = []
+        for key, record in state.get('retrieved', {}).items():
+            relevance, relation = answers['relevance_' + key], answers['relation_' + key]
+            if relevance['noul'] >= .65 and relation['choice'] != 'unrelated':
+                ranked.append({'kind': 'related_evidence', 'probability': relevance['noul'],
+                               'relationship': relation['choice'], 'relationship_confidence': relation['confidence'],
+                               'evidence': {key: record}})
+        signals.extend(sorted(ranked, key=lambda x: -x['probability'])[:3])
     return signals
+
+
+def snapshot(step):
+    """Bind advice to the actual decision inputs, not heartbeats or revision-only writes."""
+    return fingerprint({k: step.get(k) for k in ('contract', 'binding', 'claim', 'phase',
+                       'request', 'decision', 'progress', 'assessment', 'proof', 'review_result')})
+
+
+def context_path(journal, work_id):
+    return Path(journal) / 'typesafe-context' / (fingerprint(work_id) + '.json')
+
+
+def read_context(journal, step):
+    """Optional local context on status reads; never inference or a ledger mutation."""
+    try:
+        value = json.loads(context_path(journal, step['work_id']).read_text())
+        if value.get('snapshot') == snapshot(step) and time.time() - value['at'] < 3600:
+            return value
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name(path.name + '.' + str(os.getpid()) + '.tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'wb') as handle:
+        handle.write(encoded(value))
+    os.replace(temporary, path)
+
+
+def event_record(event, journal):
+    """Copy original recorded evidence; do not expose claim tokens or whole snapshots."""
+    op, revision, at, body = event
+    value = {'operation': op, 'revision': revision, 'at': at}
+    if op == 'progress':
+        value.update(reported_evidence=(body.get('progress') or {}).get('evidence', ''),
+                     next_action=(body.get('progress') or {}).get('next_action'))
+    elif op in {'decide', 'assess'}:
+        value['lead_instruction'] = body.get('decision' if op == 'decide' else 'assessment')
+    elif op == 'request':
+        value['request'] = body.get('request')
+        value['review_result'] = body.get('review_result')
+    else:
+        proof = body.get('proof') or {}
+        value['check_result'] = proof
+        value['raw_outputs'] = [evidence_output(c, journal / 'evidence') for c in proof.get('checks', [])[:4]]
+    return value
+
+
+def evidence_journals(default, index):
+    """Only journals registered by this session, including teams already shut down."""
+    result = {Path(default).resolve()}
+    if Path(index).exists():
+        if Path(index).is_symlink():
+            raise ValueError('linked journal index')
+        for line in Path(index).read_text().splitlines():
+            path = Path(json.loads(line))
+            if not path.is_absolute() or path.name != 'pair-ledger' or path.parent.name != 'state' or path.parent.parent.name != '.omc':
+                raise ValueError('invalid journal path')
+            result.add(path.resolve())
+    return sorted(result)
+
+
+def collect_packets(roots, journals):
+    """Retrieve source records across the session, then let Jev rank the shortlist.
+
+    A bounded history search is not a complete account of the project. Source records
+    keep their journal/work/revision and exact content. Unselected data stays local.
+    """
+    root_set = {str(Path(p).resolve()) for p in roots}
+    targets, corpus = [], []
+    for journal in journals:
+        database = journal / 'steps.sqlite3'
+        if not database.is_file():
+            continue
+        db = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            steps = [json.loads(row[0]) for row in db.execute('SELECT body FROM steps')]
+            history = {}
+            rows = db.execute("SELECT work_id, operation, revision, at, body FROM events WHERE operation IN ('progress','decide','assess','request','check-result','review-integrity-result') ORDER BY seq DESC LIMIT 512")
+            for work_id, op, rev, at, raw in rows:
+                body = json.loads(raw)
+                record = event_record((op, rev, at, body), journal)
+                record['source'] = {'journal': str(journal), 'work_id': work_id, 'revision': rev,
+                                    'team': (body.get('binding') or {}).get('team')}
+                if len(encoded(record)) > 12_000:
+                    continue
+                history.setdefault(work_id, []).append((body, record))
+                corpus.append(record)
+            for step in steps:
+                binding = step.get('binding') or {}
+                team = journal.parent / 'team' / binding.get('team', '_unbound')
+                if str(team.resolve()) not in root_set or step['phase'] in {'completed', 'failed', 'released', 'registered'} or step.get('pending'):
+                    continue
+                try:
+                    task = json.loads((team / 'tasks' / ('task-' + binding['task'] + '.json')).read_text())
+                except (OSError, ValueError, KeyError):
+                    continue
+                if task.get('status') not in {'pending', 'in_progress'}:
+                    continue
+                # Exclude expired native ownership, but evidence can be evaluated during a live command.
+                lease = (task.get('claim') or {}).get('leased_until')
+                if lease:
+                    from datetime import datetime
+                    if datetime.fromisoformat(lease.replace('Z', '+00:00')).timestamp() <= time.time():
+                        continue
+                events = {}
+                for body, record in history.get(step['work_id'], []):
+                    if body.get('claim') == step.get('claim') and body.get('binding') == step.get('binding'):
+                        events['r' + str(record['revision'])] = record
+                        if len(events) == 8:
+                            break
+                state = {'context_version': CONTEXT_VERSION,
+                         'objective': step['contract'].get('objective', step['contract']['brief']),
+                         'assignment': step['contract']['brief'],
+                         'next_action': (step.get('progress') or {}).get('next_action') or
+                                        (step.get('assessment') or {}).get('next_action') or
+                                        (step.get('decision') or {}).get('next_action'),
+                         'completion_claim': step.get('request') if (step.get('request') or {}).get('kind') == 'step_ready' else None,
+                         'acceptance': {k: step['contract'][k] for k in ('acceptance_argv', 'tripwire', 'kind') if k in step['contract']},
+                         'events': dict(reversed(list(events.items()))), 'retrieved': {},
+                         'context_limit': 'Selected original records only. Reports are claims. History and absent outputs are unknown. Different hosts, versions and conditions may explain differences.'}
+                while len(encoded(state)) > MAX_STATE_BYTES and state['events']:
+                    del state['events'][next(iter(state['events']))]
+                if len(encoded(state)) > MAX_STATE_BYTES:
+                    continue
+                targets.append({'team_root': str(team), 'work_id': step['work_id'], 'revision': step['revision'],
+                                'claim': step.get('claim'), 'binding': binding, 'state': state,
+                                'snapshot': snapshot(step), 'journal': str(journal)})
+        finally:
+            db.close()
+    words = lambda x: set(re.findall(r'[a-z0-9_]{3,}', json.dumps(x).lower())) - {'the', 'and', 'for', 'with', 'this', 'that', 'null', 'true', 'false'}
+    for item in targets:
+        state = item['state']
+        query = words([state[k] for k in ('objective', 'assignment', 'next_action', 'completion_claim')] + list(state['events'].values())[-2:])
+        present = {fingerprint(r) for r in state['events'].values()}
+        candidates = [(len(query & words(r)) / max(1, len(words(r))) ** .5, r) for r in corpus if fingerprint(r) not in present]
+        for score, record in sorted(candidates, key=lambda x: (-x[0], x[1]['at'], fingerprint(x[1]))):
+            if score <= 0 or len(state['retrieved']) >= 6:
+                break
+            key = 'e' + fingerprint(record)[:16]
+            state['retrieved'][key] = record
+            if len(encoded(state)) > MAX_STATE_BYTES:
+                del state['retrieved'][key]
+    return targets
 
 
 class Advisor:
     """A disposable background observer. poll() never waits on a provider thread."""
-    def __init__(self, audit, mode='off', api_key='', model='jev-latest', transport=ask):
+    def __init__(self, audit, mode='off', api_key='', model='jev-latest', transport=ask,
+                 token_budget_per_hour=TOKEN_BUDGET_PER_HOUR):
         self.audit, self.mode, self.api_key, self.model = Path(audit), mode, api_key, model
         self.transport = transport
         self.disabled = mode not in {'shadow', 'advise'} or not api_key
         self.seen, self.last_scope, self.notices = set(), {}, {}
+        self.announced, self.usage = set(), {}
+        self.token_budget = int(token_budget_per_hour)
+        if self.token_budget <= 0:
+            raise ValueError('positive observation token budget required')
+        self.backoff_until, self.errors = 0, 0
         self.calls, self.last_call, self.pending = 0, 0, None
         self.results = queue.Queue(maxsize=1)
         if not self.disabled:
@@ -210,8 +404,12 @@ class Advisor:
                             self.calls += 1
                             self.last_call = max(self.last_call, record['at'])
                             self.last_scope[record['scope']] = record['at']
+                            self.usage[record['key']] = (record['at'], record.get('reserved_tokens', 0))
+                        if record.get('charged_tokens') is not None and record['key'] in self.usage:
+                            self.usage[record['key']] = (self.usage[record['key']][0], record['charged_tokens'])
                         if record.get('notice'):
                             self.notices[record['scope']] = record['at']
+                            self.announced.update(record.get('notice_keys', []))
             except (OSError, ValueError, KeyError, TypeError):
                 self.disabled = True
 
@@ -226,7 +424,8 @@ class Advisor:
             key = os.environ.get('TYPESAFE_API_KEY', '')
             if config.get('api_key_file'):
                 key = Path(config['api_key_file']).expanduser().read_text().strip()
-            return cls(audit, config.get('mode', 'off'), key, config.get('model', 'jev-latest'))
+            return cls(audit, config.get('mode', 'off'), key, config.get('model', 'jev-latest'),
+                       token_budget_per_hour=config.get('token_budget_per_hour', TOKEN_BUDGET_PER_HOUR))
         except Exception:
             return cls(audit)
 
@@ -261,7 +460,8 @@ class Advisor:
         candidates = []
         for item in packets:
             request = {'model': self.model, 'state': item['state'], 'questions': questions(item['state'])}
-            key = fingerprint({'packet': item, 'request': request})
+            identity = {k: v for k, v in item.items() if k != 'revision'} if 'snapshot' in item else item
+            key = fingerprint({'packet': identity, 'request': request})
             scope = item['team_root'] + ':' + item['work_id']
             candidates.append((key, scope, item, request))
         if self.pending:
@@ -281,20 +481,56 @@ class Advisor:
                     signals = interpret(result['response'], item['state'])
                 except (ValueError, KeyError, TypeError):
                     result = {'error': 'InvalidResponse'}
-            notice = bool(current and signals and self.mode == 'advise' and now - self.notices.get(scope, 0) >= NOTICE_INTERVAL)
+            if 'error' in result:
+                self.errors += 1
+                self.backoff_until = now + min(60, 2 ** min(self.errors, 6))
+            else:
+                self.errors = 0
+            usage = result.get('response', {}).get('usage', {})
+            tokens = [usage.get(k) for k in ('input_tokens', 'output_tokens')]
+            charged = sum(tokens) if all(type(t) is int and t >= 0 for t in tokens) else self.usage[key][1]
+            self.usage[key] = (started, charged)
+            fresh = []
+            notice_keys = []
+            for signal in signals:
+                identity = fingerprint({'scope': scope, 'kind': signal['kind'], 'evidence': signal['evidence'],
+                                        'relationship': signal.get('relationship')})
+                if identity not in self.announced:
+                    fresh.append(signal)
+                    notice_keys.append(identity)
+            urgent = any(s['kind'] != 'related_evidence' for s in fresh)
+            notice = bool(current and fresh and self.mode == 'advise' and
+                          (urgent or now - self.notices.get(scope, 0) >= NOTICE_INTERVAL))
             self.record({'event': 'result', 'at': now, 'key': key, 'scope': scope,
-                         'current': current, 'notice': notice, 'signals': signals, **result})
+                         'current': current, 'notice': notice, 'notice_keys': notice_keys if notice else [],
+                         'charged_tokens': charged, 'signals': signals, **result})
+            if current and 'response' in result and 'journal' in item:
+                atomic_json(context_path(item['journal'], item['work_id']), {
+                    'at': now, 'snapshot': item['snapshot'], 'work_id': item['work_id'],
+                    'revision': item['revision'], 'mode': self.mode,
+                    'model': result['response']['model'], 'signals': signals,
+                    'judgments': {k: v for k, v in result['response']['answers'].items()
+                                  if not k.startswith(('relevance_', 'relation_'))},
+                    'audit': str(self.audit), 'automatic_pause': False, 'acknowledgement_required': False})
             if notice:
                 self.notices[scope] = now
+                self.announced.update(notice_keys)
                 ready.append({**{k: item[k] for k in ('team_root', 'work_id', 'revision', 'binding')},
-                              'key': key, 'signals': signals, 'audit': str(self.audit)})
-        if self.disabled or self.calls >= MAX_CALLS or now - self.last_call < CALL_INTERVAL:
+                              'key': key, 'signals': fresh, 'audit': str(self.audit)})
+        if self.disabled or now < self.backoff_until or now - self.last_call < CALL_INTERVAL:
             return ready
+        self.usage = {k: v for k, v in self.usage.items() if now - v[0] < 3600}
+        spent = sum(tokens for _, tokens in self.usage.values())
         for key, scope, item, request in sorted(candidates, key=lambda c: self.last_scope.get(c[1], 0)):
             if key in self.seen:
                 continue
+            # Conservative admission estimate; actual provider usage replaces it on completion.
+            reserved = len(encoded(request)) + 256 * len(request['questions'])
+            if spent + reserved > self.token_budget:
+                continue
             self.record({'event': 'request', 'at': now, 'key': key, 'scope': scope,
-                         'packet': item, 'request': request})
+                         'reserved_tokens': reserved, 'packet': item, 'request': request})
+            self.usage[key] = (now, reserved)
             self.seen.add(key)
             self.calls += 1
             self.last_call = self.last_scope[scope] = now
