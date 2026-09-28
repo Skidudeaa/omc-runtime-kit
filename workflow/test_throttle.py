@@ -218,9 +218,11 @@ class ThrottleTests(unittest.TestCase):
         self.assertEqual([f.key for f in original], [f.key for f in later])
         self.assertEqual([f.recipient for f in original], ["leader-fixed", "worker-1"])
         log = Path(self.tmp.name) / "throttle.jsonl"
-        log.write_text("\n".join(json.dumps({"event": "sent", "trigger": f.kind, "key": f.key, "ok": True})
+        log.write_text("\n".join(json.dumps({"event": "sent", "trigger": f.kind, "team": f.team,
+                                            "to": f.recipient, "key": f.key, "ok": True})
                                  for f in original) + "\n")
-        self.assertEqual(throttle.sent_budget_keys(log), {f.key for f in later})
+        self.assertEqual(throttle.sent_notice_ids(log),
+                         {throttle.notice_id(f.kind, f.team, f.recipient, f.key) for f in later})
 
     def test_budget_review_notices_rearm_only_after_recorded_decision(self):
         self.task("3", "in_progress", timedelta(minutes=8))
@@ -234,7 +236,89 @@ class ThrottleTests(unittest.TestCase):
     def test_failed_budget_send_is_retryable_after_monitor_restart(self):
         log = Path(self.tmp.name) / "throttle.jsonl"
         log.write_text(json.dumps({"event": "sent", "trigger": "budget_stop", "key": "retry", "ok": False}))
-        self.assertEqual(throttle.sent_budget_keys(log), set())
+        self.assertEqual(throttle.sent_notice_ids(log), set())
+
+    def held_step(self):
+        return {"work_id": "desk", "phase": "held", "revision": 14, "attempt": 2,
+                "updated_at": iso(-timedelta(hours=2)),
+                "binding": {"worker": "worker-1", "task": "3", "team": "team-a"}}
+
+    def stop_team(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "lifecycle_state": "stopped"}))
+
+    def test_stopped_team_ignores_stale_hold_lease_mailbox_and_budget(self):
+        self.stop_team()
+        self.task("3", "in_progress", -timedelta(hours=1))
+        self.mail("leader-fixed", [self.consult(timedelta(hours=2))])
+        with mock.patch.object(throttle, "ledger_steps", return_value=[self.held_step()]):
+            self.assertEqual(throttle.evaluate(self.root, NOW), [])
+        self.assertEqual(throttle.budget_findings(self.root, self.budget_view()), [])
+
+    def test_stopped_team_still_reports_uncertain_native_transition(self):
+        self.stop_team()
+        self.task("3", "in_progress", -timedelta(hours=1))
+        step = {**self.held_step(), "pending": {"operation": "claim-task"}}
+        with mock.patch.object(throttle, "ledger_steps", return_value=[step]):
+            findings = throttle.evaluate(self.root, NOW)
+        self.assertEqual([f.detail["reason"] for f in findings], ["transition_pending"])
+
+    def test_hold_does_not_emit_expired_lease_alarm(self):
+        self.task("3", "in_progress", -timedelta(hours=1))
+        findings = throttle.evaluate_steps(self.root, NOW, [self.held_step()])
+        self.assertEqual([f.detail["reason"] for f in findings], ["held"])
+
+    def test_successful_notice_is_once_per_issue_even_after_restart(self):
+        finding = throttle.evaluate_steps(self.root, NOW, [self.held_step()])[0]
+        history = throttle.NoticeHistory(set())
+        log = Path(self.tmp.name) / "notices.jsonl"
+        def persist(*args):
+            log.write_text(json.dumps({"event": "sent", "ok": True, "trigger": finding.kind,
+                                       "team": finding.team, "to": finding.recipient, "key": finding.key}))
+            return True
+        with mock.patch.object(throttle, "send", side_effect=persist) as send:
+            history.deliver(Path("/runtime"), self.root, finding, NOW, lambda r: None)
+            history.deliver(Path("/runtime"), self.root, finding, NOW + timedelta(hours=1), lambda r: None)
+            restarted = throttle.NoticeHistory(throttle.sent_notice_ids(log))
+            restarted.deliver(Path("/runtime"), self.root, finding, NOW + timedelta(days=1), lambda r: None)
+        self.assertEqual(send.call_count, 1)
+        changed = throttle.evaluate_steps(self.root, NOW, [{**self.held_step(), "revision": 15}])[0]
+        self.assertTrue(restarted.due(changed, NOW))
+
+    def test_failed_delivery_retries_with_backoff(self):
+        finding = throttle.evaluate_steps(self.root, NOW, [self.held_step()])[0]
+        history = throttle.NoticeHistory(set())
+        with mock.patch.object(throttle, "send", side_effect=[False, True]) as send:
+            history.deliver(Path("/runtime"), self.root, finding, NOW, lambda r: None)
+            self.assertFalse(history.due(finding, NOW + timedelta(seconds=30)))
+            history.deliver(Path("/runtime"), self.root, finding, NOW + timedelta(minutes=5), lambda r: None)
+            self.assertFalse(history.due(finding, NOW + timedelta(hours=1)))
+        self.assertEqual(send.call_count, 2)
+
+    def test_lease_warning_and_expiry_are_distinct_changes(self):
+        self.task("3", "in_progress", timedelta(minutes=2))
+        step = {**self.held_step(), "phase": "claimed", "updated_at": iso(timedelta(0))}
+        warning = throttle.evaluate_steps(self.root, NOW, [step])[0]
+        expired = throttle.evaluate_steps(self.root, NOW + timedelta(minutes=3), [step])[0]
+        self.assertEqual(warning.detail["reason"], "claim_expiring")
+        self.assertEqual(expired.detail["reason"], "claim_expired")
+        self.assertNotEqual(warning.key, expired.key)
+
+    def test_old_successful_lease_record_is_not_replayed_after_upgrade(self):
+        self.task("3", "in_progress", -timedelta(hours=1))
+        step = {**self.held_step(), "phase": "claimed", "updated_at": iso(timedelta(0))}
+        finding = throttle.evaluate_steps(self.root, NOW, [step])[0]
+        log = Path(self.tmp.name) / "notices.jsonl"
+        log.write_text(json.dumps({"event": "sent", "ok": True, "trigger": finding.kind,
+                                  "team": finding.team, "to": finding.recipient,
+                                  "key": finding.key.rsplit(":", 1)[0], "at": NOW.isoformat()}))
+        self.assertFalse(throttle.NoticeHistory(throttle.sent_notice_ids(log)).due(finding, NOW))
+
+    def test_same_work_id_in_different_teams_does_not_hide_notice(self):
+        self.assertNotEqual(throttle.notice_id("step_attention", "team-a", "leader-fixed", "same"),
+                            throttle.notice_id("step_attention", "team-b", "leader-fixed", "same"))
+        self.assertEqual(throttle.notice_id("budget_stop", "team-a", "leader-fixed", "same"),
+                         throttle.notice_id("budget_stop", "team-b", "leader-fixed", "same"))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,11 @@ recovery evidence while releasing idle Codex workers.
 Repetition is a cue for judgment, not proof of wasted work. Time, complexity
 and failed-attempt counts never establish loss of direction by themselves.
 
+Successful notices are delivered once per issue identity, retained in the log
+across restarts. A changed revision, lease stage or quiet period can notify again.
+Stopped teams only surface uncertain native transitions; held work does not
+generate lease alarms. Failed deliveries remain retryable with backoff.
+
 It never edits task lifecycle or resends uncertain messages. It exits when the
 B tmux session it belongs to disappears.
 """
@@ -161,11 +166,15 @@ def direction_review(team_root: Path, step: dict) -> Finding | None:
         "journal": str(team_root.parent.parent / "pair-ledger/steps.sqlite3"), "automatic_pause": False})
 
 
-def evaluate_steps(team_root: Path, now: datetime, steps: list[dict]) -> list[Finding]:
+def evaluate_steps(team_root: Path, now: datetime, steps: list[dict], *, stopped: bool = False) -> list[Finding]:
     findings = []
     for step in steps:
         phase = step["phase"]
         if phase in {"completed", "failed"}:
+            continue
+        # Stopped teams retain their ledger for recovery. Old holds and leases
+        # are not fresh work; an uncertain native transition still needs attention.
+        if stopped and not step.get("pending"):
             continue
         binding = step["binding"]
         task = read_json(team_root / "tasks" / ("task-" + binding["task"] + ".json")) or {}
@@ -193,10 +202,11 @@ def evaluate_steps(team_root: Path, now: datetime, steps: list[dict]) -> list[Fi
         if reason:
             findings.append(Finding("step_attention", team_root.name, LEADER,
                                     f"step:{step['work_id']}:{reason}:{step['revision']}", {**detail, "reason": reason}))
-        if lease and lease - now <= LEASE_WARNING:
+        if not stopped and phase != "held" and lease and lease - now <= LEASE_WARNING:
+            lease_reason = "claim_expired" if lease <= now else "claim_expiring"
             findings.append(Finding("step_attention", team_root.name, LEADER,
-                                    f"step-lease:{step['work_id']}:{lease.isoformat()}",
-                                    {**detail, "reason": "claim_expired" if lease <= now else "claim_expiring", "leased_until": lease.isoformat()}))
+                                    f"step-lease:{step['work_id']}:{lease.isoformat()}:{lease_reason}",
+                                    {**detail, "reason": lease_reason, "leased_until": lease.isoformat()}))
         # Lifecycle/lease issues take priority. An announced live command is
         # already an observable activity; do not re-label it as repetition.
         if phase in {"working", "awaiting_lead"} and not step.get("pending") and not active_command and (not lease or lease > now):
@@ -210,8 +220,11 @@ def evaluate(team_root: Path, now: datetime) -> list[Finding]:
     """Pure inspection of one team's durable state. No side effects."""
     config = read_json(team_root / "config.json") or {}
     team = str(config.get("name") or team_root.name)
+    stopped = config.get("lifecycle_state") == "stopped"
     steps = ledger_steps(team_root)
-    findings = evaluate_steps(team_root, now, steps)
+    findings = evaluate_steps(team_root, now, steps, stopped=stopped)
+    if stopped:
+        return findings
     enrolled = {step["binding"]["worker"] for step in steps}
 
     mailboxes: dict[str, list[dict]] = {}
@@ -268,7 +281,8 @@ def evaluate(team_root: Path, now: datetime) -> list[Finding]:
             findings.append(Finding("leader_pending", team, LEADER, f"pending:{message_id}", detail))
         lease = parse_ts((task.get("claim") or {}).get("leased_until"))
         if lease is not None and lease - now <= LEASE_WARNING:
-            findings.append(Finding("lease_warning", team, LEADER, f"lease:{task_id}:{lease.isoformat()}",
+            stage = "expired" if lease <= now else "expiring"
+            findings.append(Finding("lease_warning", team, LEADER, f"lease:{task_id}:{lease.isoformat()}:{stage}",
                                     {**detail, "leased_until": lease.isoformat(), "minutes_left": round((lease - now).total_seconds() / 60, 1)}))
 
     # 3. Working worker with no message for too long.
@@ -284,7 +298,7 @@ def evaluate(team_root: Path, now: datetime) -> list[Finding]:
             continue
         quiet = now - last
         if quiet >= WORKER_QUIET:
-            findings.append(Finding("worker_quiet", team, name, f"quiet:{name}:{status.get('current_task_id')}",
+            findings.append(Finding("worker_quiet", team, name, f"quiet:{name}:{status.get('current_task_id')}:{last.isoformat()}",
                                     {"worker": name, "task_id": status.get("current_task_id"),
                                      "quiet_minutes": round(quiet.total_seconds() / 60, 1)}))
     return findings
@@ -296,6 +310,8 @@ def budget_findings(team_root: Path, budget: dict) -> list[Finding]:
     Keys deliberately exclude growing token counts. Increasing spend must not
     generate a new wake to tell a stopped worker to remain stopped.
     """
+    if (read_json(team_root / "config.json") or {}).get("lifecycle_state") == "stopped":
+        return []
     tasks = [read_json(p) for p in (team_root / "tasks").glob("task-*.json")]
     unfinished = [t for t in tasks if t and t.get("status") not in {"completed", "failed", "cancelled"}]
     if not unfinished:
@@ -322,8 +338,14 @@ def budget_findings(team_root: Path, budget: dict) -> list[Finding]:
     return findings
 
 
-def sent_budget_keys(log_path: Path) -> set[str]:
-    """Retain deduplication if the monitor restarts; failed sends remain retryable."""
+def notice_id(kind: str, team: str, recipient: str, key: str) -> str:
+    # Budget notices deliberately share one leader notice across session teams.
+    scope = "" if kind in {"budget_stop", "budget_review"} else team
+    return json.dumps([kind, scope, recipient, key], separators=(",", ":"))
+
+
+def sent_notice_ids(log_path: Path) -> set[str]:
+    """Remember successful deliveries, including records from older monitors."""
     keys = set()
     if log_path.exists():
         for line in log_path.read_text().splitlines():
@@ -331,9 +353,36 @@ def sent_budget_keys(log_path: Path) -> set[str]:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if row.get("event") == "sent" and row.get("ok") and row.get("trigger") in {"budget_stop", "budget_review"}:
-                keys.add(row["key"])
+            if row.get("event") == "sent" and row.get("ok") and row.get("key"):
+                kind, key = row.get("trigger", ""), row["key"]
+                if key.startswith("step-lease:") and not key.endswith((":claim_expired", ":claim_expiring")):
+                    # Old records did not distinguish warning from expiry. Their
+                    # embedded lease timestamp and send time recover that stage.
+                    lease = parse_ts(key.split(":", 2)[2])
+                    at = parse_ts(row.get("at"))
+                    if lease and at:
+                        key += ":claim_expired" if lease <= at else ":claim_expiring"
+                keys.add(notice_id(kind, row.get("team", ""), row.get("to", LEADER), key))
     return keys
+
+
+@dataclass
+class NoticeHistory:
+    sent: set[str]
+    attempted: dict[str, datetime] = field(default_factory=dict)
+
+    def due(self, finding: Finding, now: datetime) -> bool:
+        identity = notice_id(finding.kind, finding.team, finding.recipient, finding.key)
+        previous = self.attempted.get(identity)
+        return identity not in self.sent and (previous is None or now - previous >= REPEAT_EVERY)
+
+    def deliver(self, runtime: Path, project: Path, finding: Finding, now: datetime, log) -> None:
+        if not self.due(finding, now):
+            return
+        identity = notice_id(finding.kind, finding.team, finding.recipient, finding.key)
+        self.attempted[identity] = now
+        if send(runtime, project, finding, log):
+            self.sent.add(identity)
 
 
 def render(finding: Finding) -> str:
@@ -573,8 +622,7 @@ def main() -> int:
     ledger_index = Path.home() / ".local/share/omc-pair/sessions" / (args.session + ".ledgers.jsonl")
 
     log({"event": "start", "session": args.session, "project": str(args.project), "pid": os.getpid()})
-    last_sent: dict[str, datetime] = {}
-    budget_sent = sent_budget_keys(args.log)
+    notices = NoticeHistory(sent_notice_ids(args.log))
     while True:
         lead_present = lead_alive(args.session)
         now = datetime.now(timezone.utc)
@@ -591,14 +639,7 @@ def main() -> int:
                                              {"at": now.isoformat(), **budget})
                 for team_root in roots:
                     for finding in budget_findings(team_root, budget):
-                        if finding.key in budget_sent:
-                            continue
-                        previous = last_sent.get(finding.key)
-                        if previous and now - previous < REPEAT_EVERY:
-                            continue
-                        if send(args.runtime, team_root.parents[3], finding, log):
-                            budget_sent.add(finding.key)
-                        last_sent[finding.key] = now
+                        notices.deliver(args.runtime, team_root.parents[3], finding, now, log)
             except (OSError, ValueError, TypeError) as error:
                 log({"event": "budget_inspect_error", "error": str(error)})
         for team_root in roots:
@@ -609,11 +650,7 @@ def main() -> int:
                 if lead_present and not (budget and budget["hard_limit_reached"]):
                     findings = evaluate(team_root, now)
                     for finding in findings:
-                        previous = last_sent.get(finding.key)
-                        if previous and now - previous < REPEAT_EVERY:
-                            continue
-                        send(args.runtime, team_root.parents[3], finding, log)
-                        last_sent[finding.key] = now
+                        notices.deliver(args.runtime, team_root.parents[3], finding, now, log)
             except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
                 log({"event": "inspect_error", "team": team_root.name, "error": str(error)})
         if not lead_present:
