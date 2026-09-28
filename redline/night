@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# night — Redline's unattended scheduler (Governor-metered Claude Code sessions).
+#
+#   night                         status + the next thing to do        · night guide   how it works
+#   night add "scope"             queue a read-only investigation of REPO (residual-lab + Casefile)
+#   night add --fix "task"        queue a fix run on a tripwire-armed repo (Cage + Governor)
+#   night add --repo PATH ...     override REPO for this item
+#   night queue                   show what's queued
+#   night edit | clear            edit / empty the queue (queue.jsonl)
+#   night go                      launch now in tmux (queue is snapshotted and emptied)
+#   night status                  running? + recent log
+#   night stop                    kill the in-flight session; the run is still charged and reported
+#   night report [DATE]           latest (or given) night's report
+#   night evidence [DATE]         Casefile reports of that night's investigations
+#   night config                  edit settings (repo, model, budgets)
+#   night schedule HH:MM          run nightly via cron  ·  night unschedule
+#   night probe                   live check (~3 cents) that this claude runs the Governor hook
+#   night test                    offline self-tests
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")" && pwd)"
+STATE="${NIGHT_STATE:-$HOME/.governor}"
+CONF="$STATE/night.conf"
+QUEUE="$STATE/queue.jsonl"
+LOG="$STATE/night.log"
+SESSION="night"
+CRON_TAG="# night-governor"
+
+mkdir -p "$STATE" "$STATE/queues"
+touch "$QUEUE"
+[ -f "$CONF" ] && . "$CONF"
+REPO="${REPO:-}"; MODEL="${MODEL:-sonnet}"; NIGHT_USD="${NIGHT_USD:-${DAILY_USD:-10}}"
+RUN_USD="${RUN_USD:-1.5}"; WALL="${WALL:-1200}"; PROD_GUARD="${PROD_GUARD:-prod}"
+DATA_CLASSIFICATION="${DATA_CLASSIFICATION:-PRIVATE_CODE_NO_PHI}"
+
+die() { echo "night: $*" >&2; exit 1; }
+queued() { grep -c . "$QUEUE" || true; }
+latest_night() { ls -1d "$STATE"/runs/*/ 2>/dev/null | sort | tail -1 || true; }
+running_pid() {
+  local pid
+  pid=$(cat "$STATE/night.pid" 2>/dev/null) || return 1
+  kill -0 "$pid" 2>/dev/null && echo "$pid"
+}
+guard_repo() {  # $1 = repo path
+  [ -d "$1/.git" ] || [ -f "$1/.git" ] || die "$1 is not a git repo"
+  case "$1" in *"$PROD_GUARD"*) die "refusing: $1 matches '$PROD_GUARD'";; esac
+}
+
+probe_ok() {  # Governor wiring verified for the installed claude version?
+  python3 - "$STATE/probe.json" "$(claude --version 2>/dev/null)" <<'PY'
+import json, os, sys
+p = json.load(open(sys.argv[1])) if os.path.exists(sys.argv[1]) else {}
+sys.exit(0 if p.get("ok") and p.get("claude_version") == sys.argv[2] else 1)
+PY
+}
+
+home() {
+  local n pid d sched ver
+  n=$(queued); ver="$(claude --version 2>/dev/null || echo 'claude NOT FOUND')"
+  sched="$(crontab -l 2>/dev/null | grep "$CRON_TAG" | awk '{printf "%02d:%02d nightly", $2, $1}' || true)"
+  echo "night — queue Claude Code work tonight, read a report tomorrow (every session hard-capped)"
+  echo
+  printf '  repo       %s\n' "${REPO:-UNSET  → night config}"
+  printf '  limits     %s · $%s/night · $%s/item · %s min/item\n' "$MODEL" "$NIGHT_USD" "$RUN_USD" "$((WALL / 60))"
+  if probe_ok; then printf '  limiter    verified for %s\n' "$ver"; else printf '  limiter    NOT verified for %s  → night probe\n' "$ver"; fi
+  if pid=$(running_pid); then printf '  status     RUNNING (pid %s)  → night status · night stop\n' "$pid"; else printf '  status     idle\n'; fi
+  printf '  queue      %s item(s)\n' "$n"
+  printf '  schedule   %s\n' "${sched:-none (night schedule HH:MM)}"
+  d="$(latest_night)"
+  if [ -n "$d" ] && [ -f "${d}report.md" ]; then
+    printf '  last night %s — %s\n' "$(basename "$d")" "$(sed -n 3p "${d}report.md" | cut -d'·' -f1-2 | sed 's/ *$//')"
+  fi
+  echo
+  if [ -z "$REPO" ]; then echo "next: night config   (set REPO to a dev checkout — never prod)"
+  elif ! probe_ok; then echo "next: night probe    (~3¢ live check that the limiter fires; needed once per claude version)"
+  elif pid=$(running_pid); then echo "next: wait — night status shows progress; night report when it finishes"
+  elif [ "$n" -eq 0 ] && [ -n "$d" ] && [ -f "${d}report.md" ]; then echo "next: night report (last results) · night add \"<subsystem>: <failure question>\""
+  elif [ "$n" -eq 0 ]; then echo "next: night add \"<subsystem>: <failure question>\"   e.g. \"notes pipeline: what happens when each external call fails\""
+  else echo "next: night queue (review) → night go (start now) or night schedule 23:30"
+  fi
+  echo "      night help (all commands) · night guide (how it works)"
+}
+
+cmd="${1:-home}"; shift || true
+case "$cmd" in
+  add)
+    mode=investigate; repo="$REPO"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --fix) mode=fix; shift ;;
+        --repo) repo="$(cd "$2" && pwd)"; shift 2 ;;
+        *) break ;;
+      esac
+    done
+    [ -n "$repo" ] || die "no repo — set REPO with: night config, or pass --repo PATH"
+    guard_repo "$repo"
+    if [ $# -gt 0 ]; then text="$*"; else text="$(cat)"; fi
+    [ -n "${text// }" ] || die "empty task"
+    python3 - "$mode" "$repo" "$text" >> "$QUEUE" <<'PY'
+import json, sys
+print(json.dumps({"mode": sys.argv[1], "repo": sys.argv[2], "text": " ".join(sys.argv[3].split())}))
+PY
+    echo "queued ($mode): $(queued) item(s)"
+    ;;
+  queue)
+    [ "$(queued)" -eq 0 ] && { echo "queue is empty — night add \"...\""; exit 0; }
+    python3 - "$QUEUE" <<'PY'
+import json, sys
+for i, line in enumerate(l for l in open(sys.argv[1]) if l.strip()):
+    q = json.loads(line)
+    print(f"{i+1:2}. [{q['mode']}] {q['repo']}\n    {q['text']}")
+PY
+    ;;
+  edit)   "${EDITOR:-nano}" "$QUEUE" ;;
+  clear)  : > "$QUEUE"; echo "queue cleared" ;;
+  config) "${EDITOR:-nano}" "$CONF" ;;
+
+  go)
+    quiet=0; [ "${1:-}" = "--quiet" ] && quiet=1
+    if pid=$(running_pid); then die "already running (pid $pid) — night status"; fi
+    if [ "$(queued)" -eq 0 ]; then [ $quiet -eq 1 ] && exit 0; die "queue is empty — night add \"...\""; fi
+    command -v claude >/dev/null || die "claude not on PATH"
+    probe_ok || die "limiter not verified for '$(claude --version)' — run: night probe"
+    snap="$STATE/queues/$(date +%Y%m%d-%H%M%S).jsonl"
+    mv "$QUEUE" "$snap"; touch "$QUEUE"
+    run="python3 '$HERE/night_run.py' --state '$STATE' run --queue '$snap' --model '$MODEL' \
+--night-usd '$NIGHT_USD' --run-usd '$RUN_USD' --wall '$WALL' --data-classification '$DATA_CLASSIFICATION'"
+    echo; echo "=== night go $(date '+%F %T') · model=$MODEL night=\$$NIGHT_USD run=\$$RUN_USD · $(grep -c . "$snap") queued ===" >> "$LOG"
+    if command -v tmux >/dev/null; then
+      tmux kill-session -t "$SESSION" 2>/dev/null || true
+      tmux new-session -d -s "$SESSION" "$run >> '$LOG' 2>&1"
+    else
+      nohup bash -c "$run" >> "$LOG" 2>&1 < /dev/null &
+    fi
+    sleep 1
+    [ $quiet -eq 1 ] || echo "launched $(grep -c . "$snap") item(s) ($MODEL, \$$NIGHT_USD night cap). night status · night stop"
+    ;;
+
+  status)
+    if pid=$(running_pid); then echo "RUNNING (pid $pid)"; else echo "idle"; fi
+    echo "queued for next run: $(queued)"
+    [ -f "$LOG" ] && { echo "--- log ---"; tail -n "${1:-12}" "$LOG"; }
+    ;;
+
+  stop)
+    pid=$(running_pid) || { echo "not running"; exit 0; }
+    kill -TERM "$pid"
+    for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; echo "force-killed (no report)"; else echo "stopped; report written — night report"; fi
+    tmux kill-session -t "$SESSION" 2>/dev/null || true
+    ;;
+
+  report)
+    if [ -n "${1:-}" ]; then d="$STATE/runs/$1/"; else d="$(latest_night)"; fi
+    [ -n "$d" ] && [ -f "${d}report.md" ] || die "no report yet${1:+ for $1} (running? night status)"
+    cat "${d}report.md"
+    ;;
+
+  evidence)
+    if [ -n "${1:-}" ]; then d="$STATE/runs/$1/"; else d="$(latest_night)"; fi
+    [ -n "$d" ] && [ -f "${d}records.jsonl" ] || die "no runs yet${1:+ for $1}"
+    python3 - "${d}records.jsonl" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    r = json.loads(line)
+    if r["mode"] != "investigate":
+        continue
+    print(f"===== {r['idx']}. {r['text'][:100]}\n      status={r['status']} verdict={r.get('verdict')}")
+    if r.get("report"):
+        print(open(r["report"]).read().rstrip())
+    else:
+        print("      (no compiled Casefile report)")
+    print()
+PY
+    ;;
+
+  schedule)
+    t="${1:-}"; [[ "$t" =~ ^([01]?[0-9]|2[0-3]):([0-5][0-9])$ ]] || die "usage: night schedule HH:MM (24h)"
+    h=$((10#${BASH_REMATCH[1]})); m=$((10#${BASH_REMATCH[2]}))
+    command -v crontab >/dev/null || die "crontab missing (apt install cron)"
+    self="$(command -v night || echo "$0")"
+    line="$m $h * * * PATH='$PATH' '$self' go --quiet >> '$LOG' 2>&1 $CRON_TAG"
+    { crontab -l 2>/dev/null | grep -v "$CRON_TAG" || true; echo "$line"; } | crontab -
+    echo "scheduled nightly at $t (server time: $(date +%Z)). Empty queue = no run."
+    ;;
+  unschedule)
+    { crontab -l 2>/dev/null | grep -v "$CRON_TAG" || true; } | crontab -
+    echo "schedule removed"
+    ;;
+
+  home)  home ;;
+  guide) if [ -t 1 ] && command -v less >/dev/null; then less -R "$HERE/README.md"; else cat "$HERE/README.md"; fi ;;
+  probe) python3 "$HERE/night_run.py" --state "$STATE" probe ;;
+  test)  python3 "$HERE/test_governor.py" ;;
+  help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "night: unknown command '$cmd'" >&2; sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
