@@ -43,3 +43,13 @@ live workers between candidates. Existing sessions retain their original monitor
 The noisy droplet throttle was already absent when this fix began; its final recorded
 notifications were at 2026-09-28 04:22:54 UTC. Its lead and Jev companion remain open.
 This is immediate containment, not proof that the new monitor is active.
+
+## Completed proof
+
+- Mac workflow suite: 231 tests, 5 skips, no failures.
+- Focused monitor suite: 26 tests passed on both hosts.
+- TypeScript compilation and 362 native runtime tests passed on both hosts.
+- Mac manifest: `/Users/thomasamosson/.local/share/omc-runtime-kit/runtimes/20260927-232956-d2d3ebe4/candidate.json`.
+- DigitalOcean manifest: `/root/.local/share/omc-runtime-kit/runtimes/20260927-233204-48089080/candidate.json`.
+- Both candidates remain staged. Per-host `~/.config/claude-omc/omc-notification-fix.json`
+  records the manifest and keeps it referenced for retention.
