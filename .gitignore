@@ -9,3 +9,7 @@ dist/
 .abide/
 .DS_Store
 .pytest_cache/
+
+# Project-scoped agent skill installs (skills add); local tooling, not kit source.
+.agents/
+skills-lock.json
