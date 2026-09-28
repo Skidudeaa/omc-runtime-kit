@@ -44,13 +44,17 @@ class BudgetTests(unittest.TestCase):
         self.assertFalse(budget.run(self.file, "reserve", team="second", workers=1,
                                     codex_home=self.codex)["lead_review_required"])
 
-    def test_hard_caps_cannot_be_reset_by_decision(self):
+    def test_session_raw_traffic_is_advisory_but_review_still_required(self):
         budget.run(self.file, "reserve", team="first", workers=2, codex_home=self.codex)
         self.add_usage(count=5_000_001)
-        budget.run(self.file, "decide", evidence="Reviewed", next_action="continue", codex_home=self.codex)
-        self.assertTrue(budget.run(self.file, "status", codex_home=self.codex)["hard_limit_reached"])
-        with self.assertRaisesRegex(ValueError, "exhausted"):
+        with self.assertRaisesRegex(ValueError, "lead review required"):
             budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
+        budget.run(self.file, "decide", evidence="Reviewed", next_action="continue", codex_home=self.codex)
+        view = budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
+        self.assertFalse(view["hard_limit_reached"])
+        self.assertEqual(view["advisory_reasons"], ["session_raw_tokens"])
+        self.assertEqual(view["stop_reasons"], [])
+        budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
         self.assertTrue(cage.budget_lifecycle_command({"tool_name": "Bash", "tool_input":
             {"command": "/tmp/omc-pair-runtime step request --input '{}'"}}))
         self.assertFalse(cage.budget_lifecycle_command({"tool_name": "apply_patch", "tool_input": {}}))
@@ -77,7 +81,7 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
             budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
 
-    def test_host_seven_day_cap_spans_sessions(self):
+    def test_historical_host_traffic_does_not_block_a_new_project(self):
         for index in range(4):
             path = self.root / f"omc-pair-other-{index}.json"
             state = budget.create(path, self.root, f"omc-pair-other-{index}")
@@ -93,8 +97,11 @@ class BudgetTests(unittest.TestCase):
                 {"response_id": f"other-{index}", "usage": {"total_tokens": 5_000_000}}}) + "\n")
         view = budget.run(self.file, "status", codex_home=self.codex)
         self.assertEqual(view["host_seven_day_raw_tokens"], 20_000_000)
-        with self.assertRaisesRegex(ValueError, "exhausted"):
-            budget.run(self.file, "reserve", team="new", workers=1, codex_home=self.codex)
+        self.assertFalse(view["hard_limit_reached"])
+        self.assertFalse(view["lead_review_required"])
+        self.assertEqual(view["advisory_reasons"], ["host_seven_day_raw_tokens"])
+        budget.run(self.file, "reserve", team="new", workers=1, codex_home=self.codex)
+        budget.run(self.file, "reserve-worker", team="new", worker="worker-1", codex_home=self.codex)
 
     def test_evening_logs_on_previous_local_date_are_counted(self):
         budget.run(self.file, "reserve", team="first", workers=1, codex_home=self.codex)
@@ -106,7 +113,17 @@ class BudgetTests(unittest.TestCase):
         view = budget.snapshot(budget.load(self.file), self.codex)
         self.assertEqual(view["raw_tokens"], 5_100_000)
         self.assertEqual(view["host_seven_day_raw_tokens"], 5_100_000)
-        self.assertEqual(view["stop_reasons"], ["session_raw_tokens"])
+        self.assertEqual(view["advisory_reasons"], ["session_raw_tokens"])
+        self.assertEqual(view["stop_reasons"], [])
+
+    def test_worker_ignores_fresh_hard_stop_cache_from_old_runtime(self):
+        budget.atomic_write(self.file.with_suffix('.status.json'), {
+            "at": budget.utcnow().isoformat(), "hard_limit_reached": True,
+            "lead_review_required": False})
+        with mock.patch.dict(budget.os.environ, {"OMC_PAIR_BUDGET_FILE": str(self.file)}), \
+                mock.patch.object(budget, 'traffic', return_value={
+                    "responses": {}, "sessions": {"omc-pair-test": set()}}):
+            self.assertIsNone(cage.budget_limit_state())
 
     def test_rolling_host_counts_recent_responses_from_old_sessions_only(self):
         now = datetime.now(timezone.utc)

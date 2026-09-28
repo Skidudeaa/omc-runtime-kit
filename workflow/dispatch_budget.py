@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Durable, host-local dispatch and raw Codex traffic budget for one B session.
+"""Durable dispatch limits and advisory raw Codex traffic for one B session.
 
 The account's weekly meter is not exposed in session records. This counts only
 Codex token_usage_record entries from workers launched by this B session.
@@ -21,6 +21,7 @@ MAX_TEAMS = 3
 MAX_WORKERS_TOTAL = 4
 MAX_WORKERS_PER_TEAM = 2
 MAX_WORKER_ATTEMPTS_PER_TEAM = 3
+TOKEN_POLICY = "advisory"
 
 
 def utcnow() -> datetime:
@@ -200,11 +201,13 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
     attempts = state["worker_attempts"]
     reviewed_through = max((r["raw_tokens"] for r in state["reviews"]), default=0)
     pending_review = spent["raw_tokens"] - reviewed_through >= REVIEW_EVERY_TOKENS
-    stops = []
+    # Raw traffic includes cached input and cannot stand in for provider quota.
+    # Keep the historical thresholds visible without using them to stop work.
+    advisories = []
     if spent["raw_tokens"] >= limits["raw_tokens"]:
-        stops.append("session_raw_tokens")
+        advisories.append("session_raw_tokens")
     if host_total >= host_limit:
-        stops.append("host_seven_day_raw_tokens")
+        advisories.append("host_seven_day_raw_tokens")
     return {"session": state["session"], "project": state["project"], **spent,
             "limits": {**limits, "host_raw_tokens": host_limit},
             "max_raw_tokens": limits["raw_tokens"],
@@ -214,8 +217,9 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
             "launches": launches, "worker_attempts": attempts,
             "team_launches_remaining": max(0, limits["teams"] - len(launches)),
             "worker_launches_remaining": max(0, limits["worker_launches"] - len(attempts)),
-            "lead_review_required": pending_review, "hard_limit_reached": bool(stops),
-            "stop_reasons": stops,
+            "lead_review_required": pending_review, "hard_limit_reached": False,
+            "token_policy": TOKEN_POLICY, "advisory_reasons": advisories,
+            "stop_reasons": [],
             "reviewed_through_raw_tokens": reviewed_through,
             "extensions": state.get("extensions", []),
             "last_review": state["reviews"][-1] if state["reviews"] else None}

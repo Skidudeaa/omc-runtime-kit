@@ -80,24 +80,24 @@ See [storage layout and retention](STORAGE.md) for the full map and archive insp
 
 ## Spending controls
 
-`omc --budget` reports raw worker traffic, cached input, model responses, remaining team/worker launches, and the exact token stop reason. Raw traffic includes cached input and guardian responses; it is not the account's weighted weekly allowance. The scanner deduplicates response IDs and handles local-date log folders; the host window uses response timestamps, including recent traffic from older sessions.
+`omc --budget` reports raw worker traffic, cached input, model responses, and remaining team/worker launches. Raw traffic includes cached input and guardian responses; it does not measure the account's weighted weekly allowance. Token totals are **advisory**. The historical 5M session and 20M host thresholds appear in `advisory_reasons`, but never stop work or prevent a new project from launching. `token_policy` reports `advisory`; `hard_limit_reached` remains false and `stop_reasons` remains empty for raw traffic.
 
-Defaults remain 3 teams, 4 worker launches, 2 workers per team, 3 launch attempts per team, 5M raw tokens per session, and 20M per host over seven days. A launch is a worker process start, not one model response. `omc budget decide` acknowledges a review hold and never raises a ceiling. Status is read-only and ignores cached status files when selecting a session.
+Dispatch limits remain 3 teams, 4 worker launches, 2 workers per team, and 3 launch attempts per team. A launch is a worker process start, not one model response. Each additional million session raw tokens still requires the lead to inspect progress and record `omc budget decide --evidence TEXT --next-action TEXT`. The lead clears this review without owner approval. Host traffic from other projects cannot create this review hold.
 
-An owner can authorize more capacity on the existing session from a terminal outside OMC:
+An owner can authorize more launch capacity on the existing session from a terminal outside OMC:
 
 ```sh
 omc budget status --session omc-pair-EXACT-SESSION
 omc budget extend --session omc-pair-EXACT-SESSION \
-  --teams 4 --worker-launches 5 --raw-tokens 8000000 \
+  --teams 4 --worker-launches 5 \
   --reason "Approve one final review of the corrected implementation"
 ```
 
-Numbers are new absolute ceilings. Omitted ceilings stay unchanged. An optional `--host-raw-tokens N` raises the host-wide ceiling for seven days from approval; it does not erase earlier usage. The ledger records the approval, reason and spending at approval. Launch counts, usage and outstanding lead reviews survive the extension. Leads and workers cannot use this operation from their managed environment and must not strip that environment or reset/relaunch a session to evade a budget. This is a cooperation boundary, not a sandbox against arbitrary code running as the owner.
+Numbers are new absolute ceilings. Omitted ceilings stay unchanged. Legacy `--raw-tokens` and `--host-raw-tokens` options adjust advisory thresholds only; they are unnecessary to continue work. Extensions retain usage, launch counts, and outstanding lead reviews. Leads and workers must not strip their managed environment or reset/relaunch a session to evade launch limits.
 
-The monitor delivers one budget notice per unchanged hold, retains deduplication across restarts, and never sends budget wakes to completed, idle or blocked workers. At a hard stop it suppresses ordinary progress nudges. Native cleanup still runs. The token cap is enforced at dispatch and worker tool boundaries; in-flight responses and necessary checkpoint traffic can exceed it. It is not a provider-side exact-token cutoff.
+The scanner deduplicates response IDs, handles local-date log folders, and counts host traffic by response timestamp. Status is read-only. The monitor sends one review notice per unchanged hold, retains deduplication across restarts, and avoids completed, idle, or blocked workers. Token totals never generate a stop notice under the advisory policy.
 
-Accounting corrections apply to retained history. Previously missed traffic may put a host over its existing ceiling immediately; installing this fix never grants extra spending automatically. Existing sessions keep their frozen runtime until deployment and restart.
+Existing sessions retain their frozen runtime until deployment and restart. Old cached hard stops are ignored by the advisory runtime. Activation still requires the shared runtime maintenance check; changing source alone does not unblock sessions running older code.
 
 ## Source layout
 

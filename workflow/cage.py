@@ -57,7 +57,8 @@ def budget_limit_state() -> str | None:
     status = path.with_suffix('.status.json')
     try:
         saved = json.loads(status.read_text())
-        if time.time() - datetime.fromisoformat(saved['at']).timestamp() < 10:
+        if saved.get('token_policy') == dispatch_budget.TOKEN_POLICY and \
+                time.time() - datetime.fromisoformat(saved['at']).timestamp() < 10:
             view = saved
         else:
             view = dispatch_budget.snapshot(dispatch_budget.load(path))
