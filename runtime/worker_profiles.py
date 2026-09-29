@@ -27,6 +27,37 @@ RESOLVER_FILES = (
     "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
 )
 
+# Only the managed OMC process tree loses these values. SDK applications in the
+# parent shell retain their credentials. This is not filesystem isolation.
+API_ENV = (
+    "OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE",
+    "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "CODEX_API_KEY", "OPENAI_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY", "AWS_BEARER_TOKEN_BEDROCK",
+)
+
+
+def subscription_environment(env: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in env.items() if key not in API_ENV}
+
+
+def validate_subscription_provider(codex_home: Path, cwd: Path) -> None:
+    """Do not allow a redefined built-in provider to sidestep the login pin."""
+    for path in config_paths(codex_home, cwd):
+        if path.exists():
+            config = tomllib.loads(path.read_text())
+            if config.get("model_providers", {}).get("openai"):
+                raise ValueError(f"OMC requires the built-in OpenAI subscription provider; custom openai provider in {path}")
+
+
+def require_chatgpt_login(real: str, env: dict[str, str]) -> None:
+    """Inspect before enforcing auth: avoid signing out a shared API login."""
+    result = subprocess.run([real, "login", "status"], env=env, capture_output=True,
+                            text=True, timeout=25)
+    if result.returncode or "Logged in using ChatGPT" not in (result.stdout + result.stderr):
+        raise ValueError("OMC requires a ChatGPT login; API-key or missing authentication is refused. Run codex login outside OMC.")
+
 
 def read_object(path: Path) -> dict[str, Any]:
     """Read a JSON object, raising on corrupt or incompatible plugin metadata."""
@@ -96,6 +127,8 @@ def profile_settings(name: str, found: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"Unknown OMC worker profile: {name}")
     settings: dict[str, Any] = {
         "model": MODEL,
+        "model_provider": "openai",
+        "forced_login_method": "chatgpt",
         "model_reasoning_effort": PROFILES[name],
         "service_tier": "default",
         "sandbox_mode": "workspace-write",
@@ -112,7 +145,12 @@ def profile_settings(name: str, found: dict[str, Any]) -> dict[str, Any]:
                      "skill_mcp_dependency_install": False},
         "skills": {"include_instructions": False, "bundled": {"enabled": False}},
         "tui": {"disable_paste_burst": True},
-        "shell_environment_policy": {"inherit": "all"},
+        "shell_environment_policy": {
+            "inherit": "all", "exclude": list(API_ENV),
+            # Codex applies explicit `set` values after exclusion. Override
+            # personal/project settings so they cannot reintroduce API keys.
+            "set": {key: "0" if key.startswith("CLAUDE_CODE_USE_") else "" for key in API_ENV},
+        },
         # Never inherit an interactive user's unrelated writable directories.
         "sandbox_workspace_write": {"writable_roots": []},
     }
@@ -319,6 +357,8 @@ def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str
     if profile not in PROFILES:
         raise ValueError(f"{PROFILE_ENV} must be one of {', '.join(PROFILES)}")
     validate_profile(codex_home / f"{profile}.config.toml", profile)
+    validate_subscription_provider(codex_home, cwd)
+    env = subscription_environment(env)
     task_args = clean_args(args, profile)
     settings = profile_settings(profile, inventory(codex_home, cwd))
     # OMC reads the current tmux screen. Inline/raw mode retains a historical
@@ -386,6 +426,7 @@ def main() -> int:
             home = Path(env.get("CODEX_HOME", str(Path.home() / ".codex")))
             trailing = args.args[1:] if args.args[:1] == ["--"] else args.args
             argv, worker_env = launch_args(home, Path.cwd(), env, trailing, args.real)
+            require_chatgpt_login(args.real, worker_env)
             os.execve(args.real, [args.real, *argv], worker_env)
         return 0
     except (OSError, ValueError, TypeError) as error:

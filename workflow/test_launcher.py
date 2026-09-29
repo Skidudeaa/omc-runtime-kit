@@ -184,7 +184,7 @@ class LauncherTests(unittest.TestCase):
             for project in projects:
                 real_run(["git", "init", "-q", str(project)], check=True)
             agent = root / "inert-agent"
-            agent.write_text('#!/bin/sh\n[ -z "${ANTHROPIC_API_KEY+x}" ] || exit 97\nexec /bin/sleep 60\n')
+            agent.write_text('#!/bin/sh\n[ -z "${ANTHROPIC_API_KEY+x}" ] || exit 97\n[ -z "${OPENAI_API_KEY+x}" ] || exit 98\nexec /bin/sleep 60\n')
             agent.chmod(0o700)
             current = [projects[0]]
             attached = []
@@ -225,7 +225,7 @@ class LauncherTests(unittest.TestCase):
                      mock.patch.object(launcher.Path, "cwd", side_effect=lambda: current[0]), \
                      mock.patch.object(launcher.subprocess, "run", side_effect=run), \
                      mock.patch.object(launcher.release, "inspect_runtime", side_effect=snapshot), \
-                     mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": "", "ANTHROPIC_API_KEY": "fixture-only"}):
+                     mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": "", "ANTHROPIC_API_KEY": "fixture-only", "OPENAI_API_KEY": "fixture-only"}):
                     self.assertEqual(launcher.launch_b(["fixture one"]), 0)
                     first = attached[-1]
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
@@ -238,6 +238,7 @@ class LauncherTests(unittest.TestCase):
                     self.assertIn('cage.py', launch_file.read_text())
                     argv = shlex.split(launch_file.read_text().partition("\n")[2])
                     self.assertEqual(argv[argv.index("--model") + 1], "opus[1m]")
+                    self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["forceLoginMethod"], "claudeai")
                     self.assertEqual(launch_file.stat().st_mode & 0o777, 0o700)
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")

@@ -133,7 +133,10 @@ def wrapper_probe(wrapper: Path, env: dict[str, str], profile: str = "omc-worker
         recorder = temp / "record-argv"
         recorder.write_text(
             f"#!{sys.executable}\nimport json, os, sys\n"
-            "print(json.dumps({'argv': sys.argv[1:], 'path': os.environ['PATH']}))\n"
+            "if sys.argv[1:] == ['login', 'status']:\n"
+            " print('Logged in using ChatGPT'); sys.exit(0)\n"
+            "print(json.dumps({'argv': sys.argv[1:], 'path': os.environ['PATH'], "
+            "'api_keys_present': [k for k in ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY'] if os.environ.get(k)]}))\n"
         )
         recorder.chmod(0o700)
         assignment, _, is_python = wrapper_target(source)
@@ -141,7 +144,8 @@ def wrapper_probe(wrapper: Path, env: dict[str, str], profile: str = "omc-worker
         substituted = source.replace(assignment, replacement, 1)
         probe = temp / "codex-probe"
         probe.write_text(substituted)
-        worker_env = {**env, "OMC_TEAM_WORKER": "omc-check/worker-1"}
+        worker_env = {**env, "OMC_TEAM_WORKER": "omc-check/worker-1",
+                      "OPENAI_API_KEY": "omc-inert-probe", "ANTHROPIC_API_KEY": "omc-inert-probe"}
         # The inert probe is not a worker in the caller's live team.
         for key in ("OMC_TEAM_STATE_ROOT", "OMC_TEAM_LEADER_CWD", "OMC_CODEX_WORKER_PROFILE",
                     "OMC_PAIR_OBSERVER_SESSION", "OMC_PAIR_ACTIVE"):
@@ -202,6 +206,8 @@ def inspect_runtime(project: Path) -> tuple[dict[str, Any], list[str]]:
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
         check(not env.get(key), f"{key} is set and can override Max routing", failures)
     check(not settings.get("apiKeyHelper"), "apiKeyHelper can override Max authentication", failures)
+    for key in ("OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "CODEX_API_KEY", "OPENAI_AUTH_TOKEN"):
+        check(not settings.get("env", {}).get(key), f"Claude settings inject {key} into OMC tools", failures)
     if failures:
         raise CheckFailure("\n".join(failures))
     auth = inspect_claude_auth(clis["claude"], env)
@@ -303,10 +309,12 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         for name in PROFILE_EFFORTS
     }
     for value in ('model="gpt-6-astra"', 'model_reasoning_effort="high"',
+                  'forced_login_method="chatgpt"', 'model_provider="openai"',
                   'sandbox_mode="workspace-write"', 'approvals_reviewer="auto_review"',
                   'service_tier="default"', 'features.fast_mode=false',
                   'features.chronicle=false', 'sandbox_workspace_write.writable_roots=[]'):
         check(value in args, f"Worker profile safeguard missing: {value}", failures)
+    check(probe.get("api_keys_present") == [], "Worker inherited API credentials", failures)
     if sys.platform == "darwin":
         check("--no-alt-screen" not in args, "macOS worker retains stale inline startup banners", failures)
         helper = Path.home() / ".local/omc-worker-bin/ps"

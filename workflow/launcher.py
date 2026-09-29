@@ -265,7 +265,8 @@ def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_ov
         raise ValueError("Use omc [new task text], --status, or --check. Do not resume A under B.")
     if os.environ.get("OMC_TEAM_WORKER") or os.environ.get("CLAUDECODE"):
         raise ValueError("Launch B from a normal shell, not inside an agent or worker.")
-    child_env = {key: value for key, value in os.environ.items() if key not in {"TMUX", "TMUX_PANE"}}
+    child_env = profiles.subscription_environment(
+        {key: value for key, value in os.environ.items() if key not in {"TMUX", "TMUX_PANE"}})
     if lead_model_override:
         child_env["ANTHROPIC_MODEL"] = lead_model_override
     scope = project_scope(Path.cwd())
@@ -322,7 +323,8 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     budget_file = STATE / "budgets" / (name + ".json")
     dispatch_budget.create(budget_file, Path.cwd(), name)
     command = shlex.join([
-        "env", "-u", "ANTHROPIC_API_KEY", "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
+        "env", *[arg for key in profiles.API_ENV for arg in ("-u", key)],
+        "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
         "OMC_PAIR_BUDGET_FILE=" + str(budget_file),
         "OMC_PAIR_BUDGET_SCRIPT=" + str(root / "dispatch_budget.py"),
         "OMC_PAIR_BUDGET_PYTHON=" + select_python(),
@@ -334,7 +336,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
         str(CLAUDE), *lead_permissions(), "--model", lead_model, "--effort", "high",
-        "--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
+        "--settings", json.dumps({"forceLoginMethod": "claudeai", "hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
             "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
         "--append-system-prompt", instructions, *([" ".join(args)] if args else []),
     ])

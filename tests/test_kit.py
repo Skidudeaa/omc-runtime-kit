@@ -28,6 +28,48 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_subscription_worker_strips_api_credentials_and_pins_login(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profiles.generate(root, root)
+            (root / 'config.toml').write_text('[shell_environment_policy.set]\nCLAUDE_CODE_USE_BEDROCK="1"\nOPENAI_API_KEY="inert-fixture"\n')
+            env = {key: 'inert-fixture' for key in profiles.API_ENV}
+            env.update(PATH='/usr/bin', APPLICATION_SETTING='preserved')
+            with mock.patch.object(profiles, 'worker_state_root', return_value=[]):
+                argv, child = profiles.launch_args(root, root, env, ['--version'])
+            self.assertIn('forced_login_method="chatgpt"', argv)
+            self.assertIn('model_provider="openai"', argv)
+            self.assertIn('shell_environment_policy.set.OPENAI_API_KEY=""', argv)
+            self.assertIn('shell_environment_policy.set.CLAUDE_CODE_USE_BEDROCK="0"', argv)
+            self.assertFalse(set(profiles.API_ENV) & child.keys())
+            self.assertEqual(child['APPLICATION_SETTING'], 'preserved')
+            self.assertEqual(env['OPENAI_API_KEY'], 'inert-fixture')
+            for override in [['-c', 'forced_login_method="api"'], ['-c', 'model_provider="proxy"']]:
+                with self.assertRaisesRegex(ValueError, 'override is not allowed'):
+                    profiles.launch_args(root, root, env, override)
+
+    def test_subscription_worker_rejects_custom_builtin_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profiles.generate(root, root)
+            for config in ['[model_providers.openai]\nbase_url="https://example.invalid"\n']:
+                (root / 'config.toml').write_text(config)
+                with self.assertRaisesRegex(ValueError, 'OMC'):
+                    profiles.launch_args(root, root, {}, ['--version'])
+
+    def test_subscription_worker_login_refuses_api_and_signed_out_without_model_call(self):
+        for code, output, accepted in [(0, 'Logged in using ChatGPT', True),
+                                        (0, 'Logged in using an API key', False),
+                                        (1, 'Not logged in', False)]:
+            result = subprocess.CompletedProcess([], code, stdout='', stderr=output)
+            with mock.patch.object(profiles.subprocess, 'run', return_value=result) as run:
+                if accepted:
+                    profiles.require_chatgpt_login('/pinned/codex', {})
+                else:
+                    with self.assertRaisesRegex(ValueError, 'ChatGPT login'):
+                        profiles.require_chatgpt_login('/pinned/codex', {})
+                self.assertEqual(run.call_args.args[0], ['/pinned/codex', 'login', 'status'])
+
     def test_personal_codex_default_is_advisory_but_worker_route_is_strict(self):
         saved = {'versions': {'codex_npm': 'codex-cli 1.2.3', 'codex_worker': 'codex-cli 1.2.3'},
                  'config': {'direct_codex_model': 'gpt-6-astra', 'worker_model': 'gpt-6-astra'}}

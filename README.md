@@ -42,6 +42,12 @@ Fable is the installed default for fresh settings. The Claude lead follows your 
 
 If Claude is signed out, both `omc` and `omc-check` report it directly: run `claude auth login` in that terminal, then retry `omc`. An existing login in a different `CLAUDE_CONFIG_DIR` does not establish authentication for the current shell. Authentication failures do not change the runtime lock.
 
+### Subscription billing controls
+
+New supervised leads pin `forceLoginMethod=claudeai`. Managed workers inspect their login before every launch, refuse API-key or missing authentication, and pin `forced_login_method=chatgpt` and the built-in OpenAI provider. Launchers remove OpenAI and Anthropic API credentials and provider overrides from their child environments, including credentials retained by tmux. Workers reject redefinitions of the built-in provider and override personal/project shell settings so they cannot inject API credentials into tool shells. Parent shells and independent SDK applications retain their credentials. `omc-check` exercises the wrapper with inert API keys and verifies that neither reaches the child.
+
+These controls prevent accidental credential inheritance and managed-worker API authentication. They do **not** isolate files, secret stores, shell startup scripts, arbitrary child programs, or an existing session. A root process can still recover keys from disk or other processes. Complete credential isolation requires a separate unprivileged account or sandbox that cannot access billable keys; intentional API applications must run outside that boundary. Subscription overage/usage credits are separate account settings and must also be disabled if the requirement is no extra spending. Past charges require provider billing records; CLI login status is not a billing audit.
+
 Ordinary Claude Code and Codex sessions do not automatically enter OMC. Existing dirty files and security settings must be preserved.
 
 ## What updates and shutdown mean for you
