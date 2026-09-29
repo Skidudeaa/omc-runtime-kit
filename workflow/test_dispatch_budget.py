@@ -59,13 +59,55 @@ class BudgetTests(unittest.TestCase):
             {"command": "/tmp/omc-pair-runtime step request --input '{}'"}}))
         self.assertFalse(cage.budget_lifecycle_command({"tool_name": "apply_patch", "tool_input": {}}))
 
-    def test_launch_count_and_fanout_are_enforced(self):
+    def test_default_allowance_needs_lead_continuation_but_fanout_stays_enforced(self):
         with self.assertRaisesRegex(ValueError, "at most 2"):
             budget.run(self.file, "reserve", team="too-many", workers=3, codex_home=self.codex)
         for team in ("one", "two", "three"):
             budget.run(self.file, "reserve", team=team, workers=1, codex_home=self.codex)
-        with self.assertRaisesRegex(ValueError, "exhausted"):
+        with self.assertRaisesRegex(ValueError, "lead continuation required"):
             budget.run(self.file, "reserve", team="four", workers=1, codex_home=self.codex)
+        budget.run(self.file, "decide", evidence="Implementation, review and fix completed",
+                   next_action="Independent re-review of the exact fixed commit", codex_home=self.codex)
+        view = budget.run(self.file, "reserve", team="four", workers=1, codex_home=self.codex)
+        self.assertEqual(len(view["launches"]), 4)
+        self.assertEqual(view["extensions"], [])
+
+    def test_repeated_fix_review_cycles_continue_without_owner_extensions(self):
+        for index in range(12):
+            team = f"phase-{index}"
+            view = budget.run(self.file, "status", codex_home=self.codex)
+            if view["continuation_required"]:
+                budget.run(self.file, "decide", evidence=f"Phase {index} produced a new regression fixture",
+                           next_action="Fix the demonstrated defect then independently re-review", codex_home=self.codex)
+            budget.run(self.file, "reserve", team=team, workers=1, codex_home=self.codex)
+            budget.run(self.file, "reserve-worker", team=team, worker="worker-1", codex_home=self.codex)
+        view = budget.run(self.file, "status", codex_home=self.codex)
+        self.assertEqual(len(view["launches"]), 12)
+        self.assertEqual(len(view["worker_attempts"]), 12)
+        self.assertEqual(view["extensions"], [])
+        self.assertEqual(view["dispatch_policy"], "lead-managed")
+
+    def test_continuation_below_explicit_ceiling_and_repeated_decisions(self):
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            budget.set_limit(self.file, limits={"teams": 8}, reason="User ceiling", codex_home=self.codex)
+        for index in range(3):
+            budget.run(self.file, "reserve", team=f"team-{index}", workers=1, codex_home=self.codex)
+        view = budget.run(self.file, "status", codex_home=self.codex)
+        self.assertTrue(view["continuation_required"])
+        self.assertEqual(view["dispatch_stop_reasons"], [])
+        for _ in range(3):
+            view = budget.run(self.file, "decide", evidence="Needs review", next_action="Review", codex_home=self.codex)
+            self.assertEqual(view["limits"]["teams"], 5)
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "cannot lower"):
+                budget.extend(self.file, limits={"teams": 7}, reason="Lower ceiling", codex_home=self.codex)
+            budget.extend(self.file, limits={"teams": 9}, reason="Owner raised ceiling", codex_home=self.codex)
+        self.assertEqual(budget.explicit_dispatch_limits(budget.load(self.file)), {"teams": 9})
+
+    def test_worker_cannot_authorize_continuation(self):
+        with mock.patch.dict(budget.os.environ, {"OMC_TEAM_WORKER": "team/worker-1"}):
+            with self.assertRaisesRegex(ValueError, "belong to the lead"):
+                budget.run(self.file, "decide", evidence="done", next_action="more", codex_home=self.codex)
 
     def test_recovery_and_scale_up_consume_worker_attempts(self):
         budget.run(self.file, "reserve", team="first", workers=2, codex_home=self.codex)
@@ -78,7 +120,7 @@ class BudgetTests(unittest.TestCase):
             budget.run(self.file, "reserve-worker", team="first", worker="worker-2", codex_home=self.codex)
         budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
         budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
-        with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
+        with self.assertRaisesRegex(ValueError, "lead continuation required"):
             budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
 
     def test_historical_host_traffic_does_not_block_a_new_project(self):
@@ -188,8 +230,39 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(after["extensions"]), 1)
         budget.run(self.file, "decide", evidence="Reviewed corrected work", next_action="Final review", codex_home=self.codex)
         budget.run(self.file, "reserve", team="fourth", workers=1, codex_home=self.codex)
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            budget.set_limit(self.file, limits={"teams": 4, "worker_launches": 5},
+                             reason="User explicitly limits this objective", codex_home=self.codex)
+        budget.run(self.file, "decide", evidence="Final review needs follow-up", next_action="Another review", codex_home=self.codex)
+        self.assertEqual(budget.snapshot(budget.load(self.file), self.codex)["explicit_dispatch_limits"],
+                         {"teams": 4, "worker_launches": 5})
         with self.assertRaisesRegex(ValueError, "exhausted"):
             budget.run(self.file, "reserve", team="fifth", workers=1, codex_home=self.codex)
+
+    def test_legacy_owner_ceiling_cannot_be_overridden_by_lead(self):
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            budget.extend(self.file, limits={"teams": 4, "worker_launches": 4},
+                          reason="Permit previously blocked re-review", codex_home=self.codex)
+        for index in range(4):
+            budget.run(self.file, "reserve", team=f"old-{index}", workers=1, codex_home=self.codex)
+            budget.run(self.file, "reserve-worker", team=f"old-{index}", worker="worker-1", codex_home=self.codex)
+        budget.run(self.file, "decide", evidence="Fourth review identified a concrete defect",
+                   next_action="Fix the defect", codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "explicit owner"):
+            budget.run(self.file, "reserve", team="fifth", workers=1, codex_home=self.codex)
+        view = budget.run(self.file, "status", codex_home=self.codex)
+        self.assertEqual(len(view["extensions"]), 1)
+        self.assertEqual(view["explicit_dispatch_limits"], {"teams": 4, "worker_launches": 4})
+
+    def test_explicit_limit_requires_owner_and_cannot_be_cleared_by_lead(self):
+        with mock.patch.dict(budget.os.environ, {"OMC_PAIR_ACTIVE": "1"}):
+            with self.assertRaisesRegex(ValueError, "owner terminal"):
+                budget.set_limit(self.file, limits={"worker_launches": 1}, reason="limit", codex_home=self.codex)
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            budget.set_limit(self.file, limits={"worker_launches": 1}, reason="User permits only one worker", codex_home=self.codex)
+        budget.run(self.file, "decide", evidence="Ready", next_action="Begin", codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "explicit owner"):
+            budget.run(self.file, "reserve", team="two-workers", workers=2, codex_home=self.codex)
 
     def test_host_extension_is_shared_expires_and_does_not_clear_review(self):
         other_path = self.root / "omc-pair-owner.json"

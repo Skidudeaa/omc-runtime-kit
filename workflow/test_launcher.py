@@ -47,6 +47,18 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(extend.call_args.kwargs, {'limits': {'teams': 4, 'raw_tokens': 8_000_000},
                                                        'reason': 'One final review'})
 
+    def test_explicit_budget_limit_requires_exact_session_and_forwards_limits(self):
+        import contextlib
+        import io
+        with self.assertRaisesRegex(ValueError, '--session'):
+            launcher.budget_command(['limit', '--teams', '2', '--reason', 'User limit'])
+        with mock.patch.object(launcher.dispatch_budget, 'set_limit', return_value={}) as limit, contextlib.redirect_stdout(io.StringIO()):
+            launcher.budget_command(['limit', '--session', 'omc-pair-test', '--teams', '2',
+                                    '--worker-launches', '3', '--reason', 'User limit'])
+            self.assertEqual(limit.call_args.args, (launcher.STATE / 'budgets/omc-pair-test.json',))
+            self.assertEqual(limit.call_args.kwargs, {'limits': {'teams': 2, 'worker_launches': 3},
+                                                      'reason': 'User limit'})
+
     def test_review_worktree_can_stage_but_cannot_activate_as_canonical(self):
         from types import SimpleNamespace
         for stage_only in (True, False):

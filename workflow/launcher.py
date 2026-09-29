@@ -366,8 +366,8 @@ def budget_command(args: list[str]) -> int:
     import argparse
     import re
     parser = argparse.ArgumentParser(prog="omc budget")
-    parser.add_argument("operation", nargs="?", choices=("status", "decide", "extend"), default="status")
-    parser.add_argument("--session", help="exact session name; required for owner extensions")
+    parser.add_argument("operation", nargs="?", choices=("status", "decide", "extend", "limit"), default="status")
+    parser.add_argument("--session", help="exact session name; required for owner limit changes")
     parser.add_argument("--evidence", default="")
     parser.add_argument("--next-action", default="")
     parser.add_argument("--reason", default="")
@@ -377,10 +377,10 @@ def budget_command(args: list[str]) -> int:
     limits = {key: getattr(parsed, key) for key in
               ("teams", "worker_launches", "raw_tokens", "host_raw_tokens")
               if getattr(parsed, key) is not None}
-    if parsed.operation != "extend" and (limits or parsed.reason):
-        raise ValueError("new limits and reason require budget extend")
-    if parsed.operation == "extend" and not parsed.session:
-        raise ValueError("budget extend requires --session NAME")
+    if parsed.operation not in {"extend", "limit"} and (limits or parsed.reason):
+        raise ValueError("new limits and reason require budget extend or limit")
+    if parsed.operation in {"extend", "limit"} and not parsed.session:
+        raise ValueError(f"budget {parsed.operation} requires --session NAME")
     if parsed.session:
         if not re.fullmatch(r"omc-pair-[A-Za-z0-9_-]+", parsed.session):
             raise ValueError("invalid budget session name")
@@ -397,6 +397,8 @@ def budget_command(args: list[str]) -> int:
             raise ValueError(f"No supervised OMC budget for {Path.cwd()}")
     if parsed.operation == "extend":
         view = dispatch_budget.extend(path, limits=limits, reason=parsed.reason)
+    elif parsed.operation == "limit":
+        view = dispatch_budget.set_limit(path, limits=limits, reason=parsed.reason)
     else:
         view = dispatch_budget.run(path, parsed.operation, evidence=parsed.evidence, next_action=parsed.next_action)
     print(json.dumps(view, indent=2))
@@ -413,8 +415,9 @@ def main() -> int:
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
-                  "omc budget decide --evidence TEXT --next-action TEXT — record the lead's direction at a review hold.\n"
-                  "omc budget extend --session NAME --teams N --worker-launches N --raw-tokens N --reason TEXT — owner-approved absolute ceilings; run outside OMC.\n"
+                  "omc budget decide --evidence TEXT --next-action TEXT — lead authorizes the next phase within the same objective.\n"
+                  "omc budget limit --session NAME --teams N --worker-launches N --reason TEXT — set explicit user ceilings outside OMC.\n"
+                  "omc budget extend --session NAME --teams N --worker-launches N --reason TEXT — owner raises explicit ceilings.\n"
                   "omc --check — verify the runtime without launching.\n"
                   "omc team status/shutdown ...; omc step ... — supervised inspection and recovery.\n"
                   "omc --legacy [args] — explicit unsupervised fallback.\n"

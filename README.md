@@ -92,18 +92,25 @@ Standalone Claude Code and Codex sessions can run in the same repository as OMC.
 
 `omc --budget` reports raw worker traffic, cached input, model responses, and remaining team/worker launches. Raw traffic includes cached input and guardian responses; it does not measure the account's weighted weekly allowance. Token totals are **advisory**. The historical 5M session and 20M host thresholds appear in `advisory_reasons`, but never stop work or prevent a new project from launching. `token_policy` reports `advisory`; `hard_limit_reached` remains false and `stop_reasons` remains empty for raw traffic.
 
-Dispatch limits remain 3 teams, 4 worker launches, 2 workers per team, and 3 launch attempts per team. A launch is a worker process start, not one model response. Each additional million session raw tokens still requires the lead to inspect progress and record `omc budget decide --evidence TEXT --next-action TEXT`. The lead clears this review without owner approval. Host traffic from other projects cannot create this review hold.
-
-An owner can authorize more launch capacity on the existing session from a terminal outside OMC:
+The lead manages continuation within the user's objective. Sessions begin with an allowance of 3 teams and 4 worker process starts. Before exhausting that allowance, the lead inspects artifacts and remaining work, then records:
 
 ```sh
-omc budget status --session omc-pair-EXACT-SESSION
-omc budget extend --session omc-pair-EXACT-SESSION \
-  --teams 4 --worker-launches 5 \
-  --reason "Approve one final review of the corrected implementation"
+omc budget decide --evidence "Review found a reproducible defect" \
+  --next-action "Fix the defect and obtain independent re-review"
 ```
 
-Numbers are new absolute ceilings. Omitted ceilings stay unchanged. Legacy `--raw-tokens` and `--host-raw-tokens` options adjust advisory thresholds only; they are unnecessary to continue work. Extensions retain usage, launch counts, and outstanding lead reviews. Leads and workers must not strip their managed environment or reset/relaunch a session to evade launch limits.
+Each decision permits up to 2 more teams and 2 more worker starts beyond the counts already consumed. Repeating a decision without launching work does not accumulate capacity. These default allowances require no owner approval. Each additional million session raw tokens also requires a lead decision. Worker fanout remains at most 2 per team, with at most 3 startup attempts per team; repeated startup failures need diagnosis. Independent review and integration requirements are unchanged.
+
+Ask the user only about an explicit limit or a scope change. Record an explicit user ceiling from an owner terminal outside OMC:
+
+```sh
+omc budget limit --session omc-pair-EXACT-SESSION \
+  --teams 4 --worker-launches 5 --reason "User capped this objective"
+```
+
+These are absolute ceilings, enforced even after a lead decision. Omitted dimensions keep their existing policy. `omc budget extend` raises owner-set ceilings with the same flags and requires owner authorization. Legacy owner extensions retain their original absolute-ceiling meaning; this update does not silently discard previous user limits. Raw-token flags on `extend` adjust advisory thresholds only.
+
+Status reports `dispatch_policy: lead-managed`, `continuation_required`, `explicit_dispatch_limits`, and `dispatch_stop_reasons`. Exhausted dispatch capacity prevents new starts; it does not stop an already running worker. Decisions and limit changes retain all usage, launches and review history. Never reset counters, strip managed environment variables, or replace a session to evade a user limit.
 
 The scanner deduplicates response IDs, handles local-date log folders, and counts host traffic by response timestamp. Status is read-only. The monitor sends one review notice per unchanged hold, retains deduplication across restarts, and avoids completed, idle, or blocked workers. Token totals never generate a stop notice under the advisory policy.
 

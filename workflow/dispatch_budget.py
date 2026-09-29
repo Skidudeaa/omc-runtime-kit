@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Durable dispatch limits and advisory raw Codex traffic for one B session.
+"""Lead-managed dispatch continuation and advisory raw Codex traffic.
 
 The account's weekly meter is not exposed in session records. This counts only
 Codex token_usage_record entries from workers launched by this B session.
@@ -22,6 +22,9 @@ MAX_WORKERS_TOTAL = 4
 MAX_WORKERS_PER_TEAM = 2
 MAX_WORKER_ATTEMPTS_PER_TEAM = 3
 TOKEN_POLICY = "advisory"
+DISPATCH_POLICY = "lead-managed"
+CONTINUATION_TEAMS = 2
+CONTINUATION_WORKERS = 2
 
 
 def utcnow() -> datetime:
@@ -82,7 +85,49 @@ def session_limits(state: dict) -> dict:
     for extension in state.get("extensions", []):
         for key in limits:
             limits[key] = max(limits[key], extension["limits"].get(key, limits[key]))
+    for review in state.get("reviews", []):
+        allowance = review.get("dispatch_allowance", {})
+        for key in ("teams", "worker_launches"):
+            limits[key] = max(limits[key], allowance.get(key, 0))
+    # Preserve explicit user ceilings, including legacy owner extensions.
+    for key, ceiling in explicit_dispatch_limits(state).items():
+        limits[key] = min(limits[key], ceiling)
     return limits
+
+
+def explicit_dispatch_limits(state: dict) -> dict:
+    limits = {}
+    # Older releases called owner extensions absolute ceilings. Preserve that
+    # contract; a lead decision cannot silently reinterpret a prior user budget.
+    for extension in state.get("extensions", []):
+        for key in ("teams", "worker_launches"):
+            if key in extension["limits"]:
+                limits[key] = max(limits.get(key, 0), extension["limits"][key])
+    limits.update(state.get("hard_dispatch_limits", {}))
+    return limits
+
+
+def set_limit(path: Path, *, limits: dict, reason: str, codex_home: Path | None = None) -> dict:
+    """Record a real user-imposed ceiling, separately from default allowances."""
+    if os.environ.get("OMC_PAIR_ACTIVE") == "1" or os.environ.get("OMC_TEAM_WORKER"):
+        raise ValueError("explicit limits must be set from an owner terminal outside OMC")
+    if not reason.strip() or not limits or set(limits) - {"teams", "worker_launches"} or \
+            any(type(value) is not int or value <= 0 for value in limits.values()):
+        raise ValueError("explicit limits need positive teams/worker-launches and a reason")
+    if path.is_symlink():
+        raise ValueError("budget path must not be a symlink")
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load(path)
+        used = {"teams": len(state["launches"]), "worker_launches": len(state["worker_attempts"])}
+        if any(value < used[key] for key, value in limits.items()):
+            raise ValueError("explicit limit cannot be below already-consumed launches")
+        state.setdefault("hard_dispatch_limits", {}).update(limits)
+        state.setdefault("limit_changes", []).append({"at": utcnow().isoformat(), "limits": limits,
+                                                      "reason": reason.strip()})
+        atomic_write(path, state)
+        path.with_suffix(".status.json").unlink(missing_ok=True)
+        return snapshot(state, codex_home)
 
 
 def budget_states(state: dict) -> list[dict]:
@@ -199,6 +244,11 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
                 host_limit = max(host_limit, extension["limits"].get("host_raw_tokens", host_limit))
     launches = state["launches"]
     attempts = state["worker_attempts"]
+    explicit = explicit_dispatch_limits(state)
+    dispatch_stops = [key for key, used in (("teams", len(launches)), ("worker_launches", len(attempts)))
+                      if key in explicit and used >= explicit[key]]
+    continuation = [key for key, used in (("teams", len(launches)), ("worker_launches", len(attempts)))
+                    if used >= limits[key] and used < explicit.get(key, float("inf"))]
     reviewed_through = max((r["raw_tokens"] for r in state["reviews"]), default=0)
     pending_review = spent["raw_tokens"] - reviewed_through >= REVIEW_EVERY_TOKENS
     # Raw traffic includes cached input and cannot stand in for provider quota.
@@ -218,6 +268,9 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
             "team_launches_remaining": max(0, limits["teams"] - len(launches)),
             "worker_launches_remaining": max(0, limits["worker_launches"] - len(attempts)),
             "lead_review_required": pending_review, "hard_limit_reached": False,
+            "dispatch_policy": DISPATCH_POLICY, "explicit_dispatch_limits": explicit,
+            "dispatch_stop_reasons": dispatch_stops,
+            "continuation_required": bool(continuation), "continuation_reasons": continuation,
             "token_policy": TOKEN_POLICY, "advisory_reasons": advisories,
             "stop_reasons": [],
             "reviewed_through_raw_tokens": reviewed_through,
@@ -244,13 +297,17 @@ def extend(path: Path, *, limits: dict, reason: str, codex_home: Path | None = N
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = load(path)
         before = snapshot(state, codex_home)
-        if any(value < before["limits"][key] for key, value in limits.items()):
+        if any(value < max(before["limits"][key], before["explicit_dispatch_limits"].get(key, 0))
+               for key, value in limits.items()):
             raise ValueError("extension cannot lower a limit")
         if all(value == before["limits"][key] for key, value in limits.items()):
             raise ValueError("extension must raise at least one limit")
         state.setdefault("extensions", []).append({"at": utcnow().isoformat(), "limits": limits,
             "reason": reason.strip(), "raw_tokens_at_approval": before["raw_tokens"],
             "host_raw_tokens_at_approval": before["host_seven_day_raw_tokens"]})
+        for key in explicit_dispatch_limits(state):
+            if key in limits:
+                state.setdefault("hard_dispatch_limits", {})[key] = limits[key]
         atomic_write(path, state)
         # Invalidate the hook cache; a grant does not acknowledge a lead review.
         path.with_suffix(".status.json").unlink(missing_ok=True)
@@ -274,11 +331,12 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
                 raise ValueError(f"dispatch budget permits at most {MAX_WORKERS_PER_TEAM} workers per team")
             if any(x["team"] == team for x in state["launches"]):
                 raise ValueError("team already reserved in this B session")
-            if view["hard_limit_reached"] or view["team_launches_remaining"] < 1 \
-                    or view["worker_launches_remaining"] < workers:
-                raise ValueError(f"OMC dispatch budget exhausted; teams remaining={view['team_launches_remaining']}, "
-                                 f"worker launches remaining={view['worker_launches_remaining']}, "
-                                 f"token stops={view['stop_reasons']}; inspect with `omc --budget`")
+            explicit = view["explicit_dispatch_limits"]
+            if len(state["launches"]) + 1 > explicit.get("teams", float('inf')) or \
+                    len(state["worker_attempts"]) + workers > explicit.get("worker_launches", float('inf')):
+                raise ValueError("OMC explicit owner dispatch limit exhausted; an owner extension is required")
+            if view["team_launches_remaining"] < 1 or view["worker_launches_remaining"] < workers:
+                raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action. Default launch allowances do not require owner approval.")
             if view["lead_review_required"]:
                 raise ValueError("OMC lead review required before another launch; use `omc budget decide` with evidence and next action")
             state["launches"].append({"team": team, "workers": workers,
@@ -291,9 +349,12 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
             names = {x["worker"] for x in state["worker_attempts"] if x["team"] == team}
             if worker not in names and len(names) >= MAX_WORKERS_PER_TEAM:
                 raise ValueError("OMC team worker fanout budget exhausted")
-            if view["hard_limit_reached"] or view["worker_launches_remaining"] < 1 \
-                    or sum(x["team"] == team for x in state["worker_attempts"]) >= MAX_WORKER_ATTEMPTS_PER_TEAM:
-                raise ValueError("OMC worker launch budget exhausted; preserve current team state")
+            if len(state["worker_attempts"]) >= view["explicit_dispatch_limits"].get("worker_launches", float('inf')):
+                raise ValueError("OMC explicit owner worker limit exhausted; an owner extension is required")
+            if sum(x["team"] == team for x in state["worker_attempts"]) >= MAX_WORKER_ATTEMPTS_PER_TEAM:
+                raise ValueError("OMC worker launch budget exhausted for this team's startup attempts; preserve current team state and diagnose the startup failure")
+            if view["worker_launches_remaining"] < 1:
+                raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action")
             if view["lead_review_required"]:
                 raise ValueError("OMC lead review required before another worker launch")
             state["worker_attempts"].append({"team": team, "worker": worker,
@@ -301,10 +362,15 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
             atomic_write(path, state)
             view = snapshot(state, codex_home)
         elif operation == "decide":
+            if os.environ.get("OMC_TEAM_WORKER"):
+                raise ValueError("budget continuation decisions belong to the lead, not a worker")
             if not evidence.strip() or not next_action.strip():
                 raise ValueError("lead review needs evidence and next action")
             state["reviews"].append({"at": utcnow().isoformat(), "raw_tokens": view["raw_tokens"],
-                                     "evidence": evidence.strip(), "next_action": next_action.strip()})
+                                     "evidence": evidence.strip(), "next_action": next_action.strip(),
+                                     "dispatch_allowance": {
+                                         "teams": len(state["launches"]) + CONTINUATION_TEAMS,
+                                         "worker_launches": len(state["worker_attempts"]) + CONTINUATION_WORKERS}})
             atomic_write(path, state)
             view = snapshot(state, codex_home)
         elif operation != "status":
