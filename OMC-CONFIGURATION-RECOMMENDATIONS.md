@@ -18,7 +18,7 @@ The coordinator shrank from 3,226 to 903 words (72%); global OMC instructions fr
 
 | Situation | Lead | Builder | Reviewer | Effort |
 | --- | --- | --- | --- | --- |
-| Normal serious SWE | Fable 5.1 | Astra | Astra in a separate context | high builder, xhigh review |
+| Your chosen everyday setup (September 30) | Fable 5.1 | Astra | 6.1 Sol | high builder, xhigh review |
 | Cross-model implementation/review | Fable 5.1 | 6.1 Sol | Astra | high builder, xhigh review |
 | Difficult redesign or elusive failure | Fable 5.1 | Astra | Sol for a different model perspective, or Astra if it best understands the domain | xhigh builder and review |
 | A deliberate change of lead | Opus 5.5 | Astra or Sol | Independent Codex reviewer | same effort choices |
@@ -28,8 +28,8 @@ Keep Fable as your usual lead because that is your stated preference. Rotate Opu
 For the hardest work, start with sufficient depth rather than forcing a cheap first failure. The standard default is high; use deep-first/xhigh when the task warrants sustained reasoning. Do not use maximal effort indiscriminately for reading logs, moving files or routine checks. Time spent thinking is useful only when it improves the result. Keep medium-first available for a deliberate efficiency comparison, not as the capability default.
 
 ```sh
-# Usual lead, serious SWE, default high builder effort
-omc --model 'claude-fable-5-1[1m]' "<outcome>"
+# Your chosen setup: Fable lead, Astra high implementation, Sol xhigh review
+omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy high-first --review-model sol "<outcome>"
 
 # Sol builds; Astra independently reviews
 omc --model 'claude-fable-5-1[1m]' --worker-model sol --review-model astra "<outcome>"
@@ -63,6 +63,8 @@ Useful task brief:
 No mandatory list of ten hypotheses, design document, debate or benchmark precedes every task. Those are tools for a material uncertainty, not a tax on implementation.
 
 ## Highest-value next structural work
+
+Continue from the [next-adaptations handoff](HANDOFF-NEXT-ADAPTATIONS.md), which separates proposed work from currently implemented behavior.
 
 The remaining constraint is that the supervised gate natively accepts repository-only implementation with pre-registered mechanical acceptance, plus read-only review. Open-ended diagnosis, design exploration, external-service experiments and hardware acceptance fit poorly. Broader architectural ambition will benefit more from a first-class experiment assignment than from more prompt adjectives: record the question, raw evidence, observable result and explicit effect boundary without pretending every investigation ends in a passing prewritten assertion. Keep final implementation and delivery proof separate. This audit does not add that new lifecycle kind.
 

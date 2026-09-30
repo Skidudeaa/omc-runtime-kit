@@ -2,7 +2,7 @@
 
 OMC now carries Redline's working charter, fixed falsifiers and early anti-tamper feedback in its existing supervised workflow. There is one launcher, work ID, revision stream, attempt budget, acceptance proof and completion transition. The user still runs `omc` in the project they want to work on.
 
-Implementation commits: `4ec5acb` and `9385b65`. Original user-supplied files in the canonical Mac checkout's `redline/` directory were preserved and were not installed, rewritten or committed as part of the integration. [The review and decisions](REDLINE-INTEGRATION-2026-09-20.md) explain why the standalone installer was not reused unchanged. [The README](README.md#how-redline-fits) is the everyday explanation; [the protocol](workflow/STEP_PROTOCOL.md) gives exact command schemas.
+Implementation commits: `4ec5acb` and `9385b65`. Original user-supplied files in the canonical Mac checkout's `redline/` directory were preserved and were not installed, rewritten or committed as part of the integration. [The review and decisions](REDLINE-INTEGRATION-2026-09-20.md) explain why the standalone installer was not reused unchanged. [The operations guide](OPERATIONS.md#how-redline-fits) is the technical explanation; [the protocol](workflow/STEP_PROTOCOL.md) gives exact command schemas.
 
 ## What changed
 
