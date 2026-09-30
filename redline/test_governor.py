@@ -176,11 +176,14 @@ with tempfile.TemporaryDirectory() as t:
         os.environ["HOME"] = old or ""
 
 os.environ["ANTHROPIC_API_KEY"] = "sk-test"
+os.environ["OPENAI_API_KEY"] = "inert-fixture"
+os.environ["CODEX_API_KEY"] = "inert-fixture"
+os.environ["ANTHROPIC_AUTH_TOKEN"] = "inert-fixture"
 os.environ["GOV_USD_MAX"] = "999"
 _env = nr.session_base_env()
-check("sessions never inherit ANTHROPIC_API_KEY (bill the subscription) or stray GOV_*",
-      "ANTHROPIC_API_KEY" not in _env and "GOV_USD_MAX" not in _env)
-del os.environ["ANTHROPIC_API_KEY"], os.environ["GOV_USD_MAX"]
+check("sessions never inherit API credentials or stray GOV_*",
+      not any(k in _env for k in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GOV_USD_MAX"]))
+del os.environ["ANTHROPIC_API_KEY"], os.environ["OPENAI_API_KEY"], os.environ["CODEX_API_KEY"], os.environ["ANTHROPIC_AUTH_TOKEN"], os.environ["GOV_USD_MAX"]
 
 # ---------------- harness: process control ----------------
 

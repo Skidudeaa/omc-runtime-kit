@@ -49,6 +49,7 @@ sys.path.insert(0, str(HERE))
 import governor_hook as gh  # noqa: E402  (shared meter)
 
 HOOK_CMD = f"python3 {HERE / 'governor_hook.py'}"
+SUBSCRIPTION_GUARD_CMD = f"python3 {HERE.parent / 'workflow/subscription_guard.py'}"
 FIX_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"
 CURRENT: dict[str, Any] = {"proc": None, "stop": None}
 DRY_LAB_STATUSES = {"failed", "invalid"}
@@ -238,10 +239,10 @@ def cleanup_session_state(state_dir: str, sid: str) -> None:
 
 
 def session_base_env() -> dict[str, str]:
-    """Environment for a governed claude session: no inherited GOV_* settings, and no ANTHROPIC_API_KEY.
-    Claude Code prefers that key over the claude.ai OAuth login, so a `night go` typed in a shell that
-    exports it would silently bill the pay-per-token API instead of the subscription."""
-    return {k: v for k, v in os.environ.items() if not k.startswith("GOV_") and k != "ANTHROPIC_API_KEY"}
+    """No inherited provider credentials, overrides or stray Governor settings."""
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("GOV_", "OPENAI_", "ANTHROPIC_", "CLAUDE_CODE_USE_"))
+            and k not in {"CODEX_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"}}
 
 
 def governor_env(args: argparse.Namespace, run_usd: float, **yield_src: str | Path) -> dict[str, str]:
@@ -267,7 +268,10 @@ def governor_env(args: argparse.Namespace, run_usd: float, **yield_src: str | Pa
 
 
 def hook_block() -> dict[str, Any]:
-    return {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 30}]}]}
+    return {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command": HOOK_CMD, "timeout": 30}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": SUBSCRIPTION_GUARD_CMD, "timeout": 5}]},
+    ]}
 
 
 def outcome_text(state_dir: str, sid: str, rc: int, timed_out: bool, result: dict[str, Any]) -> str:
@@ -321,6 +325,7 @@ def investigate(args: argparse.Namespace, item: dict[str, str], idx: int, run_us
                      "Bash(casefile-agent *)", "Bash(casefile-agent:*)"):
             if rule not in allow:
                 allow.append(rule)
+    settings["forceLoginMethod"] = "claudeai"
     governed = Path(man["harness"]) / "claude-settings-governed.json"
     governed.write_text(json.dumps(settings, indent=2))
 
@@ -427,7 +432,7 @@ def fix(args: argparse.Namespace, item: dict[str, str], idx: int, run_usd: float
     blocks_before = cage_blocks(worktree)
     sid = str(uuid.uuid4())
     env = governor_env(args, run_usd, GOV_YIELD_GIT=worktree)
-    settings = {"hooks": hook_block(),
+    settings = {"forceLoginMethod": "claudeai", "hooks": hook_block(),
                 "permissions": {"allow": FIX_TOOLS.split(","),
                                 "deny": ["WebFetch", "WebSearch", "Agent", "mcp__*"]}}
     prompt = (item["text"] + "\n\nDefinition of done: ./scripts/tripwire.sh exits 0 and the fix is committed "
@@ -593,6 +598,7 @@ def probe(args: argparse.Namespace) -> None:
             env = session_base_env()
             env.update({"GOV_STATE_DIR": str(state), "GOV_CALLS_MAX": "0", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"})
             cmd = ["claude", "-p", "--session-id", sid, "--model", "haiku", "--strict-mcp-config",
+                   "--settings", '{"forceLoginMethod":"claudeai"}',
                    "--max-turns", "3", "--output-format", "json", *flags]
             rc, out, err, _ = run_claude(cmd, tmp, env, "Use the Read tool to read probe.txt, then reply with its contents.", 180)
             usd, _, _ = charge(str(state), sid, out)

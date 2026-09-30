@@ -21,6 +21,7 @@ from durability_fixture import FIXTURE as DURABILITY_FIXTURE
 from tripwire import run_checks
 # Shared stable provider selection, available from either a source or candidate.
 from codex_cage import select_python
+from worker_profiles import subscription_environment
 
 HOME = Path.home()
 STATE = HOME / '.local/share/omc-pair'
@@ -108,7 +109,7 @@ First orient with the worker, issue continue and require ack. Then supervise it 
 '''
     argv = [executable('claude'), *lead_permissions(), '-p', '--model', 'claude-fable-5-1[1m]', '--effort', 'high',
             '--output-format', 'stream-json', '--verbose', '--max-turns', '70',
-            '--settings', json.dumps({'hooks': {'PreToolUse': [{'matcher':'Bash|Edit|Write|MultiEdit|NotebookEdit',
+            '--settings', json.dumps({'forceLoginMethod': 'claudeai', 'hooks': {'PreToolUse': [{'matcher':'Bash|Edit|Write|MultiEdit|NotebookEdit',
                 'hooks':[{'type':'command','command':shlex.join([select_python(), str(candidate / 'cage.py')]),'timeout':10}]}]}}),
             '--append-system-prompt', (candidate / 'coordinator.txt').read_text(),
             '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
@@ -122,7 +123,7 @@ First orient with the worker, issue continue and require ack. Then supervise it 
                    OMC_CAGE_LEDGER_INDEX=str(folder / 'cage-ledgers.jsonl'),
                    SHELL='/bin/bash', PATH=str(HOME / '.local/bin') + os.pathsep + os.environ['PATH'])
         env.pop('CLAUDECODE', None)
-        env.pop('ANTHROPIC_API_KEY', None)
+        env = subscription_environment(env)
         process = subprocess.Popen(argv, cwd=spec['workspace'], env=env, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True)
         session = command(['tmux','display-message','-p','-t',os.environ['TMUX_PANE'],'#{session_name}']).stdout.strip()
         payload = prompt

@@ -251,6 +251,8 @@ class LauncherTests(unittest.TestCase):
                     argv = shlex.split(launch_file.read_text().partition("\n")[2])
                     self.assertEqual(argv[argv.index("--model") + 1], "opus[1m]")
                     self.assertEqual(json.loads(argv[argv.index("--settings") + 1])["forceLoginMethod"], "claudeai")
+                    self.assertIn("--strict-mcp-config", argv)
+                    self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": {}})
                     self.assertEqual(launch_file.stat().st_mode & 0o777, 0o700)
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")

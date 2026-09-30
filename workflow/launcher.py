@@ -336,6 +336,9 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
         str(CLAUDE), *lead_permissions(), "--model", lead_model, "--effort", "high",
+        # MCP bootstrap commands can source credentials after env scrubbing.
+        # OMC uses its native CLI and subscription-backed built-in lead tools.
+        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
         "--settings", json.dumps({"forceLoginMethod": "claudeai", "hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
             "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
         "--append-system-prompt", instructions, *([" ".join(args)] if args else []),

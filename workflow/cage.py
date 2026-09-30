@@ -18,6 +18,7 @@ from datetime import datetime
 
 import tripwire
 import dispatch_budget
+from subscription_guard import refusal as subscription_refusal
 
 
 WRITE_TOOLS = {'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'}
@@ -82,6 +83,9 @@ def targets(tool, payload):
 
 
 def evaluate(data, steps, runtime, worker=False, journal_paths=()):
+    subscription_reason = subscription_refusal(data)
+    if subscription_reason:
+        return deny(subscription_reason)
     tool, payload = data.get('tool_name'), data.get('tool_input') or {}
     if not isinstance(payload, dict):
         return deny('unrecognized tool input; preserve the contract and inspect the call')
