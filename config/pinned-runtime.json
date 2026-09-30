@@ -73,6 +73,7 @@
     "worker_effort_default": "high",
     "worker_model": "gpt-6-astra",
     "worker_profile_efforts": {
+      "omc-deep": "xhigh",
       "omc-pair": "medium",
       "omc-review": "xhigh",
       "omc-routine": "high",
@@ -137,6 +138,7 @@
     "process_helper_sha256": "bf520a9e701acef44c1a485e5aad7a21e28d5452ed8bead86d3e7ca3a9cd659d",
     "worker_profile_helper_sha256": "247bcc4ec326a9c465f60f374bc4170039825861741c1295e6d96cbbd96dcfb2",
     "worker_profiles_sha256": {
+      "omc-deep": "8d854ae41f2a1fdf54bb68b02df75214debdb6de0e86e59ef1c3af87b52feeb4",
       "omc-pair": "ac184b90ecc3e60b18b20439b0678a2d8cec2b9ca9e310df950a263d11e7e748",
       "omc-review": "f79b3886e2ab1fb88dacdb740809e703aa8bf21f35600868eda6509f25ea7a00",
       "omc-routine": "726c3b143a713cf68316913a67879b83d6452372b9c24edc08cbbfb1bea10602",

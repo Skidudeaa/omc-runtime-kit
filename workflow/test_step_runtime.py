@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pair_runtime import GateError, Ledger, Native, process_identity
+from pair_runtime import GateError, Ledger, Native, PROFILES, process_identity
 from process_observer import observe
 
 
@@ -35,7 +35,7 @@ class FakeNative:
         return {}
 
     def process(self, b):
-        return {'pid': 123, 'started': 'fixture', 'effort': 'medium' if b['profile'] == 'omc-pair' else 'high'}
+        return {'pid': 123, 'started': 'fixture', 'effort': PROFILES[b['profile']]}
 
     def stopped(self, process):
         return self.dead
@@ -273,6 +273,31 @@ class StepTests(unittest.TestCase):
                 self.ledger.execute('ack', {'work_id': 'fix-answer', 'revision': s['revision'], 'decision_id': s['decision']['id']})
         with self.assertRaisesRegex(GateError, 'duplicate'):
             self.ack()
+
+    def test_deep_implementation_claim_needs_no_exception(self):
+        self.call('bind', team='deep', task='1', worker='worker-1', profile='omc-deep', workspace=str(self.repo))
+        claimed = self.call('claim', as_worker=True, expected_version=1)
+        self.assertEqual(claimed['process']['effort'], 'xhigh')
+        self.assertEqual(claimed['phase'], 'claimed')
+        self.assertIsNone(claimed['binding']['exception_reason'])
+
+    def test_high_to_deep_escalation_preserves_failure_and_attempts(self):
+        self.call('bind', team='high', task='1', worker='worker-1', profile='omc-routine', workspace=str(self.repo))
+        self.call('claim', as_worker=True, expected_version=1)
+        failed = self.call('fail', as_worker=True, failure_class='reasoning', evidence='counterexample defeats current algorithm')
+        retry = self.call('bind', team='deep', task='1', worker='worker-1', profile='omc-deep', workspace=str(self.repo), recovery='baseline unchanged')
+        self.assertEqual(retry['attempt'], 2)
+        self.assertEqual(retry['history'][0]['failure'], failed['failure'])
+        self.assertEqual(self.call('claim', as_worker=True, expected_version=1)['process']['effort'], 'xhigh')
+
+    def test_environment_failure_is_not_fixed_by_more_effort(self):
+        self.call('bind', team='high', task='1', worker='worker-1', profile='omc-routine', workspace=str(self.repo))
+        self.call('claim', as_worker=True, expected_version=1)
+        self.call('fail', as_worker=True, failure_class='environment', evidence='dependency missing')
+        with self.assertRaisesRegex(GateError, 'only reasoning failures'):
+            self.call('bind', team='deep', task='1', worker='worker-1', profile='omc-deep', workspace=str(self.repo), recovery='baseline unchanged')
+        with self.assertRaisesRegex(GateError, 'profile must match'):
+            self.call('bind', team='review', task='1', worker='worker-1', profile='omc-review', workspace=str(self.repo), recovery='baseline unchanged')
 
     def test_retry_budget_survives_team_replacement(self):
         self.claimed()

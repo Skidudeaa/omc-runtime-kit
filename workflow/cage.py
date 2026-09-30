@@ -67,8 +67,6 @@ def budget_limit_state() -> str | None:
         view = dispatch_budget.snapshot(dispatch_budget.load(path))
     if view['hard_limit_reached']:
         return 'hard'
-    if view['lead_review_required']:
-        return 'review'
     return None
 
 

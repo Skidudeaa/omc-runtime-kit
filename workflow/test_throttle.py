@@ -200,7 +200,7 @@ class ThrottleTests(unittest.TestCase):
                 "raw_tokens": 5_100_000, "max_raw_tokens": 5_000_000,
                 "host_seven_day_raw_tokens": 5_100_000, "max_host_seven_day_raw_tokens": 20_000_000,
                 "stop_reasons": ["session_raw_tokens"], "hard_limit_reached": True,
-                "lead_review_required": True, "reviewed_through_raw_tokens": 0, **changes}
+                "lead_review_due": True, "lead_review_required": False, "reviewed_through_raw_tokens": 0, **changes}
 
     def test_budget_never_wakes_completed_idle_or_blocked_workers(self):
         self.task("3", "completed", None)

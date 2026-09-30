@@ -207,7 +207,7 @@ class KitTests(unittest.TestCase):
                 (root / f"{name}.config.toml").write_text("\n".join(profiles.assignments(profiles.profile_settings(name, found))) + "\n")
             with mock.patch.object(profiles, "inventory", return_value=found), \
                  mock.patch.object(profiles, "worker_state_root", return_value=[]):
-                for name, effort in {"omc-worker": "high", "omc-pair": "medium", "omc-routine": "high", "omc-review": "xhigh"}.items():
+                for name, effort in {"omc-worker": "high", "omc-pair": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh"}.items():
                     env = {"PATH": "/usr/bin", "OMC_CODEX_WORKER_PROFILE": name}
                     argv, _ = profiles.launch_args(root, root, env, ["--version"])
                     self.assertIn(f'model_reasoning_effort="{effort}"', argv)

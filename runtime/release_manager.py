@@ -29,7 +29,7 @@ from uuid import uuid4
 
 
 JsonObject = dict[str, Any]
-PROFILE_NAMES = ("omc-worker", "omc-routine", "omc-review", "omc-pair")
+PROFILE_NAMES = ("omc-worker", "omc-routine", "omc-deep", "omc-review", "omc-pair")
 IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 

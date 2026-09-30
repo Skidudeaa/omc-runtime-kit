@@ -317,12 +317,12 @@ def budget_findings(team_root: Path, budget: dict) -> list[Finding]:
     if not unfinished:
         return []
     hard = budget["hard_limit_reached"]
-    if not hard and not budget["lead_review_required"]:
+    if not hard and not budget.get("lead_review_due", budget.get("lead_review_required", False)):
         return []
     kind = "budget_stop" if hard else "budget_review"
     episode = (json.dumps(budget["limits"], sort_keys=True) if hard
                else str(budget["reviewed_through_raw_tokens"]))
-    # A lead shared by multiple teams receives only one notice for this hold.
+    # A lead shared by multiple teams receives only one notice for this episode.
     key = f"{kind}:{budget['session']}:{episode}"
     detail = {k: budget[k] for k in ("raw_tokens", "max_raw_tokens", "host_seven_day_raw_tokens",
                                     "max_host_seven_day_raw_tokens", "stop_reasons")}
@@ -397,9 +397,10 @@ def render(finding: Finding) -> str:
                     "The lead's assumptions are as disposable as the worker's. Discard an irrelevant observation. "
                     "Any direction change uses the existing native decision path; this message grants no authority."})
     elif finding.kind == "budget_review":
-        text = ("OMC worker traffic crossed another million raw tokens. Inspect artifacts and repeated attempts, "
-                "then record `omc budget decide` with evidence and the next action before any further dispatch. "
-                "This is not the account's weighted weekly allowance.")
+        text = ("OMC worker traffic crossed another million raw tokens. At the next meaningful decision, inspect "
+                "artifacts and repeated attempts and record `omc budget decide` with evidence and the next action. "
+                "This notice is advisory: useful work and dispatch may continue without acknowledgement. "
+                "Raw traffic does not measure the account's weighted weekly allowance.")
     elif finding.kind == "budget_stop":
         text = ("The session or host reached its hard raw-token budget. At the next safe boundary, "
                 "checkpoint and pause the worker through the native step lifecycle. Do not launch or continue implementation. "

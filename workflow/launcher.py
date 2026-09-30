@@ -202,9 +202,9 @@ def inspect_shared_runtime(lead_model_override: str | None = None) -> dict:
             # Only forward the checker's sanitized diagnostics, never raw stderr.
             raise ValueError("Shared runtime check failed:\n" + "\n".join(failures))
         raise ValueError("Shared worker runtime check failed; run `omc-check` in this terminal.")
-    expected = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
+    expected = profiles.PROFILES
     if facts.get("ok") is not True or facts.get("lock_values", {}).get("config", {}).get("worker_profile_efforts") != expected:
-        raise ValueError("Installed runtime lacks verified medium/high profiles; activate the kit before launching the effort trial.")
+        raise ValueError("Installed runtime lacks verified worker profiles; activate the kit before launching.")
     model = facts.get("lock_values", {}).get("config", {}).get("lead_model")
     if not isinstance(model, str) or not model or any(char.isspace() for char in model):
         raise ValueError("Shared runtime check did not resolve a valid Claude lead model.")
@@ -263,11 +263,16 @@ def worker_model_selection(value: str) -> str:
     return model
 
 
-def worker_routing(model: str, facts: dict) -> dict[str, str]:
+WORKER_POLICIES = {"medium-first": "omc-pair", "high-first": "omc-routine", "deep-first": "omc-deep"}
+REVIEW_ROLES = {"critic", "code-reviewer", "security-reviewer"}
+
+
+def worker_routing(model: str, facts: dict, review_model: str | None = None) -> dict[str, str]:
     """Use native role overrides so persisted worker descriptors match the actual CLI model."""
     worker_model_selection(model)
+    review_model = worker_model_selection(review_model or model)
     roles = facts["lock_values"]["config"]["roles"]
-    overrides = {role: {"provider": "codex", "model": model}
+    overrides = {role: {"provider": "codex", "model": review_model if role in REVIEW_ROLES else model}
                  for role in roles if role != "orchestrator"}
     return {"OMC_TEAM_ROLE_OVERRIDES": json.dumps(overrides, separators=(",", ":")),
             "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL": model, "OMC_CODEX_DEFAULT_MODEL": model}
@@ -281,10 +286,10 @@ def inspect_worker_model(model: str, facts: dict, env: dict[str, str]) -> None:
         profiles.require_model_available(real, env, model)
 
 
-def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_override: str | None = None,
-             worker_model_override: str | None = None) -> int:
-    if worker_policy not in {"medium-first", "high-first"}:
-        raise ValueError("Worker policy must be medium-first or high-first")
+def launch_b(args: list[str], worker_policy: str = "high-first", lead_model_override: str | None = None,
+             worker_model_override: str | None = None, review_model_override: str | None = None) -> int:
+    if worker_policy not in WORKER_POLICIES:
+        raise ValueError("Worker policy must be medium-first, high-first, or deep-first")
     # B supports a new interactive session and optional initial text, not arbitrary
     # Claude flags that could alter the experiment or resume the A work item.
     if any(arg.startswith("-") for arg in args):
@@ -301,21 +306,21 @@ def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_ov
         existing = live_pair_sessions(snapshot)
         if existing:
             # A B session is already running: rejoin it rather than starting a second one.
-            if args or worker_policy != "medium-first" or lead_model_override or worker_model_override:
+            if args or worker_policy != "high-first" or lead_model_override or worker_model_override or review_model_override:
                 raise ValueError(f"B session {existing[0]} is already running; attach without a task or model selection to continue it.")
             if len(existing) > 1:
                 raise ValueError("Multiple B sessions exist: " + ", ".join(existing) + ". Attach to one with tmux attach -t <name>.")
             print(f"Reattaching to running B session {existing[0]} (Ctrl-b d to detach).", file=sys.stderr)
             name = existing[0]
         else:
-            name = start_b(args, snapshot, scope, child_env, worker_policy, lead_model_override, worker_model_override)
+            name = start_b(args, snapshot, scope, child_env, worker_policy, lead_model_override, worker_model_override, review_model_override)
     # Attachment must not hold the launch lock: another terminal may reattach.
     return subprocess.run(["tmux", "attach-session", "-t", name], env=child_env).returncode
 
 
 def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str, str], child_env: dict[str, str],
-            worker_policy: str = "medium-first", lead_model_override: str | None = None,
-            worker_model_override: str | None = None) -> str:
+            worker_policy: str = "high-first", lead_model_override: str | None = None,
+            worker_model_override: str | None = None, review_model_override: str | None = None) -> str:
     """Create a project-owned B session while its launch resources are locked."""
     blockers = blockers_for_b(snapshot)
     if blockers:
@@ -328,27 +333,27 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     lead_model = runtime_facts["lock_values"]["config"]["lead_model"]
     worker_model = worker_model_selection(worker_model_override or profiles.MODEL)
     inspect_worker_model(worker_model, runtime_facts, child_env)
-    routing_env = worker_routing(worker_model, runtime_facts)
-    worker_profile = "omc-pair" if worker_policy == "medium-first" else "omc-routine"
+    review_model = worker_model_selection(review_model_override or worker_model)
+    if review_model != worker_model:
+        inspect_worker_model(review_model, runtime_facts, child_env)
+    routing_env = worker_routing(worker_model, runtime_facts, review_model)
+    worker_profile = WORKER_POLICIES[worker_policy]
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
     instructions += (
         f"\nB runtime: {shlex.quote(str(root / 'bin/omc-pair-runtime'))}\n"
-        f"B team instructions: {root / 'skill-bodies/team/SKILL.md'}\n"
-        f"B autopilot instructions: {root / 'skill-bodies/autopilot/SKILL.md'}\n"
-        "Read the B team instructions before delegation. Installed A skill examples "
-        "do not authorize bypassing supervised consultation.\n"
+        f"Step protocol reference: {root / 'STEP_PROTOCOL.md'}\n"
+        "Read the relevant protocol section for registration, lifecycle, recovery or delivery as needed. "
+        "Legacy skill examples do not override the supervised runtime.\n"
     )
     instructions += f"\nActive worker policy: {worker_policy}; default launch profile: {worker_profile}.\n"
-    instructions += f"Active Codex worker model: {worker_model}. Preserve this selection for every team; no automatic model or API fallback.\n"
-    if worker_policy == "high-first":
-        instructions += "Control arm: all workers use omc-routine/high, including eligible steps and retries. Preserve the same acceptance and retry classification rules; do not switch to medium.\n"
+    instructions += f"Active Codex builder model: {worker_model}; reviewer model: {review_model}. Reviewer routing applies to critic, code-reviewer and security-reviewer roles; launch reviews with an explicit review role. No automatic model or API fallback.\n"
     name = "omc-pair-" + hashlib.sha256(scope[0].encode()).hexdigest()[:10] + "-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     # Retain launch ownership even if the lead later changes directories.
     record = STATE / "sessions" / (name + ".json")
     record.parent.mkdir(parents=True, exist_ok=True)
     release.atomic_file(record, release.encoded({"repository": scope[0], "team_root": scope[1],
-        "lead_model": lead_model, "worker_model": worker_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
+        "lead_model": lead_model, "worker_model": worker_model, "review_model": review_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
         "effective_effort": runtime_facts["lock_values"]["config"]["worker_profile_efforts"][worker_profile],
         "candidate_root": str(root)}), 0o600)
     budget_file = STATE / "budgets" / (name + ".json")
@@ -446,9 +451,10 @@ def main() -> int:
         if args == ["--help"] or args == ["-h"]:
             print("omc [task text] — supervised work in the current project.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
-                  "omc --worker-policy high-first [task] — supervised work with high effort.\n"
+                  "omc --worker-policy high-first|deep-first|medium-first [task] — high (default), xhigh, or medium implementation.\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
                   "omc --worker-model astra|sol [task] — choose subscription-backed Codex workers for one new session.\n"
+                  "omc --review-model astra|sol [task] — independently select critic and reviewer roles (defaults to worker model).\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
                   "omc budget decide --evidence TEXT --next-action TEXT — lead authorizes the next phase within the same objective.\n"
@@ -461,9 +467,10 @@ def main() -> int:
             return 0
         lead_model_override = None
         worker_model_override = None
+        review_model_override = None
         worker_policy = None
         seen = set()
-        while args and args[0] in {"--model", "--worker-model", "--worker-policy"}:
+        while args and args[0] in {"--model", "--worker-model", "--review-model", "--worker-policy"}:
             option = args[0]
             if option in seen or len(args) < 2 or not args[1] or args[1].startswith("-") or any(char.isspace() for char in args[1]):
                 raise ValueError(f"{option} requires one value and may be specified once.")
@@ -473,9 +480,11 @@ def main() -> int:
                 lead_model_override = value
             elif option == "--worker-model":
                 worker_model_override = worker_model_selection(value)
+            elif option == "--review-model":
+                review_model_override = worker_model_selection(value)
             else:
-                if value not in {"medium-first", "high-first"}:
-                    raise ValueError("--worker-policy requires medium-first or high-first")
+                if value not in WORKER_POLICIES:
+                    raise ValueError("--worker-policy requires medium-first, high-first, or deep-first")
                 worker_policy = value
         if seen:
             if (args[:1] in (["--legacy"], ["--baseline"], ["team"], ["step"], ["--status"], ["budget"], ["--budget"])
@@ -496,9 +505,13 @@ def main() -> int:
             facts = inspect_shared_runtime(lead_model_override) if lead_model_override else inspect_shared_runtime()
             worker_model = worker_model_override or profiles.MODEL
             inspect_worker_model(worker_model, facts, dict(os.environ))
+            review_model = review_model_override or worker_model
+            if review_model != worker_model:
+                inspect_worker_model(review_model, facts, dict(os.environ))
             print("Supervised OMC runtime and shared worker profiles verified. "
                   + "Claude lead: " + facts["lock_values"]["config"]["lead_model"]
-                  + "; Codex workers: " + worker_model)
+                  + "; Codex builders: " + worker_model + "; Codex reviewers: " + review_model
+                  + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or "high-first"]])
             return 0
         if args[:1] == ["team"] and is_launch(args):
             raise ValueError("Start supervised work with omc [task text]; raw team launch requires omc --legacy team [...].")
@@ -520,6 +533,8 @@ def main() -> int:
             options["lead_model_override"] = lead_model_override
         if worker_model_override:
             options["worker_model_override"] = worker_model_override
+        if review_model_override:
+            options["review_model_override"] = review_model_override
         return launch_b(args, worker_policy, **options) if worker_policy else launch_b(args, **options)
     except KeyboardInterrupt:
         return 130

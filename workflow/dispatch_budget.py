@@ -21,7 +21,7 @@ MAX_TEAMS = 3
 MAX_WORKERS_TOTAL = 4
 MAX_WORKERS_PER_TEAM = 2
 MAX_WORKER_ATTEMPTS_PER_TEAM = 3
-TOKEN_POLICY = "advisory"
+TOKEN_POLICY = "advisory-v2"
 DISPATCH_POLICY = "lead-managed"
 CONTINUATION_TEAMS = 2
 CONTINUATION_WORKERS = 2
@@ -267,7 +267,7 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
             "launches": launches, "worker_attempts": attempts,
             "team_launches_remaining": max(0, limits["teams"] - len(launches)),
             "worker_launches_remaining": max(0, limits["worker_launches"] - len(attempts)),
-            "lead_review_required": pending_review, "hard_limit_reached": False,
+            "lead_review_due": pending_review, "lead_review_required": False, "hard_limit_reached": False,
             "dispatch_policy": DISPATCH_POLICY, "explicit_dispatch_limits": explicit,
             "dispatch_stop_reasons": dispatch_stops,
             "continuation_required": bool(continuation), "continuation_reasons": continuation,
@@ -337,8 +337,6 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
                 raise ValueError("OMC explicit owner dispatch limit exhausted; an owner extension is required")
             if view["team_launches_remaining"] < 1 or view["worker_launches_remaining"] < workers:
                 raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action. Default launch allowances do not require owner approval.")
-            if view["lead_review_required"]:
-                raise ValueError("OMC lead review required before another launch; use `omc budget decide` with evidence and next action")
             state["launches"].append({"team": team, "workers": workers,
                                       "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"]})
             atomic_write(path, state)
@@ -355,8 +353,6 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
                 raise ValueError("OMC worker launch budget exhausted for this team's startup attempts; preserve current team state and diagnose the startup failure")
             if view["worker_launches_remaining"] < 1:
                 raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action")
-            if view["lead_review_required"]:
-                raise ValueError("OMC lead review required before another worker launch")
             state["worker_attempts"].append({"team": team, "worker": worker,
                                              "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"]})
             atomic_write(path, state)

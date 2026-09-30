@@ -30,7 +30,8 @@ omc "fix the parser"       # start with a task
 omc --model 'claude-opus-5-5[1m]' "fix the parser" # choose another Claude lead for this new session
 omc --worker-model sol "fix the parser" # choose 6.1 Sol workers; Astra remains the default
 omc --model 'claude-opus-5-5[1m]' --worker-model sol "fix the parser"
-omc --worker-policy high-first "fix the parser"
+omc --worker-model sol --review-model astra "fix the parser" # different builder and reviewer
+omc --worker-policy deep-first "redesign the parser" # xhigh implementation
 omc --check                # verify installed runtime without calling models
 omc --worker-model sol --check # also inspect Sol availability in the pinned client catalog
 omc --status               # inspect project readiness
@@ -39,11 +40,11 @@ omc step status --input '{}'  # inspect the durable recovery ledger
 omc --legacy               # explicitly use the older unsupervised fallback
 ```
 
-Fable is the installed default for fresh settings. The Claude lead follows your saved selection; installs preserve that choice. To select Fable or Opus for just one new session, use `omc --model 'claude-fable-5-1[1m]'` or `omc --model 'claude-opus-5-5[1m]'`. Astra remains the default Codex worker. `omc --worker-model sol` selects GPT-6.1 Sol for every worker in a new session; `astra` and the full model IDs also work. Lead, worker model and worker effort options can be combined in either order. These choices do not edit saved settings or the runtime lock. Reattach with no selection options to keep the existing session.
+Fable is the installed default for fresh settings. The Claude lead follows your saved selection; installs preserve that choice. To select Fable or Opus for just one new session, use `omc --model 'claude-fable-5-1[1m]'` or `omc --model 'claude-opus-5-5[1m]'`. Astra remains the default Codex worker. `omc --worker-model sol` selects GPT-6.1 Sol for workers in a new session; `astra` and the full model IDs also work. `--review-model astra|sol` independently selects critic, code-reviewer and security-reviewer roles; omit it to use the builder model for review too. Launch review teams with an explicit review role. Lead, worker, review and effort options can be combined in any order. These choices do not edit saved settings or the runtime lock. Reattach with no selection options to keep the existing session.
 
 Sol selection uses OMC's native role overrides: team state and actual worker argv agree on the model. The same worker profile, reasoning effort, workspace sandbox, default service tier and ChatGPT authentication apply to both models. The wrapper accepts only Astra and 6.1 Sol and refuses conflicting model flags and safety overrides. Sol admission checks the exact managed client's account catalog before starting a new lead and again before starting a worker. A missing model fails without selecting a fallback or API authentication. `omc --worker-model sol --check` inspects this catalog without creating a model thread or making an inference request. It does not establish remaining credits or prove a live model response. The Mac worker bundle is pinned to Codex 0.159.2, which lists Sol; older droplet clients may require an update before Sol is available.
 
-`omc-pair` is a legacy alias that execs `omc`; use `omc`. Reasoning effort is separate from supervision: the lead uses high, supervised workers default to medium, high is available when justified, and independent review can use xhigh. Every worker uses the default service tier with Fast mode disabled. Medium-first remains experimental; the first matched trial was inconclusive.
+`omc-pair` is a legacy alias that execs `omc`; use `omc`. Reasoning effort is separate from supervision: the lead uses high, supervised implementation defaults to high (`omc-routine`), `--worker-policy deep-first` selects xhigh (`omc-deep`), and independent review uses xhigh (`omc-review`). High and xhigh implementation require no exception reason. Every worker uses the default service tier with Fast mode disabled. `--worker-policy medium-first` remains an opt-in experiment; the first matched trial was inconclusive. See [the Three Pillars audit and recommended workflow](OMC-CONFIGURATION-RECOMMENDATIONS.md).
 
 If Claude is signed out, both `omc` and `omc-check` report it directly: run `claude auth login` in that terminal, then retry `omc`. An existing login in a different `CLAUDE_CONFIG_DIR` does not establish authentication for the current shell. Authentication failures do not change the runtime lock.
 
@@ -97,7 +98,7 @@ Standalone Claude Code and Codex sessions can run in the same repository as OMC.
 
 ## Spending controls
 
-`omc --budget` reports raw worker traffic, cached input, model responses, and remaining team/worker launches. Raw traffic includes cached input and guardian responses; it does not measure the account's weighted weekly allowance. Token totals are **advisory**. The historical 5M session and 20M host thresholds appear in `advisory_reasons`, but never stop work or prevent a new project from launching. `token_policy` reports `advisory`; `hard_limit_reached` remains false and `stop_reasons` remains empty for raw traffic.
+`omc --budget` reports raw worker traffic, cached input, model responses, and remaining team/worker launches. Raw traffic includes cached input and guardian responses; it does not measure the account's weighted weekly allowance. Token totals are **advisory**. The historical 5M session and 20M host thresholds appear in `advisory_reasons`, but never stop work or prevent a new project from launching. `token_policy` reports `advisory-v2`; `hard_limit_reached` remains false and `stop_reasons` remains empty for raw traffic.
 
 The lead manages continuation within the user's objective. Sessions begin with an allowance of 3 teams and 4 worker process starts. Before exhausting that allowance, the lead inspects artifacts and remaining work, then records:
 
@@ -106,7 +107,7 @@ omc budget decide --evidence "Review found a reproducible defect" \
   --next-action "Fix the defect and obtain independent re-review"
 ```
 
-Each decision permits up to 2 more teams and 2 more worker starts beyond the counts already consumed. Repeating a decision without launching work does not accumulate capacity. These default allowances require no owner approval. Each additional million session raw tokens also requires a lead decision. Worker fanout remains at most 2 per team, with at most 3 startup attempts per team; repeated startup failures need diagnosis. Independent review and integration requirements are unchanged.
+Each decision permits up to 2 more teams and 2 more worker starts beyond the counts already consumed. Repeating a decision without launching work does not accumulate capacity. These default allowances require no owner approval. Each additional million session raw tokens produces an advisory `lead_review_due` notice for the next meaningful decision; it never pauses tools or blocks dispatch. The compatibility field `lead_review_required` remains false. Worker fanout remains at most 2 per team, with at most 3 startup attempts per team; repeated startup failures need diagnosis. Independent review and integration requirements are unchanged.
 
 Ask the user only about an explicit limit or a scope change. Record an explicit user ceiling from an owner terminal outside OMC:
 

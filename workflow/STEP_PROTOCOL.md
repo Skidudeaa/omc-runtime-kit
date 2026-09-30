@@ -6,7 +6,7 @@ The supplied `bin/omc-pair-runtime` path is `R` below. `R step OP --input '<JSON
 
 ## Lead setup
 
-Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. Implementation steps support **repository-only, mechanically checkable changes**; independent review has its own read-only kind described below, and external effects require a separate workflow. It does not silently waive eligibility for a high profile. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
+Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. Implementation steps support **repository-only, mechanically checkable changes**; independent review has its own read-only kind described below, and external effects require a separate workflow. These eligibility rules apply at every reasoning effort. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
 
 Before registration or team launch, run `R step preflight --input '{"workspace":"/absolute/git/root"}' --json` against the actual baseline. It reads Codex user-config trust and never changes it. An untrusted clone is rejected before consuming a worker attempt. A trust decision belongs to the user at that exact repository; do not answer the dialog with tmux or broadly trust temporary directories. For new work, prefer `git worktree add --detach /absolute/baseline HEAD` from an explicitly trusted repository. Preflight verifies the Git registration and backlink before using the main checkout trust; it never grants a new trust entry. Explicit distrust on the worktree still blocks. A separate clone does not inherit its parent or origin trust. Reuse the existing baseline and journal when resuming; creating a worktree is not a recovery escape. Keep the original journal and attempt history after any failure.
 
@@ -45,10 +45,10 @@ Start native launch asynchronously and read team/task state while it runs; do no
 For implementation use the explicit executor role: `team 1:codex:executor --no-decompose "<bounded brief>"` with the selected profile. The brief supplies the work_id and says to wait for binding. Use the actual worker cwd from native read-config, including named worktrees. OMC-generated root AGENTS.md is admitted only when it matches native backup metadata; its exact contents are then pinned for the attempt. Once native task/worker IDs exist, lead calls `step bind`:
 
 ```json
-{"work_id":"fix-import","revision":1,"team":"team-name","task":"1","worker":"worker-1","workspace":"/absolute/worker/worktree","profile":"omc-pair"}
+{"work_id":"fix-import","revision":1,"team":"team-name","task":"1","worker":"worker-1","workspace":"/absolute/worker/worktree","profile":"omc-routine"}
 ```
 
-The workspace must share the registered Git repository and baseline. Use `omc-routine` plus `exception_reason` for high. A team has one effort profile. The ordinary first implementation attempt starts at binding. A new work_id cannot overlap unfinished scope to evade its attempt budget. After binding notify the worker using native send-message, including the work_id and current revision.
+The workspace must share the registered Git repository and baseline. Use `omc-routine` for high (default), `omc-deep` for xhigh, or explicitly select `omc-pair` for medium. High and xhigh require no exception reason. The launch profile must match the binding; reviews alone use `omc-review`. A team has one effort profile. The ordinary first implementation attempt starts at binding. A new work_id cannot overlap unfinished scope to evade its attempt budget. After binding notify the worker using native send-message, including the work_id and current revision.
 
 For notifications the native send-message schema is `{"team_name":"team-name","from_worker":"leader-fixed","to_worker":"worker-1","body":"Durable decision available: work_id ..., decision_id ..."}`. Workers send from their worker name to leader-fixed. Always inspect notification_outcome separately from persistence.
 
@@ -93,7 +93,7 @@ When every native task and its bound step in a team is completed, the lead shoul
 
 Supervised startup rollback stops the provider but retains the task, launch evidence and worker worktree. If launch dies before claiming, the lead uses `step startup-failed` with evidence before shutdown. It requires the native task still pending and the recorded provider terminal proof to show cleanup complete and the PID gone. It closes the ledger binding without inventing a native failed claim. A startup binding still consumes its launch attempt budget; report its effective effort as unavailable.
 
-After failure, stop the old team through native shutdown. `step bind` for the replacement requires the old process to be gone, a new unclaimed native task, `recovery` describing rollback or the retained validated changes, and remaining attempt budget. It preserves the contract and prior evidence. Raising effort additionally requires the recorded failure class to be reasoning and an exception_reason. New team/task IDs do not reset attempts or an explicit budget.
+After failure, stop the old team through native shutdown. `step bind` for the replacement requires the old process to be gone, a new unclaimed native task, `recovery` describing rollback or the retained validated changes, and remaining attempt budget. It preserves the contract and prior evidence. Raising effort (medium to high or xhigh, or high to xhigh) requires the recorded failure class to be reasoning; `exception_reason` is optional context. Supply missing context or repair environment faults rather than treating them as reasoning deficits. New team/task IDs do not reset attempts or an explicit budget.
 
 ### Correcting a contradictory acceptance test
 

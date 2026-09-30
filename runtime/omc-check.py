@@ -24,7 +24,7 @@ RELEASE_MARKER = DEFAULT_LOCK.with_name("release-in-progress.json")
 WORKER_PROFILE_HELPER = Path("@@WORKER_HELPER@@")
 WORKER_MODEL = "gpt-6-astra"
 LEAD_MODEL = "claude-fable-5-1[1m]"
-PROFILE_EFFORTS = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
+PROFILE_EFFORTS = {"omc-worker": "high", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 
 
 class CheckFailure(RuntimeError):

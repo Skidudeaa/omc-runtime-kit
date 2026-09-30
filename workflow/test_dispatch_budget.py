@@ -31,33 +31,31 @@ class BudgetTests(unittest.TestCase):
             {"type": "token_usage_record", "payload": {"response_id": "r1", "usage": {"total_tokens": count}}},
         ]) + "\n")
 
-    def test_usage_requires_lead_decision_before_more_dispatch(self):
+    def test_usage_notice_does_not_block_team_or_worker_dispatch(self):
         budget.run(self.file, "reserve", team="first", workers=2, codex_home=self.codex)
         self.add_usage()
         view = budget.run(self.file, "status", codex_home=self.codex)
         self.assertEqual((view["raw_tokens"], view["calls"], view["worker_sessions"]), (1_100_000, 1, 1))
-        self.assertTrue(view["lead_review_required"])
-        with self.assertRaisesRegex(ValueError, "lead review required"):
-            budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
-        budget.run(self.file, "decide", evidence="Reviewed output and rejected repeated approach",
-                   next_action="Try the discriminating fixture", codex_home=self.codex)
-        self.assertFalse(budget.run(self.file, "reserve", team="second", workers=1,
-                                    codex_home=self.codex)["lead_review_required"])
+        self.assertTrue(view["lead_review_due"])
+        self.assertFalse(view["lead_review_required"])
+        budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
+        budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
+        view = budget.run(self.file, "decide", evidence="Reviewed output and rejected repeated approach",
+                          next_action="Try the discriminating fixture", codex_home=self.codex)
+        self.assertFalse(view["lead_review_due"])
 
-    def test_session_raw_traffic_is_advisory_but_review_still_required(self):
+    def test_session_raw_traffic_never_pauses_worker_tools(self):
         budget.run(self.file, "reserve", team="first", workers=2, codex_home=self.codex)
         self.add_usage(count=5_000_001)
-        with self.assertRaisesRegex(ValueError, "lead review required"):
-            budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
-        budget.run(self.file, "decide", evidence="Reviewed", next_action="continue", codex_home=self.codex)
         view = budget.run(self.file, "reserve", team="second", workers=1, codex_home=self.codex)
         self.assertFalse(view["hard_limit_reached"])
+        self.assertTrue(view["lead_review_due"])
         self.assertEqual(view["advisory_reasons"], ["session_raw_tokens"])
         self.assertEqual(view["stop_reasons"], [])
         budget.run(self.file, "reserve-worker", team="second", worker="worker-1", codex_home=self.codex)
-        self.assertTrue(cage.budget_lifecycle_command({"tool_name": "Bash", "tool_input":
-            {"command": "/tmp/omc-pair-runtime step request --input '{}'"}}))
-        self.assertFalse(cage.budget_lifecycle_command({"tool_name": "apply_patch", "tool_input": {}}))
+        budget.atomic_write(self.file.with_suffix('.status.json'), view)
+        with mock.patch.dict(budget.os.environ, {"OMC_PAIR_BUDGET_FILE": str(self.file)}):
+            self.assertIsNone(cage.budget_limit_state())
 
     def test_default_allowance_needs_lead_continuation_but_fanout_stays_enforced(self):
         with self.assertRaisesRegex(ValueError, "at most 2"):
@@ -225,7 +223,8 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(after["worker_attempts"], before["worker_attempts"])
         self.assertEqual(view["raw_tokens"], 5_100_000)
         self.assertFalse(view["hard_limit_reached"])
-        self.assertTrue(view["lead_review_required"])
+        self.assertTrue(view["lead_review_due"])
+        self.assertFalse(view["lead_review_required"])
         self.assertEqual(view["team_launches_remaining"], 1)
         self.assertEqual(len(after["extensions"]), 1)
         budget.run(self.file, "decide", evidence="Reviewed corrected work", next_action="Final review", codex_home=self.codex)

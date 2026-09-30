@@ -29,9 +29,16 @@ from datetime import datetime, timedelta, timezone
 
 HERE = Path(__file__).resolve().parent
 NODE = executable("node")
-PROFILES = {"omc-pair": "medium", "omc-routine": "high", "omc-review": "xhigh"}
+PROFILES = {"omc-pair": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh"}
+IMPLEMENTATION_PROFILES = {"omc-pair", "omc-routine", "omc-deep"}
+EFFORT_RANK = {"medium": 1, "high": 2, "xhigh": 3}
 CLASSES = {"ambiguity", "context", "environment", "reasoning"}
 ABIDE_TIMEOUT_SECONDS = 180
+
+
+def reasoning_escalation(previous: str, selected: str, failure_class: str) -> bool:
+    return failure_class == "reasoning" and EFFORT_RANK[PROFILES[selected]] > EFFORT_RANK[PROFILES[previous]]
+
 
 
 class GateError(ValueError):
@@ -665,10 +672,9 @@ class Ledger:
                     require(args.get("recovery"), "rollback or retained-partial-change evidence required")
                     s["history"].append({k: s.get(k) for k in ("binding", "claim", "process", "failure", "checkpoint", "attempt")})
                 profile = args["profile"]
-                require(profile in ({'omc-review'} if s['contract'].get('kind') == 'review' else {'omc-pair', 'omc-routine'}), 'profile must match review or implementation kind')
-                require(profile != "omc-routine" or args.get("exception_reason"), "high requires a logged reason")
+                require(profile in ({'omc-review'} if s['contract'].get('kind') == 'review' else IMPLEMENTATION_PROFILES), 'profile must match review or implementation kind')
                 if s["attempt"] and profile != s["binding"]["profile"]:
-                    require(profile == "omc-routine" and s["failure"]["class"] == "reasoning", "only reasoning failures justify raising effort")
+                    require(reasoning_escalation(s["binding"]["profile"], profile, s["failure"]["class"]), "only reasoning failures justify raising effort")
                 workspace = Path(args["workspace"]).resolve(strict=True)
                 self.native.preflight(Path(s["contract"]["workspace"]))
                 self.native.preflight(workspace)
@@ -701,11 +707,10 @@ class Ledger:
                 require(s.get("process") and self.native.stopped(s["process"]), "old worker still live")
                 require(args.get("recovery") and args.get("failure_class") in CLASSES, "recovery evidence and failure classification required")
                 b = dict(s["binding"], worker=args["worker"], profile=args["profile"])
-                require(b["profile"] != "omc-routine" or args.get("exception_reason"), "high recovery requires a logged reason")
                 b["exception_reason"] = args.get("exception_reason")
-                require(b["profile"] in PROFILES, "unsupported recovery profile")
+                require(b["profile"] in ({'omc-review'} if s['contract'].get('kind') == 'review' else IMPLEMENTATION_PROFILES), "profile must match review or implementation kind")
                 if b["profile"] != s["binding"]["profile"]:
-                    require(b["profile"] == "omc-routine" and args["failure_class"] == "reasoning", "only reasoning failures justify raising effort")
+                    require(reasoning_escalation(s["binding"]["profile"], b["profile"], args["failure_class"]), "only reasoning failures justify raising effort")
                 task = self.native.task(b)
                 claim = task.get("claim") or {}
                 adoption = task.get("recovery_adoption") or {}

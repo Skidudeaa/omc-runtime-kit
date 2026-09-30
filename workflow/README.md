@@ -16,16 +16,16 @@ Shared runtime upgrades keep the machine-wide maintenance guard. A registered Gi
 - Worker protocol (Codex only): consult at material obstacles, correlated `decision`/`decision_ack`,
   recorded attempt budgets, named done-artifact per step, respond to `throttle_checkin`.
 - Lead prompt (`coordinator.txt`): active supervision and evidence-driven revision,
-  done-artifact in every brief, hard interrupt on `throttle_checkin`.
+  an observable finish in every brief and nonblocking direction observations.
 - Runtime: `teamCleanup` archives mailboxes/events/tasks/worker status to `.omc/state/team-archive/`.
 - `throttle.py`: external check-in timer inside the B tmux session (unanswered request ~10 min,
-  lease within 3 min, quiet worker ~25 min). Forces a re-decision; never kills or edits lifecycle.
+  lease within 3 min, quiet worker ~25 min). Surfaces pending lifecycle obligations and advisory direction evidence; never kills or edits lifecycle.
 
 The shared [execution charter](OPERATING_CHARTER.md) is injected into the installed lead instructions, frozen coordinator and worker overlay. Acceptance defects after execution authority can use a completed independent review and an acceptance-only baseline amendment; see [the correction protocol](STEP_PROTOCOL.md#correcting-a-contradictory-acceptance-test).
 
 ## Dependency
 Uses the shared runtime in the parent directory (`../runtime/release_manager.py`). No second checkout is required. `OMC_KIT` remains an advanced override.
-Both variants use the shared Codex worker wrapper. A remains `omc-worker/high`; B explicitly selects `omc-pair/medium`, with `omc-routine/high` for exceptions. `omc --worker-policy high-first [task]` launches the control arm. Startup refuses if the installed checker cannot prove both profile settings. Workers receive no automatic skills catalog or plugin MCPs; include a specific skill path in a brief when required. `omc-pair --check` verifies candidate hashes and the shared runtime's effective prompt/MCP isolation. Existing sessions retain the context loaded at startup.
+Both variants use the shared Codex worker wrapper. Legacy remains `omc-worker/high`; supervised implementation defaults to `omc-routine/high`. Select `--worker-policy deep-first` for `omc-deep/xhigh`, or `medium-first` for an explicit economy experiment. Independent review uses `omc-review/xhigh`; high and xhigh implementation need no exception reason. `--worker-model astra|sol` selects builders; `--review-model astra|sol` independently selects critic and reviewer roles. Omitted review selection follows the builder. Startup verifies every managed profile. Workers receive no automatic skills catalog or plugin MCPs; include a relevant skill path only when needed. `omc --check` verifies candidate integrity and shared runtime isolation without inference. Existing sessions retain the context loaded at startup.
 
 ## Files
 - `typesafe_direction.py` — optional background TypeSafe observations; see [configuration and evidence limits](TYPESAFE.md). It adds no lifecycle gate or acknowledgement requirement.
