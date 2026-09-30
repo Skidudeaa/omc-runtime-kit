@@ -83,9 +83,9 @@
   },
   "integrity": {
     "codex_worker_companions_sha256": {
-      "codex-code-mode-host": "5cdad3ab0191f404ac8e6313b2c173d8068f946806d3c798707674469563a81a"
+      "codex-code-mode-host": "ed79fbc9e1683feb29d73fb421f3e16932d178a459f63741754014c6c7ea6107"
     },
-    "codex_worker_sha256": "9280c0754e8f1f6b72f495d30c8c82a006dbc4995bf0492916fa0901f6bfd1f9",
+    "codex_worker_sha256": "16593cc2f422d5f398a8e40f550ebbaf1245392528957be342c295920a300704",
     "entry_policy_sha256": "00909f47bb0e96308a50c35a430ce0a1ec53dda879a2ec2b245af809acec4270",
     "omc_entry_sha256": "982db9c3eaa3c9aaaeae1f5a04de9b62c5835222b47768913a0c0cd0eafaedd5",
     "omc_prompt_sha256": {
@@ -157,7 +157,7 @@
   },
   "versions": {
     "codex_npm": "codex-cli 0.155.0",
-    "codex_worker": "codex-cli 0.155.0-alpha.9.2",
+    "codex_worker": "codex-cli 0.159.2",
     "omc_cli": "5.4.0",
     "omc_package": "5.4.0",
     "omc_plugin_manifest": "5.4.0",

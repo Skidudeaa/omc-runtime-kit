@@ -131,6 +131,33 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(launcher.main(), 0)
             inspect.assert_called_once_with(model)
 
+    def test_worker_model_and_lead_options_combine_in_either_order(self):
+        for options in (["--worker-model", "sol", "--model", "claude-opus-5-5[1m]"],
+                        ["--model", "claude-opus-5-5[1m]", "--worker-model", "gpt-6.1-sol"]):
+            with mock.patch.object(launcher.sys, "argv", ["omc", *options, "fix the parser"]), \
+                 mock.patch.object(launcher, "launch_b", return_value=0) as start:
+                self.assertEqual(launcher.main(), 0)
+                start.assert_called_once_with(["fix the parser"], lead_model_override="claude-opus-5-5[1m]",
+                                             worker_model_override="gpt-6.1-sol")
+        for options in (["--worker-model", "opus"], ["--worker-model", "sol", "--worker-model", "astra"]):
+            with mock.patch.object(launcher.sys, "argv", ["omc", *options]), \
+                 mock.patch.object(launcher, "launch_b") as start:
+                self.assertEqual(launcher.main(), 1)
+                start.assert_not_called()
+
+    def test_sol_check_refuses_unavailable_catalog_without_launch(self):
+        facts = {"lock_values": {"config": {"lead_model": "claude-fable-5-1[1m]"},
+                                  "paths": {"codex_worker": "/pinned/codex"}}}
+        with mock.patch.object(launcher.sys, "argv", ["omc", "--worker-model", "sol", "--check"]), \
+             mock.patch.object(launcher.release, "object_at", return_value={}), \
+             mock.patch.object(launcher, "verify_candidate"), \
+             mock.patch.object(launcher, "inspect_shared_runtime", return_value=facts), \
+             mock.patch.object(launcher.profiles, "require_chatgpt_login"), \
+             mock.patch.object(launcher.profiles, "require_model_available", side_effect=ValueError("Sol unavailable")), \
+             mock.patch.object(launcher, "launch_b") as start:
+            self.assertEqual(launcher.main(), 1)
+            start.assert_not_called()
+
     def test_public_command_defaults_to_supervised_and_legacy_is_explicit(self):
         for args, supervised, forwarded in [
             ([], True, []), (["fix the parser"], True, ["fix the parser"]),
@@ -208,7 +235,9 @@ class LauncherTests(unittest.TestCase):
                     return subprocess.CompletedProcess(args, 0)
                 if args == [str(launcher.HOME / ".local/bin/omc-check"), "--json"]:
                     model = kwargs.get("env", {}).get("ANTHROPIC_MODEL", "opus[1m]")
-                    facts = {"ok": True, "lock_values": {"config": {"lead_model": model, "worker_profile_efforts":
+                    facts = {"ok": True, "lock_values": {"paths": {"codex_worker": "/pinned/codex"}, "config": {
+                        "roles": {"executor": {"provider": "codex", "model": "gpt-6-astra"},
+                                  "orchestrator": {"model": "claude-fable-5-1[1m]"}}, "lead_model": model, "worker_profile_efforts":
                         {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}}}}
                     return subprocess.CompletedProcess(args, 0, stdout=json.dumps(facts))
                 if args[0] == "tmux":
@@ -237,6 +266,8 @@ class LauncherTests(unittest.TestCase):
                      mock.patch.object(launcher.Path, "cwd", side_effect=lambda: current[0]), \
                      mock.patch.object(launcher.subprocess, "run", side_effect=run), \
                      mock.patch.object(launcher.release, "inspect_runtime", side_effect=snapshot), \
+                     mock.patch.object(launcher.profiles, "require_chatgpt_login"), \
+                     mock.patch.object(launcher.profiles, "require_model_available"), \
                      mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": "", "ANTHROPIC_API_KEY": "fixture-only", "OPENAI_API_KEY": "fixture-only"}):
                     self.assertEqual(launcher.launch_b(["fixture one"]), 0)
                     first = attached[-1]
@@ -257,14 +288,18 @@ class LauncherTests(unittest.TestCase):
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
-                    self.assertEqual(launcher.launch_b(["fixture two"], "high-first", "claude-opus-5-5[1m]"), 0)
+                    self.assertEqual(launcher.launch_b(["fixture two"], "high-first", "claude-opus-5-5[1m]", "gpt-6.1-sol"), 0)
                     second = attached[-1]
                     record = json.loads((root / "state/sessions" / (second + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "high")
                     self.assertEqual(record["lead_model"], "claude-opus-5-5[1m]")
+                    self.assertEqual(record["worker_model"], "gpt-6.1-sol")
                     second_launch = (root / "state/sessions" / (second + ".sh")).read_text()
                     second_argv = shlex.split(second_launch.partition("\n")[2])
                     self.assertEqual(second_argv[second_argv.index("--model") + 1], "claude-opus-5-5[1m]")
+                    role_env = next(arg for arg in second_argv if arg.startswith("OMC_TEAM_ROLE_OVERRIDES="))
+                    self.assertEqual(json.loads(role_env.split("=", 1)[1]),
+                                     {"executor": {"provider": "codex", "model": "gpt-6.1-sol"}})
                     self.assertNotEqual(first, second)
                     self.assertEqual({p.session for p in snapshot().panes}, {first, second})
                     current[0] = projects[0]
@@ -274,6 +309,8 @@ class LauncherTests(unittest.TestCase):
                         launcher.launch_b(["duplicate"])
                     with self.assertRaisesRegex(ValueError, "already running"):
                         launcher.launch_b([], lead_model_override="claude-opus-5-5[1m]")
+                    with self.assertRaisesRegex(ValueError, "already running"):
+                        launcher.launch_b([], worker_model_override="gpt-6.1-sol")
                     with self.assertRaisesRegex(ValueError, "Finish B"):
                         launcher.baseline([])
                     self.assertFalse(baseline_calls)

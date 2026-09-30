@@ -28,15 +28,20 @@ Open a terminal in the project you want to work on and run `omc`. You don't need
 omc                        # start or reattach to supervised work
 omc "fix the parser"       # start with a task
 omc --model 'claude-opus-5-5[1m]' "fix the parser" # choose another Claude lead for this new session
+omc --worker-model sol "fix the parser" # choose 6.1 Sol workers; Astra remains the default
+omc --model 'claude-opus-5-5[1m]' --worker-model sol "fix the parser"
 omc --worker-policy high-first "fix the parser"
 omc --check                # verify installed runtime without calling models
+omc --worker-model sol --check # also inspect Sol availability in the pinned client catalog
 omc --status               # inspect project readiness
 omc team shutdown TEAM     # stop through the supervised recovery gate
 omc step status --input '{}'  # inspect the durable recovery ledger
 omc --legacy               # explicitly use the older unsupervised fallback
 ```
 
-Fable is the installed default for fresh settings. The Claude lead follows your saved Claude selection when you change it; installs preserve that choice. Your Mac currently keeps its temporary `opus[1m]` selection, while the droplet keeps Fable. To switch just one new OMC session, use `omc --model 'claude-opus-5-5[1m]'`. Check it first with `omc --model 'claude-opus-5-5[1m]' --check`. The selection reaches Claude without editing settings or the runtime lock. `ANTHROPIC_MODEL='claude-fable-5-1[1m]' omc` also selects a model for one launch. Astra worker routing stays fixed. Reattaching keeps the existing session; pass no model choice when reattaching. A check verifies configuration and runtime compatibility, not model availability or remaining credits. The droplet's Claude Code is now 2.1.280, and explicit Opus 5.5 passed a live provider probe. See the [both-host activation handoff](HANDOFF-2026-09-22-MODEL-SWITCH-ACTIVATION.md) for evidence.
+Fable is the installed default for fresh settings. The Claude lead follows your saved selection; installs preserve that choice. To select Fable or Opus for just one new session, use `omc --model 'claude-fable-5-1[1m]'` or `omc --model 'claude-opus-5-5[1m]'`. Astra remains the default Codex worker. `omc --worker-model sol` selects GPT-6.1 Sol for every worker in a new session; `astra` and the full model IDs also work. Lead, worker model and worker effort options can be combined in either order. These choices do not edit saved settings or the runtime lock. Reattach with no selection options to keep the existing session.
+
+Sol selection uses OMC's native role overrides: team state and actual worker argv agree on the model. The same worker profile, reasoning effort, workspace sandbox, default service tier and ChatGPT authentication apply to both models. The wrapper accepts only Astra and 6.1 Sol and refuses conflicting model flags and safety overrides. Sol admission checks the exact managed client's account catalog before starting a new lead and again before starting a worker. A missing model fails without selecting a fallback or API authentication. `omc --worker-model sol --check` inspects this catalog without creating a model thread or making an inference request. It does not establish remaining credits or prove a live model response. The Mac worker bundle is pinned to Codex 0.159.2, which lists Sol; older droplet clients may require an update before Sol is available.
 
 `omc-pair` is a legacy alias that execs `omc`; use `omc`. Reasoning effort is separate from supervision: the lead uses high, supervised workers default to medium, high is available when justified, and independent review can use xhigh. Every worker uses the default service tier with Fast mode disabled. Medium-first remains experimental; the first matched trial was inconclusive.
 

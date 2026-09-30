@@ -9,14 +9,17 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
 import sys
+import time
 import tomllib
 from typing import Any
 from observer_session import SESSION_ENV, descriptor as observer_descriptor
 
 
 MODEL = "gpt-6-astra"
+MODELS = (MODEL, "gpt-6.1-sol")
 PROFILES = {"omc-worker": "high", "omc-routine": "high", "omc-review": "xhigh", "omc-pair": "medium"}
 DEFAULT_PROFILE = "omc-worker"
 PROFILE_ENV = "OMC_CODEX_WORKER_PROFILE"
@@ -57,6 +60,63 @@ def require_chatgpt_login(real: str, env: dict[str, str]) -> None:
                             text=True, timeout=25)
     if result.returncode or "Logged in using ChatGPT" not in (result.stdout + result.stderr):
         raise ValueError("OMC requires a ChatGPT login; API-key or missing authentication is refused. Run codex login outside OMC.")
+
+
+def require_model_available(real: str, env: dict[str, str], model: str) -> None:
+    """Inspect the pinned client's account catalog without creating a thread or inference request."""
+    if model not in MODELS:
+        raise ValueError(f"OMC worker model must be one of {', '.join(MODELS)}")
+    argv = [real, "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
+            "-c", "features.plugins=false", "-c", "features.hooks=false", "app-server"]
+    child = subprocess.Popen(argv, env=subscription_environment(env), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    selector = selectors.DefaultSelector()
+    selector.register(child.stdout, selectors.EVENT_READ)
+    pending = b""
+
+    def call(identity: int, method: str, params: dict) -> dict:
+        nonlocal pending
+        child.stdin.write((json.dumps({"id": identity, "method": method, "params": params}) + "\n").encode())
+        child.stdin.flush()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            while b"\n" in pending:
+                line, pending = pending.split(b"\n", 1)
+                item = json.loads(line)
+                if item.get("id") == identity:
+                    if "error" in item or not isinstance(item.get("result"), dict):
+                        raise ValueError("Pinned Codex client could not inspect its model catalog")
+                    return item["result"]
+            if selector.select(.2):
+                chunk = os.read(child.stdout.fileno(), 65536)
+                if not chunk:
+                    raise ValueError("Pinned Codex catalog inspection exited early")
+                pending += chunk
+        raise ValueError("Pinned Codex model catalog inspection timed out")
+
+    try:
+        call(1, "initialize", {"clientInfo": {"name": "omc-model-inspect", "version": "1"}})
+        child.stdin.write(b'{"method":"initialized"}\n')
+        child.stdin.flush()
+        cursor = None
+        for identity in range(2, 22):
+            page = call(identity, "model/list", {"limit": 100, **({"cursor": cursor} if cursor else {})})
+            if any(item.get("model") == model for item in page.get("data", [])):
+                return
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+        raise ValueError(f"{model} is absent from the pinned Codex client's account catalog; update the managed client or choose Astra. No worker launched and no fallback was selected.")
+    finally:
+        selector.close()
+        child.terminate()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        child.stdin.close()
+        child.stdout.close()
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -121,12 +181,14 @@ def inventory(codex_home: Path, cwd: Path | None = None) -> dict[str, Any]:
             "plugins": {key: sorted(value) for key, value in sorted(plugins.items())}}
 
 
-def profile_settings(name: str, found: dict[str, Any]) -> dict[str, Any]:
+def profile_settings(name: str, found: dict[str, Any], model: str = MODEL) -> dict[str, Any]:
     """Return explicit safety/model defaults and identity-specific tool disables."""
     if name not in PROFILES:
         raise ValueError(f"Unknown OMC worker profile: {name}")
+    if model not in MODELS:
+        raise ValueError(f"OMC worker model must be one of {', '.join(MODELS)}")
     settings: dict[str, Any] = {
-        "model": MODEL,
+        "model": model,
         "model_provider": "openai",
         "forced_login_method": "chatgpt",
         "model_reasoning_effort": PROFILES[name],
@@ -198,7 +260,7 @@ def generate(codex_home: Path, output_dir: Path) -> dict[str, Any]:
         path = output_dir / f"{name}.config.toml"
         path.write_text(content)
         files[path.name] = hashlib.sha256(content.encode()).hexdigest()
-    manifest = {"schema_version": 1, "model": MODEL, "default_profile": DEFAULT_PROFILE,
+    manifest = {"schema_version": 1, "model": MODEL, "allowed_models": list(MODELS), "default_profile": DEFAULT_PROFILE,
                 "profiles": PROFILES, "selection_env": PROFILE_ENV, "inventory": found,
                 "files": files, "production_effort_changed": False,
                 "production_worker_count_changed": False}
@@ -306,7 +368,26 @@ def worker_state_root(env: dict[str, str]) -> list[str]:
     return roots
 
 
-def clean_args(args: list[str], profile: str) -> list[str]:
+def requested_model(args: list[str]) -> str:
+    """Read native routing's explicit model, rejecting ambiguous or unapproved selections."""
+    selected = None
+    index = 0
+    while index < len(args) and args[index] != "--":
+        option, separator, attached = args[index].partition("=")
+        if option in ("--model", "-m"):
+            if not separator:
+                index += 1
+                if index >= len(args):
+                    raise ValueError(f"Missing value for {option}")
+            value = attached if separator else args[index]
+            if value not in MODELS or (selected and selected != value):
+                raise ValueError(f"Worker model must be an unambiguous selection from {', '.join(MODELS)}")
+            selected = value
+        index += 1
+    return selected or MODEL
+
+
+def clean_args(args: list[str], profile: str, model: str = MODEL) -> list[str]:
     """Preserve task args but reject caller overrides of the worker safety/model contract."""
     result: list[str] = []
     index = 0
@@ -329,7 +410,7 @@ def clean_args(args: list[str], profile: str) -> list[str]:
                 if index >= len(args):
                     raise ValueError(f"Missing value for {option}")
                 value = args[index]
-            expected = MODEL if option in ("--model", "-m") else profile
+            expected = model if option in ("--model", "-m") else profile
             if value != expected:
                 raise ValueError(f"Worker {option} must be {expected}")
             index += 1
@@ -359,8 +440,9 @@ def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str
     validate_profile(codex_home / f"{profile}.config.toml", profile)
     validate_subscription_provider(codex_home, cwd)
     env = subscription_environment(env)
-    task_args = clean_args(args, profile)
-    settings = profile_settings(profile, inventory(codex_home, cwd))
+    model = requested_model(args)
+    task_args = clean_args(args, profile, model)
+    settings = profile_settings(profile, inventory(codex_home, cwd), model)
     # OMC reads the current tmux screen. Inline/raw mode retains a historical
     # "model: loading" banner even after the ready prompt appears, on Mac too.
     settings["tui"].update(alternate_screen="always", raw_output_mode=False)
@@ -368,7 +450,7 @@ def launch_args(codex_home: Path, cwd: Path, env: dict[str, str], args: list[str
     # Project layers load after profiles; command-line overrides keep these pins effective.
     # Passing --profile makes Codex save project trust into that immutable preset.
     # Apply the validated preset as overrides so trust stays in the base config.
-    pinned = ["--model", MODEL, "--approve-for-me"]
+    pinned = ["--model", model, "--approve-for-me"]
     for assignment in assignments(settings):
         pinned.extend(["-c", assignment])
     # New managed sessions opt in through their immutable candidate. Existing
@@ -427,6 +509,9 @@ def main() -> int:
             trailing = args.args[1:] if args.args[:1] == ["--"] else args.args
             argv, worker_env = launch_args(home, Path.cwd(), env, trailing, args.real)
             require_chatgpt_login(args.real, worker_env)
+            model = requested_model(trailing)
+            if model != MODEL:
+                require_model_available(args.real, worker_env, model)
             os.execve(args.real, [args.real, *argv], worker_env)
         return 0
     except (OSError, ValueError, TypeError) as error:

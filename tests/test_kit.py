@@ -10,6 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 import sys
+import tomllib
 import tarfile
 import tempfile
 import unittest
@@ -28,6 +29,54 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_sol_worker_uses_same_subscription_and_sandbox_pins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            profiles.generate(root, root)
+            env = {"PATH": "/usr/bin", "OPENAI_API_KEY": "inert-fixture", "OMC_CODEX_WORKER_PROFILE": "omc-review"}
+            with mock.patch.object(profiles, "worker_state_root", return_value=[]):
+                argv, child = profiles.launch_args(root, root, env, ["--model", "gpt-6.1-sol", "--version"])
+                for rejected in (["--model", "claude-opus-5-5"], ["--model", "gpt-6-sol"],
+                                 ["--model", "gpt-6.1-sol", "-m", "gpt-6-astra"],
+                                 ["--model", "gpt-6.1-sol", "-c", 'forced_login_method="api"']):
+                    with self.assertRaises(ValueError):
+                        profiles.launch_args(root, root, env, rejected)
+            self.assertEqual(argv[:2], ["--model", "gpt-6.1-sol"])
+            for pin in ('model="gpt-6.1-sol"', 'model_reasoning_effort="xhigh"',
+                        'forced_login_method="chatgpt"', 'model_provider="openai"',
+                        'sandbox_mode="workspace-write"', 'approvals_reviewer="auto_review"',
+                        'service_tier="default"', 'features.fast_mode=false'):
+                self.assertIn(pin, argv)
+            self.assertNotIn("OPENAI_API_KEY", child)
+            self.assertEqual(tomllib.loads((root / "omc-review.config.toml").read_text())["model"], "gpt-6-astra")
+
+    def test_model_catalog_inspection_is_paginated_and_never_requests_inference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            recorder = root / "catalog-codex"
+            calls = root / "calls.jsonl"
+            recorder.write_text(f"#!{sys.executable}\n" +
+                "import json,os,sys\n" +
+                f"log=open({str(calls)!r},'a',buffering=1)\n" +
+                "assert not os.environ.get('OPENAI_API_KEY')\n" +
+                "for line in sys.stdin:\n" +
+                " row=json.loads(line);log.write(json.dumps(row)+'\\n')\n" +
+                " if 'id' not in row:continue\n" +
+                " assert row['method'] in ('initialize','model/list')\n" +
+                " page={'data':[{'model':'gpt-6-astra'}],'nextCursor':'page2'}\n" +
+                " if row.get('params',{}).get('cursor'):page={'data':[{'model':os.environ['CATALOG_MODEL']}],'nextCursor':None}\n" +
+                " print(json.dumps({'id':row['id'],'result':{} if row['method']=='initialize' else page}),flush=True)\n")
+            recorder.chmod(0o700)
+            for available in (True, False):
+                env = {"OPENAI_API_KEY": "inert-fixture", "CATALOG_MODEL": "gpt-6.1-sol" if available else "other"}
+                if available:
+                    profiles.require_model_available(str(recorder), env, "gpt-6.1-sol")
+                else:
+                    with self.assertRaisesRegex(ValueError, "absent.*No worker launched"):
+                        profiles.require_model_available(str(recorder), env, "gpt-6.1-sol")
+            methods = {json.loads(row)["method"] for row in calls.read_text().splitlines()}
+            self.assertEqual(methods, {"initialize", "initialized", "model/list"})
+
     def test_subscription_worker_strips_api_credentials_and_pins_login(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
