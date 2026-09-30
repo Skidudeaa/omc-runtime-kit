@@ -41,6 +41,26 @@ night config              # repo, model (sonnet), $/night, $/item, minutes/item
 Write good scopes: name one subsystem and one failure question ("admissions import: partial writes when
 the HL7 parse fails"), not "find bugs".
 
+## Harvest: build the queue from what you actually did
+
+```bash
+night harvest --repo ~/app --since 3d   # sessions + commits → ledger.md (~$1-5 of subscription usage, Opus)
+night harvest edit                      # mark items to run tonight: "## [ ]" → "## [x]"
+night harvest adopt                     # [x] items → queue as investigations
+night harvest --collect-only            # records only (bundle.txt), no model call
+```
+
+Reads git (all local branches, uncommitted work, stashes, worktrees, GitHub issues) and the Claude Code and
+Codex transcripts that worked in the repo, then one tool-less Opus session groups them into features. For each
+item, `ledger.md` has your own words (only human-typed prompts count, and each quote is checked verbatim
+by machine; misses are marked `UNVERIFIED`), the state according to git, open threads, a Night scope and the
+confirming test you would write. Commits, pending files and sessions that no item covers are listed at the
+bottom. The ledger doubles as a context file you can hand to any agent team.
+
+Limits: only transcripts on this machine are read, so run it where the sessions happened. Codex Desktop's
+imported threads are deduplicated against live sessions, and their times are the import time. Redaction covers
+structured identifiers (MRN, SSN, DOB, phone, email, long numbers), not names.
+
 ## The loop that works
 
 1. `investigate` overnight.

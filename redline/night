@@ -16,6 +16,9 @@
 #   night schedule HH:MM          run nightly via cron  ·  night unschedule
 #   night probe                   live check (~3 cents) that this claude runs the Governor hook
 #   night test                    offline self-tests
+#   night harvest [--since 3d]    rebuild recent intent from sessions + git → ledger.md (context file)
+#   night harvest edit | show     mark items [x] in the ledger  ·  print it
+#   night harvest adopt           queue the [x] items as investigations
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")")" && pwd)"
@@ -75,7 +78,7 @@ home() {
   elif ! probe_ok; then echo "next: night probe    (~3¢ live check that the limiter fires; needed once per claude version)"
   elif pid=$(running_pid); then echo "next: wait — night status shows progress; night report when it finishes"
   elif [ "$n" -eq 0 ] && [ -n "$d" ] && [ -f "${d}report.md" ]; then echo "next: night report (last results) · night add \"<subsystem>: <failure question>\""
-  elif [ "$n" -eq 0 ]; then echo "next: night add \"<subsystem>: <failure question>\"   e.g. \"notes pipeline: what happens when each external call fails\""
+  elif [ "$n" -eq 0 ]; then echo "next: night harvest (build the queue from the last 3 days of sessions + commits) · or night add \"<subsystem>: <failure question>\""
   else echo "next: night queue (review) → night go (start now) or night schedule 23:30"
   fi
   echo "      night help (all commands) · night guide (how it works)"
@@ -188,10 +191,19 @@ PY
     echo "schedule removed"
     ;;
 
+  harvest)
+    case "${1:-}" in
+      adopt) shift; python3 "$HERE/harvest.py" --state "$STATE" adopt --prod-guard "$PROD_GUARD" "$@" ;;
+      show)  shift; python3 "$HERE/harvest.py" --state "$STATE" show "$@" ;;
+      edit)  [ -f "$STATE/harvest/latest/ledger.md" ] || die "no ledger yet: night harvest"
+             "${EDITOR:-nano}" "$STATE/harvest/latest/ledger.md" ;;
+      *)     python3 "$HERE/harvest.py" --state "$STATE" run --default-repo "$REPO" "$@" ;;
+    esac
+    ;;
   home)  home ;;
   guide) if [ -t 1 ] && command -v less >/dev/null; then less -R "$HERE/README.md"; else cat "$HERE/README.md"; fi ;;
   probe) python3 "$HERE/night_run.py" --state "$STATE" probe ;;
-  test)  python3 "$HERE/test_governor.py" ;;
-  help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) echo "night: unknown command '$cmd'" >&2; sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  test)  python3 "$HERE/test_governor.py" && python3 "$HERE/test_harvest.py" ;;
+  help|-h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "night: unknown command '$cmd'" >&2; sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
