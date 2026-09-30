@@ -28,13 +28,15 @@ Mac shared profile installation transaction:
 
 `/Users/thomasamosson/.local/share/omc-runtime-kit/transactions/16cf010cac754c1d9460ab0f30d2f1c6`
 
-DigitalOcean staged, source-verified candidate:
+DigitalOcean active, source-verified candidate (activated September 30, 2026):
 
 `/root/.local/share/omc-runtime-kit/runtimes/20260929-223015-7769e804/candidate.json`
 
-DigitalOcean still runs the September 28 candidate because somaNotes session `omc-pair-1c05899680-20260929-105702-6f1166` remains active (panes `%442`, `%443`; owner PIDs 2869149, 2869153, 2869159). Nothing was interrupted. Its new shared xhigh implementation profile and candidate are not active. The source changes were applied as a checked incremental patch, preserving the existing dirty checkout.
+The September 29 activation was held by the live somaNotes session. On September 30 the user requested installation; fresh maintenance inspection returned no blockers. Shared profiles were installed through transaction `/root/.local/share/omc-runtime-kit/transactions/4a97f5a416ff481f93d055c7fc0fdeb7`, then the staged candidate above was activated. No session needed interruption. The existing dirty source checkout was preserved.
 
-After that session finishes or the user authorizes its checkpoint and closure, install the shared profiles before activating this candidate:
+Both installed CLI checks passed: ordinary `omc --check` resolved the saved Opus lead, Astra builder/reviewer and high implementation effort; the explicit Fable/Sol-builder/Astra-reviewer/deep-first check resolved xhigh. Subscription authentication and managed model/profile checks passed. These were configuration/catalog checks without model inference. Activation logs include `/tmp/omc-pillars-activation-install.log`; the earlier blocked-deployment statements in model-option and API-guard handoffs are historical.
+
+Commands completed on the droplet:
 
 ```sh
 cd /root/jan25/omc
