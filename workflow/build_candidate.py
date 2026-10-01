@@ -64,6 +64,7 @@ VITEST = [
     "src/team/__tests__/worker-bootstrap.test.ts", "src/team/__tests__/team-cleanup-archive.test.ts",
     "src/team/__tests__/recovery-reservation-claim.test.ts", "src/team/__tests__/api-interop.dispatch.test.ts",
     "src/team/__tests__/mailbox-notification-guard.test.ts", "src/team/__tests__/task-recovery-checkpoint.test.ts",
+    "src/team/__tests__/conductor-runtime.test.ts", "src/team/__tests__/mcp-comm.mailbox-notification.test.ts",
 ]
 
 
