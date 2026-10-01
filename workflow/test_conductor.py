@@ -8,6 +8,7 @@ them, so each transition is exercised through the real Ledger and Journal.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -137,6 +138,19 @@ class World:
     def claim_token(self, team: str) -> str:
         return self.task(team)["claim"]["token"]
 
+    def checkpoints(self, team: str, token: str) -> Path:
+        return self.ts(team) / "checkpoints/task-1" / hashlib.sha256(token.encode()).hexdigest()
+
+    def recovery_checkpoint(self, team: str) -> dict | None:
+        """selectTaskRecoveryCheckpoint: highest sequence matching this claim token and version."""
+        task = self.task(team)
+        claim = task.get("claim") or {}
+        if not claim.get("token"):
+            return None
+        found = [read(p) for p in self.checkpoints(team, claim["token"]).glob("*.json") if p.stem.isdigit()]
+        found = [c for c in found if c["task_version"] == task["version"] and c["claim_token"] == claim["token"]]
+        return max(found, key=lambda c: c["sequence"]) if found else None
+
     def adopt(self, team: str, request_id: str) -> None:
         task = self.task(team)
         task.update(status="in_progress", owner="worker-1", version=task["version"] + 1, recovery_reservation=None,
@@ -166,11 +180,25 @@ class FakeNativeOps:
     def launch_exit(self, pid):
         return None
 
-    def api(self, op, args, cwd, timeout=60):
+    def api(self, op, args, cwd, timeout=60, env=None):
         self.w.calls.append((op, args))
         team = args.get("team_name")
         if op == "send-message":
             return {"ok": True, "data": {"notification_outcome": "notified"}}
+        if op == "write-task-checkpoint":
+            task = self.w.task(team)
+            claim = task.get("claim") or {}
+            if (env or {}).get("OMC_TEAM_WORKER") != f"{team}/{args['worker']}":
+                return {"ok": False, "error": {"code": "worker_auth_required"}}
+            if (task.get("status") != "in_progress" or task["version"] != args["task_version"]
+                    or claim.get("owner") != args["worker"] or claim.get("token") != args["claim_token"]):
+                return {"ok": False, "error": {"code": "claim_conflict"}}
+            path = self.w.checkpoints(team, args["claim_token"]) / f"{args['sequence']}.json"
+            if path.exists() or len(json.dumps(args["resume_payload"])) > 64 * 1024:
+                return {"ok": False, "error": {"code": "publication_conflict"}}
+            write(path, {"sequence": args["sequence"], "task_version": args["task_version"],
+                         "claim_token": args["claim_token"], "resume_payload": args["resume_payload"]})
+            return {"ok": True, "data": {"path": str(path)}}
         if op == "renew-task-claim":
             task = self.w.task(team)
             if task["claim"]["token"] != args["claim_token"] or task["claim"].get("launch_attempt_id") != args["launch_attempt_id"]:
@@ -183,6 +211,8 @@ class FakeNativeOps:
                 return self.w.recover_reply(args)
             prompt = args["launch_prompt"]
             assert len(prompt["prompt"]) <= 16000
+            if self.w.task(team).get("claim") and not self.w.recovery_checkpoint(team):
+                return {"ok": False, "error": {"code": "recovery_checkpoint_missing"}}
             self.w.start_attempt(team)
             self.w.admit(team)
             task = self.w.task(team)
@@ -534,6 +564,57 @@ class DeathAndRecovery(Base):
         self.assertEqual([(g["kind"], g["team"]) for g in grants], [("relaunch", second), ("recovery", second)])
         self.assertEqual(grants[1]["reference"], self.ops("recover-worker")[0]["request_id"])
         self.assertNotIn("exempt_relaunch", self.j.item("fix-answer"))
+
+    def test_conductor_checkpoint_makes_a_worker_killed_before_its_first_checkpoint_recoverable(self):
+        self.working()
+        team = self.team()
+        token = self.world.claim_token(team)
+        existing = self.world.checkpoints(team, token)
+        write(existing / "3.json", {"sequence": 3, "task_version": 0, "claim_token": token, "resume_payload": {}})
+        task = self.world.task(team)
+        task["claim"]["leased_until"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        self.world.save_task(team, task)
+        version = task["version"]
+        self.world.die(team)
+        self.tick()
+        published = self.ops("write-task-checkpoint")
+        self.assertEqual(len(published), 1)
+        self.assertEqual((published[0]["sequence"], published[0]["task_version"], published[0]["claim_token"]),
+                         (4, version, token))
+        payload = published[0]["resume_payload"]
+        self.assertEqual((payload["source"], payload["thread_id"], payload["exit_class"]), ("conductor", THREAD, "rust_panic"))
+        self.assertEqual(payload["worktree"], str(self.world.worktree(team)))
+        self.tick()
+        self.assertEqual(self.j.attempt("fix-answer")["status"], "recovered", "expired lease does not block recovery")
+
+    def test_without_checkpoint_native_refuses_recovery_and_the_item_blocks(self):
+        self.working()
+        with mock.patch.object(self.c, "publish_checkpoint"):
+            self.world.die(self.team())
+            self.tick()
+            self.tick()
+        self.assertEqual(self.j.item("fix-answer")["blocked"], "recovery_failed")
+        self.assertEqual(self.j.attempt("fix-answer")["recovery"]["error"]["code"], "recovery_checkpoint_missing")
+
+    def test_checkpoint_refusal_falls_through_to_recovery_error_handling(self):
+        self.working()
+        team = self.team()
+        task = self.world.task(team)
+        task["version"] += 7  # The Conductor reads this; native sees a different claim below.
+        self.world.save_task(team, task)
+        original = self.c.native.api
+
+        def conflicting(op, args, cwd, timeout=60, env=None):
+            if op == "write-task-checkpoint":
+                self.world.calls.append((op, args))
+                return {"ok": False, "error": {"code": "claim_conflict"}}
+            return original(op, args, cwd, timeout, env)
+        with mock.patch.object(self.c.native, "api", side_effect=conflicting):
+            self.world.die(team)
+            self.tick()
+            self.tick()
+        self.assertTrue(any(r.get("event") == "checkpoint_refused" for r in self.logs))
+        self.assertEqual(self.j.item("fix-answer")["blocked"], "recovery_failed")
 
     def test_stale_adoption_from_previous_generation_is_ignored(self):
         self.working()

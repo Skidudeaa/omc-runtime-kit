@@ -321,11 +321,12 @@ class NativeOps:
         self.reap()
         return self.exits.get(pid)
 
-    def api(self, op: str, args: dict, cwd, timeout: int = 60) -> dict:
+    def api(self, op: str, args: dict, cwd, timeout: int = 60, env: dict | None = None) -> dict:
         """The raw native envelope: {ok, data|error}. Never raises for a native refusal."""
         try:
             result = subprocess.run([str(self.runtime), "team", "api", op, "--input", json.dumps(args), "--json"],
-                                    cwd=cwd, capture_output=True, text=True, timeout=timeout)
+                                    cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                                    env={**os.environ, **env} if env else None)
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": {"code": "timeout", "message": f"{op} exceeded {timeout}s"}}
         try:
@@ -1003,6 +1004,7 @@ class Conductor:
         owner = owner_record(Path(att["team_state_root"]))
         if owner and not self.host.alive(owner.get("pid"), owner.get("process_started_at")):
             return self.orphan(step, item, att)
+        self.publish_checkpoint(step, att)
         mode, prompt, reason = self.continuity(step, att, exit, la)
         launch_prompt = {"mode": mode, "prompt": prompt}
         if mode == "resume":
@@ -1011,6 +1013,39 @@ class Conductor:
                                                   "retries": 0})
         self.dispatch_recovery(step, att)
         self.j.event(wid, "recovery_requested", mode=mode, reason=reason, exit_class=att["exit_class"])
+
+    def publish_checkpoint(self, step: dict, att: dict) -> None:
+        """Native recovery requeues a claim only from a checkpoint of that exact claim
+        (token + task version). A worker killed before its first checkpoint would be
+        unrecoverable, so the Conductor publishes one as the worker; the highest
+        sequence wins and carries the thread facts. Publishing checks owner, token
+        and version, never the lease.
+        """
+        b = step["binding"]
+        ts = Path(att["team_state_root"])
+        task = read_json(ts / "tasks" / f"task-{b['task']}.json") or {}
+        claim = task.get("claim") or {}
+        if task.get("status") != "in_progress" or claim.get("owner") != b["worker"] or not claim.get("token"):
+            self.log({"event": "checkpoint_skipped", "work_id": step["work_id"], "status": task.get("status")})
+            return
+        stem = b["task"] if str(b["task"]).startswith("task-") else f"task-{b['task']}"
+        folder = ts / "checkpoints" / stem / hashlib.sha256(claim["token"].encode()).hexdigest()
+        sequence = 1 + max((int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit()), default=0)
+        payload = {"source": "conductor", "reason": "provider death", "work_id": step["work_id"],
+                   "exit_class": att.get("exit_class"), "thread_id": att.get("thread_id"),
+                   "rollout_path": att.get("rollout_path"), "worktree": att.get("worktree"), "died_at": att.get("died_at")}
+        payload = {k: clip(v, 4000) if isinstance(v, str) else v for k, v in payload.items()}
+        reply = self.native.api("write-task-checkpoint", {
+            "team_name": b["team"], "task_id": b["task"], "worker": b["worker"], "claim_token": claim["token"],
+            "task_version": task.get("version"), "sequence": sequence, "resume_payload": payload},
+            b.get("leader"), env={"OMC_TEAM_WORKER": f"{b['team']}/{b['worker']}"})
+        if reply.get("ok"):
+            att["checkpoint_sequence"] = sequence
+            self.j.save_attempt(att)
+            self.j.event(step["work_id"], "checkpoint_published", sequence=sequence)
+        else:
+            # Fall through: recover-worker reports a missing/stale checkpoint itself.
+            self.log({"event": "checkpoint_refused", "work_id": step["work_id"], "error": reply.get("error")})
 
     def dispatch_recovery(self, step: dict, att: dict) -> None:
         """recover-worker (N6) while the runtime owner is alive; each dispatch has a fresh request id."""
