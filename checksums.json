@@ -82,7 +82,7 @@
   "workflow/launcher.py": "214ac50340053c0dd818d4c295a8dfcddb04a79523e15c10e166a756c320adfb",
   "workflow/pair_runtime.py": "6a7b5194146a9992b6929674a9b00583f4321343b67ac21465de507772e5d151",
   "workflow/process_observer.py": "52d64f892bd76c8ceba5af46b8e5acadd1a125bd7e03358c7ccbc1095177f18a",
-  "workflow/runtime.patch": "912a535d294d56fce39104bca8197d2e5d16fb736003b4556fae58a215800ec3",
+  "workflow/runtime.patch": "453608bb1f938ccb4b11105f7c42bdcccf8d62791548093d057ccea7ab50b457",
   "workflow/subscription_guard.py": "2c8b18d706ab6d49fda244363830d98b111aee2aad49d800885737d8c22db661",
   "workflow/test_codex_cage.py": "67ee61b7b2f9247b7634d002baab83e3e9464626c5f5c33fce609e386e5743db",
   "workflow/test_direction_supervision.py": "9ec3a8654400fb445868042c6131addca922912e1858d0006f0707232d049423",
