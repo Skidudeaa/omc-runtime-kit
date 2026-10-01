@@ -1,6 +1,6 @@
 # Night harvest handoff
 
-Written 2026-09-30. Code: `b85dcea` on `main` (not pushed). Scope: Redline/Night only; OMC is untouched.
+Written 2026-09-30; updated 2026-10-01 after the first live night. Code: `b85dcea` (harvest) and `e8a0180` (keep-awake and notification) on `main`, not pushed. Scope: Redline/Night only; OMC is untouched.
 
 ## What exists
 
@@ -52,19 +52,51 @@ Noctober24_UNBLOCKED over 3 days (`~/.governor/harvest/20260930-015855/`):
 - Input: 101 commits, 32 sessions, 246 owner prompts.
 - Output: 20 items, 0 UNVERIFIED, $1.58 on Opus.
 
-That ledger predates the untracked-clutter fix, so its Unclaimed section lists about 114 stale files. Rerun before adopting from it.
+That ledger predates the untracked-clutter fix. It was superseded by `~/.governor/harvest/20260930-202501/`:
+27 items, 4 with UNVERIFIED parts, unclaimed reduced to 6 commits, 5 pending paths and 7 sessions, $1.59.
+
+## First live night (2026-09-30, Mac)
+
+Setup:
+- `~/.governor/night.conf` now sets `REPO=/Users/thomasamosson/jan25/Noctober24_UNBLOCKED`, `MODEL=sonnet`, $10/night, $1.50/item, 1200s.
+- `night probe` passed on claude 2.1.285.
+
+Run:
+- Queued 7 adopted items, chosen as bug-shaped questions only (H07, H20, H12, H02, H13, H01, H16). Visual tuning, backend-only and idea items were skipped.
+- Report: `~/.governor/runs/2026-09-30/report.md`. Casefiles: `~/.governor-work/lab/Noctober24_UNBLOCKED-8e0ed3f6/`.
+- 7/7 completed, $1.61 total. Each item took 34–62s and $0.14–0.36.
+
+Findings:
+- **H20 abstained.** `processedSongsCache` (in NetworkManager, not where the ledger said) sets `totalCostLimit`, but both `setObject` sites omit `cost:`, so only `countLimit` (20/10) bounds it. The owner already deferred this in TODO.md:39. Whether the full-size Data is released after downsampling needs a runtime measurement. The lab proposed a simulator test: 25 synthetic 4000px multipart bodies, resident memory via `task_info`, run with and without cost. This is the candidate for the owner's first `--fix` loop, after the owner writes that test.
+- **H07 clear-bounded, with a non-bug note.** The 202 retry loop is not cancelled on song change. It polls for up to 240s and fills the cache for an artist already skipped. The view drops stale results, so nothing visible goes wrong.
+- **Five more clear-bounded:** H12, H02, H13, H01, H16.
+
+Observations that change the next build:
+- **Investigations are static and shallow.** 35–60s each, no build or run. "clear-bounded" means the specific question was checked, not that the feature works.
+- **Adopt picks the wrong quote.** It takes the first verified quote, which is often the symptom report rather than the intent behind the change. H07 carried "no artists photos are being displayed" and H20 carried "dispatch your hungriest… thugs". Fix by having synthesis mark which quote states the intent (e.g. `primary: true`), or by choosing the quote that best matches the night scope.
+- **Scope file paths can be wrong.** H20 named OptimizedSongTransitionManager, but the cache is in NetworkManager. Validation checks the `files` list but not paths named inside `night_scope`.
+
+Added in `e8a0180`:
+- `night go` wraps the run in `caffeinate -i -s` on macOS. Before this, a scheduled run silently didn't happen while the Mac slept.
+- `night_run.notify_done` posts a macOS banner at the end: items done, items to review, spend.
+  - The text goes to `osascript` as argv, because JSON-quoting broke on `·`.
+  - Tests set `NIGHT_NOTIFY=0`.
+- There is no phone notification yet. The owner may want ntfy or SMS, since an ICU week means away from the Mac.
 
 ## Open items, in priority order
 
 1. **Intent-conformance audit.** Adopted items feed residual-investigator, whose doctrine hunts hidden Python defects (error handling, docstring contradictions). It does not judge "does this SwiftUI feature do what the owner asked". The next build is a mode, or a doctrine variant, that takes the verbatim intent plus the confirming test as the oracle and returns a verdict: implemented / partial / missing / contradicts, with evidence. Decide whether this belongs in residual-investigator or in Night's own prompt.
-2. **Morning report ranking.** Rank Night's results by the ledger's value notes, not by queue order. Records carry `harvest: <stamp>/<Hnn>`, so the report can join back to the ledger.
-3. **Droplet.** It runs Night from `/root/redline` and hasn't pulled `b85dcea`. Harvest reads local transcripts only, so droplet sessions need a run on the droplet. Push first, and only with owner approval.
-4. **Redaction before clinical repos.** Redaction is regex-only (MRN/SSN/DOB/phone/email/long digit runs) and does not catch names. Review it before pointing harvest at somaNotes.
-5. **Scanning cost.** Each transcript is rescanned once per `--repo`. That's fine for one repo; with several, combine the roots into a single pass.
+2. **Primary intent quote, and checking paths inside the scope** (see "Observations"). This is cheap, and it improves every adopted item.
+3. **Morning report ranking.** Rank Night's results by the ledger's value notes, not by queue order. Records carry `harvest: <stamp>/<Hnn>`, so the report can join back to the ledger.
+4. **Droplet.** It runs Night from `/root/redline` and hasn't pulled `b85dcea`/`e8a0180`. Harvest reads local transcripts only, so droplet sessions need a run on the droplet. Push first, and only with owner approval.
+5. **Redaction before clinical repos.** Redaction is regex-only (MRN/SSN/DOB/phone/email/long digit runs) and does not catch names. Review it before pointing harvest at somaNotes.
+6. **Phone notification** (ntfy/SMS) when a night ends.
+7. **Scanning cost.** Each transcript is rescanned once per `--repo`. That's fine for one repo; with several, combine the roots into a single pass.
 
 ## Restart prompt
 
 > Read ~/jan25/omc/HANDOFF-2026-09-30-NIGHT-HARVEST.md and redline/harvest.py. Run `night test`. Then build
 > open item 1: an intent-conformance audit that uses the ledger's verbatim owner quote and confirming test as
 > the oracle. Start by reading residual-investigator's SKILL.md to decide whether it extends that doctrine or
-> becomes a Night mode. Verify on one real item from ~/.governor/harvest/latest/ledger.json (Noctober24 H02).
+> becomes a Night mode. Verify on a real item from ~/.governor/harvest/latest/ledger.json. Noctober24 H07 is
+> a good candidate: the intent is concrete, the code is landed, and last night's static pass is a baseline to beat.
