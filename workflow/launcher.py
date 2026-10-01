@@ -341,9 +341,9 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
     instructions += (
-        f"\nB runtime: {shlex.quote(str(root / 'bin/omc-pair-runtime'))}\n"
-        f"Step protocol reference: {root / 'STEP_PROTOCOL.md'}\n"
-        "Read the relevant protocol section for registration, lifecycle, recovery or delivery as needed. "
+        f"\nB runtime R: {shlex.quote(str(root / 'bin/omc-pair-runtime'))}\n"
+        f"Your verbs: R work add|status|decide|amend|cancel. Protocol: {root / 'STEP_PROTOCOL.md'}\n"
+        "The session Conductor owns launch, binding, renewal, recovery and team shutdown. "
         "Legacy skill examples do not override the supervised runtime.\n"
     )
     instructions += f"\nActive worker policy: {worker_policy}; default launch profile: {worker_profile}.\n"
@@ -358,9 +358,15 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "candidate_root": str(root)}), 0o600)
     budget_file = STATE / "budgets" / (name + ".json")
     dispatch_budget.create(budget_file, Path.cwd(), name)
-    command = shlex.join([
+    # One journal per session (C1). The Conductor launches every team from its
+    # registration workspace; workers reach this journal through the same variable.
+    journal = Path(scope[1]).parent / "pair-ledger"
+    journal.mkdir(parents=True, exist_ok=True)
+    lead_session = str(uuid.uuid4())
+    session_env = [
         "env", *[arg for key in profiles.API_ENV for arg in ("-u", key)],
         "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
+        "OMC_PAIR_JOURNAL=" + str(journal),
         "OMC_PAIR_BUDGET_FILE=" + str(budget_file),
         "OMC_PAIR_BUDGET_SCRIPT=" + str(root / "dispatch_budget.py"),
         "OMC_PAIR_BUDGET_PYTHON=" + select_python(),
@@ -372,32 +378,47 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "OMC_CAGE_LEDGER_INDEX=" + str(record.with_suffix(".ledgers.jsonl")),
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
-        str(CLAUDE), *lead_permissions(), "--model", lead_model, "--effort", "high",
-        # MCP bootstrap commands can source credentials after env scrubbing.
-        # OMC uses its native CLI and subscription-backed built-in lead tools.
-        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-        "--settings", json.dumps({"forceLoginMethod": "claudeai", "hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
-            "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
-        "--append-system-prompt", instructions, *([" ".join(args)] if args else []),
-    ])
+    ]
+
+    def lead_command(session_flag: list[str], prompt: list[str]) -> str:
+        return shlex.join([
+            *session_env, str(CLAUDE), *lead_permissions(), *session_flag, "--model", lead_model, "--effort", "high",
+            # MCP bootstrap commands can source credentials after env scrubbing.
+            # OMC uses its native CLI and subscription-backed built-in lead tools.
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--settings", json.dumps({"forceLoginMethod": "claudeai", "hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
+                "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
+            "--append-system-prompt", instructions, *prompt,
+        ])
     # tmux has a bounded command-message size. Keep the full prompt/settings in
     # a private session launch file rather than sending them through its socket.
     launch_file = record.with_suffix('.sh')
-    release.atomic_file(launch_file, ('#!/bin/bash\nexec ' + command + '\n').encode(), 0o700)
-    result = subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", str(Path.cwd()),
-                             "/bin/bash", "--noprofile", "--norc", str(launch_file)], env=child_env)
+    release.atomic_file(launch_file, ('#!/bin/bash\nexec ' + lead_command(
+        ["--session-id", lead_session], [" ".join(args)] if args else []) + '\n').encode(), 0o700)
+    # The Conductor resumes this exact conversation if the lead pane dies while work is live.
+    resume_file = record.with_suffix('.resume.sh')
+    release.atomic_file(resume_file, ('#!/bin/bash\nexec ' + lead_command(
+        ["--resume", lead_session], []) + ' "$@"\n').encode(), 0o700)
+    result = subprocess.run(["tmux", "new-session", "-d", "-s", name, "-c", str(Path.cwd()), "-P", "-F", "#{pane_id}",
+                             "/bin/bash", "--noprofile", "--norc", str(launch_file)], env=child_env,
+                            capture_output=True, text=True)
     if result.returncode:
         raise ValueError("B tmux launch failed; no other session was touched.")
+    lead_pane = (result.stdout or "").strip() or f"{name}:0.0"
     subprocess.run(["tmux", "set-option", "-t", name, "mouse", "on"], check=True)
-    # External check-in timer: a detached window in the same session so it dies with B.
-    throttle = shlex.join([
-        sys.executable, str(root / "throttle.py"),
+    # The session Conductor: a detached window in the same session so it dies with B.
+    conductor = shlex.join([
+        *session_env, sys.executable, str(root / "conductor.py"),
         "--session", name, "--project", str(Path.cwd()),
         "--runtime", str(root / "bin/omc-pair-runtime"),
-        "--log", str(STATE / "throttle" / f"{name}.jsonl"),
+        "--log", str(STATE / "conductor" / f"{name}.jsonl"),
         "--budget-file", str(budget_file),
+        "--lead-pane", lead_pane, "--lead-session-id", lead_session, "--lead-resume-script", str(resume_file),
     ])
-    subprocess.run(["tmux", "new-window", "-d", "-t", name, "-n", "throttle", throttle], env=child_env, check=True)
+    conductor_file = record.with_suffix('.conductor.sh')
+    release.atomic_file(conductor_file, ('#!/bin/bash\nexec ' + conductor + '\n').encode(), 0o700)
+    subprocess.run(["tmux", "new-window", "-d", "-t", name, "-n", "conductor",
+                    shlex.join(["/bin/bash", "--noprofile", "--norc", str(conductor_file)])], env=child_env, check=True)
     subprocess.run(["tmux", "select-window", "-t", f"{name}:0"], env=child_env)
     return name
 
@@ -461,6 +482,7 @@ def main() -> int:
                   "omc budget limit --session NAME --teams N --worker-launches N --reason TEXT — set explicit user ceilings outside OMC.\n"
                   "omc budget extend --session NAME --teams N --worker-launches N --reason TEXT — owner raises explicit ceilings.\n"
                   "omc --check — verify the runtime without launching.\n"
+                  "omc work status|add|decide|amend|cancel — the lead's verbs; the session Conductor does the lifecycle.\n"
                   "omc team status/shutdown ...; omc step ... — supervised inspection and recovery.\n"
                   "omc --legacy [args] — explicit unsupervised fallback.\n"
                   "omc-pair is a legacy alias that runs omc. Fast mode is disabled for all workers.")
@@ -487,7 +509,7 @@ def main() -> int:
                     raise ValueError("--worker-policy requires medium-first, high-first, or deep-first")
                 worker_policy = value
         if seen:
-            if (args[:1] in (["--legacy"], ["--baseline"], ["team"], ["step"], ["--status"], ["budget"], ["--budget"])
+            if (args[:1] in (["--legacy"], ["--baseline"], ["team"], ["step"], ["work"], ["--status"], ["budget"], ["--budget"])
                     or (args != ["--check"] and not is_launch(args))):
                 raise ValueError("Model and worker policy options apply to new supervised sessions or --check.")
         if args[:1] in (["--legacy"], ["--baseline"]):
@@ -515,7 +537,7 @@ def main() -> int:
             return 0
         if args[:1] == ["team"] and is_launch(args):
             raise ValueError("Start supervised work with omc [task text]; raw team launch requires omc --legacy team [...].")
-        if args[:1] in (["team"], ["step"]):
+        if args[:1] in (["team"], ["step"], ["work"]):
             # Cleanup must use the same lifecycle gate as supervised execution.
             # Source edits or signed-out clients must not strand existing teams:
             # verify frozen runtime integrity, without new-launch prerequisites.

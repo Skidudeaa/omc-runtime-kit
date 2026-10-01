@@ -199,6 +199,24 @@ class KitTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "real directory"):
                     profiles.worker_state_root(env)
 
+    def test_session_journal_grant_is_exact_real_state_pair_ledger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            team = root / "baseline/.omc/state/team/example"
+            team.mkdir(parents=True)
+            journal = root / "project/.omc/state/pair-ledger"
+            journal.mkdir(parents=True)
+            env = {"OMC_TEAM_WORKER": "example/worker-1", "OMC_TEAM_LEADER_CWD": str(root / "baseline"),
+                   "OMC_TEAM_STATE_ROOT": str(team), "OMC_PAIR_JOURNAL": str(journal)}
+            with mock.patch.object(profiles, "canonical_team_state_root", return_value=team):
+                self.assertEqual(profiles.worker_state_root(env), [str(team), str(journal)])
+                link = root / "link"
+                link.symlink_to(root / "project")
+                for bad in (str(link / ".omc/state/pair-ledger"), "relative/state/pair-ledger",
+                            str(root / "project/.omc/state"), str(root / "missing/state/pair-ledger")):
+                    with self.assertRaisesRegex(ValueError, "OMC_PAIR_JOURNAL"):
+                        profiles.worker_state_root({**env, "OMC_PAIR_JOURNAL": bad})
+
     def test_medium_trial_profile_does_not_change_baseline_and_rejects_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

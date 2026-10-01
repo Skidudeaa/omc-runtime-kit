@@ -297,6 +297,64 @@ class BudgetTests(unittest.TestCase):
         budget.run(self.file, "status", codex_home=self.codex)
         self.assertEqual(set(self.root.iterdir()), before)
 
+    def grant(self, kind, team, reference="r1"):
+        with mock.patch.dict(budget.os.environ, {"OMC_TEAM_WORKER": ""}):
+            return budget.grant_recovery(self.file, kind=kind, team=team, worker="worker-1",
+                                         reference=reference, reason="verified provider death")
+
+    def test_conductor_recovery_grants_bypass_default_allowances_only(self):
+        budget.run(self.file, "reserve", team="first", workers=1, codex_home=self.codex)
+        for _ in range(3):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        self.grant("recovery", "first")
+        view = budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        self.assertEqual(view["worker_attempts"][-1]["recovery"], "recovery")
+        self.assertEqual((view["recovery_launches"], view["worker_launches_remaining"]),
+                         ({"teams": 0, "worker_launches": 1}, 1))
+        with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        for team in ("second", "third"):
+            budget.run(self.file, "reserve", team=team, workers=1, codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "lead continuation required"):
+            budget.run(self.file, "reserve", team="relaunch", workers=1, codex_home=self.codex)
+        self.grant("recovery", "relaunch")
+        with self.assertRaisesRegex(ValueError, "lead continuation required"):
+            budget.run(self.file, "reserve", team="relaunch", workers=1, codex_home=self.codex)
+        self.grant("relaunch", "relaunch")
+        budget.run(self.file, "reserve", team="relaunch", workers=1, codex_home=self.codex)
+        budget.run(self.file, "reserve-worker", team="relaunch", worker="worker-1", codex_home=self.codex)
+        view = budget.run(self.file, "status", codex_home=self.codex)
+        self.assertEqual(view["recovery_launches"], {"teams": 1, "worker_launches": 2})
+        self.assertEqual((view["team_launches_remaining"], view["continuation_reasons"]), (0, ["teams"]))
+        decided = budget.run(self.file, "decide", evidence="e", next_action="n", codex_home=self.codex)
+        self.assertEqual(decided["limits"]["teams"], 3 + budget.CONTINUATION_TEAMS, "recoveries do not inflate grants")
+
+    def test_recovery_grants_respect_owner_ceilings_expiry_and_worker_identity(self):
+        budget.run(self.file, "reserve", team="first", workers=1, codex_home=self.codex)
+        budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        with mock.patch.dict(budget.os.environ, {}, clear=True):
+            budget.set_limit(self.file, limits={"worker_launches": 2}, reason="User ceiling", codex_home=self.codex)
+        self.grant("recovery", "first")
+        budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        self.grant("recovery", "first", "r2")
+        with self.assertRaisesRegex(ValueError, "explicit owner"):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        state = budget.load(self.file)
+        state["hard_dispatch_limits"] = {}
+        for grant in state["recovery_grants"]:
+            grant["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        budget.atomic_write(self.file, state)
+        for _ in range(2):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        with self.assertRaisesRegex(ValueError, "worker launch budget exhausted"):
+            budget.run(self.file, "reserve-worker", team="first", worker="worker-1", codex_home=self.codex)
+        with mock.patch.dict(budget.os.environ, {"OMC_TEAM_WORKER": "first/worker-1"}):
+            with self.assertRaisesRegex(ValueError, "supervisor"):
+                budget.grant_recovery(self.file, kind="recovery", team="first", worker="worker-1",
+                                      reference="x", reason="self-granted")
+
     def test_extension_rejects_implicit_or_lower_limits(self):
         with mock.patch.dict(budget.os.environ, {}, clear=True):
             for limits, reason in (({}, "reason"), ({"teams": 4}, ""), ({"teams": 2}, "reason"),

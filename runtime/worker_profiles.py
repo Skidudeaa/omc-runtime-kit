@@ -360,6 +360,16 @@ def worker_state_root(env: dict[str, str]) -> list[str]:
         if ledger.is_symlink() or not ledger.is_dir():
             raise ValueError("Pair step ledger must be a real directory")
         roots.append(str(ledger.resolve(strict=True)))
+    # The session Conductor launches teams from each registration workspace, so the
+    # one session journal can live outside this team's state root. Grant exactly it.
+    journal = env.get("OMC_PAIR_JOURNAL")
+    if journal:
+        path = Path(journal)
+        if (not path.is_absolute() or path.name != "pair-ledger" or path.parent.name != "state"
+                or not path.is_dir() or os.path.realpath(path) != str(path)):
+            raise ValueError("OMC_PAIR_JOURNAL must be an absolute real state/pair-ledger directory")
+        if str(path) not in roots:
+            roots.append(str(path))
     if sys.platform == "linux" and env.get(SESSION_ENV):
         # Team cwd may differ from session launch cwd; grant only the validated
         # private mailbox, never the original project or a caller-selected path.

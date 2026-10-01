@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import shutil
 import shlex
@@ -305,6 +306,24 @@ class LauncherTests(unittest.TestCase):
                     self.assertIn("--strict-mcp-config", argv)
                     self.assertEqual(json.loads(argv[argv.index("--mcp-config") + 1]), {"mcpServers": {}})
                     self.assertEqual(launch_file.stat().st_mode & 0o777, 0o700)
+                    # Lead continuity and the session Conductor share one session id and journal.
+                    lead_session = argv[argv.index("--session-id") + 1]
+                    self.assertEqual(str(uuid.UUID(lead_session)), lead_session)
+                    resume = shlex.split(launch_file.with_suffix(".resume.sh").read_text().partition("\n")[2])
+                    self.assertEqual(resume[resume.index("--resume") + 1], lead_session)
+                    self.assertNotIn("--session-id", resume)
+                    self.assertEqual(resume[resume.index("--model") + 1], "opus[1m]")
+                    conductor_argv = shlex.split(launch_file.with_suffix(".conductor.sh").read_text().partition("\n")[2])
+                    self.assertEqual(conductor_argv[conductor_argv.index("--lead-session-id") + 1], lead_session)
+                    self.assertEqual(conductor_argv[conductor_argv.index("--lead-resume-script") + 1],
+                                     str(launch_file.with_suffix(".resume.sh")))
+                    journal = next(a for a in argv if a.startswith("OMC_PAIR_JOURNAL=")).split("=", 1)[1]
+                    self.assertIn("OMC_PAIR_JOURNAL=" + journal, conductor_argv)
+                    self.assertTrue(journal.endswith("/state/pair-ledger") and Path(journal).is_dir())
+                    self.assertEqual(os.path.realpath(journal), journal)
+                    windows = real_run(["tmux", "-L", socket, "list-windows", "-t", first, "-F", "#{window_name}"],
+                                       capture_output=True, text=True, check=True).stdout.split()
+                    self.assertIn("conductor", windows)
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]

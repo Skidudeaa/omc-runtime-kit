@@ -25,6 +25,15 @@ TOKEN_POLICY = "advisory-v2"
 DISPATCH_POLICY = "lead-managed"
 CONTINUATION_TEAMS = 2
 CONTINUATION_WORKERS = 2
+# The session Conductor grants a recovery launch just before it asks native to
+# replace a verified-dead provider or relaunch after a startup/owner failure.
+RECOVERY_GRANT_TTL = timedelta(minutes=15)
+RECOVERY_KINDS = {"recovery", "relaunch"}
+
+
+def ordinary(entries: list[dict]) -> list[dict]:
+    """Launches charged to default allowances; Conductor recoveries are not."""
+    return [x for x in entries if not x.get("recovery")]
 
 
 def utcnow() -> datetime:
@@ -244,11 +253,13 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
                 host_limit = max(host_limit, extension["limits"].get("host_raw_tokens", host_limit))
     launches = state["launches"]
     attempts = state["worker_attempts"]
+    charged = {"teams": len(ordinary(launches)), "worker_launches": len(ordinary(attempts))}
     explicit = explicit_dispatch_limits(state)
+    # Explicit owner ceilings bound every launch, recoveries included.
     dispatch_stops = [key for key, used in (("teams", len(launches)), ("worker_launches", len(attempts)))
                       if key in explicit and used >= explicit[key]]
-    continuation = [key for key, used in (("teams", len(launches)), ("worker_launches", len(attempts)))
-                    if used >= limits[key] and used < explicit.get(key, float("inf"))]
+    continuation = [key for key in ("teams", "worker_launches")
+                    if charged[key] >= limits[key] and charged[key] < explicit.get(key, float("inf"))]
     reviewed_through = max((r["raw_tokens"] for r in state["reviews"]), default=0)
     pending_review = spent["raw_tokens"] - reviewed_through >= REVIEW_EVERY_TOKENS
     # Raw traffic includes cached input and cannot stand in for provider quota.
@@ -265,8 +276,10 @@ def snapshot(state: dict, codex_home: Path | None = None) -> dict:
             "host_seven_day_raw_tokens": host_total,
             "max_host_seven_day_raw_tokens": host_limit,
             "launches": launches, "worker_attempts": attempts,
-            "team_launches_remaining": max(0, limits["teams"] - len(launches)),
-            "worker_launches_remaining": max(0, limits["worker_launches"] - len(attempts)),
+            "recovery_launches": {"teams": len(launches) - charged["teams"],
+                                  "worker_launches": len(attempts) - charged["worker_launches"]},
+            "team_launches_remaining": max(0, limits["teams"] - charged["teams"]),
+            "worker_launches_remaining": max(0, limits["worker_launches"] - charged["worker_launches"]),
             "lead_review_due": pending_review, "lead_review_required": False, "hard_limit_reached": False,
             "dispatch_policy": DISPATCH_POLICY, "explicit_dispatch_limits": explicit,
             "dispatch_stop_reasons": dispatch_stops,
@@ -314,6 +327,41 @@ def extend(path: Path, *, limits: dict, reason: str, codex_home: Path | None = N
         return snapshot(state, codex_home)
 
 
+def take_grant(state: dict, team: str, slot: str, worker: str = "") -> dict | None:
+    """Consume one unexpired Conductor grant for this team (and worker) launch."""
+    now = utcnow()
+    for grant in state.get("recovery_grants", []):
+        if (grant["team"] == team and not grant.get(slot) and timestamp(grant["expires_at"]) > now
+                and (slot == "team_used_at" or grant["worker"] == worker)
+                and (slot == "worker_used_at" or grant["kind"] == "relaunch")):
+            grant[slot] = now.isoformat()
+            return grant
+    return None
+
+
+def grant_recovery(path: Path, *, kind: str, team: str, worker: str, reference: str, reason: str) -> dict:
+    """Conductor-only: the next native launch for this team/worker is a recovery.
+
+    `recovery` covers one replacement provider (native recover-worker); `relaunch`
+    covers one new team and its first worker after a startup or runtime-owner failure.
+    """
+    if os.environ.get("OMC_TEAM_WORKER"):
+        raise ValueError("recovery grants belong to the session supervisor, not a worker")
+    if kind not in RECOVERY_KINDS or not team or not worker or not reference or not reason.strip():
+        raise ValueError("recovery grant needs kind, team, worker, reference and reason")
+    if path.is_symlink():
+        raise ValueError("budget path must not be a symlink")
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load(path)
+        now = utcnow()
+        grant = {"kind": kind, "team": team, "worker": worker, "reference": reference, "reason": reason.strip(),
+                 "at": now.isoformat(), "expires_at": (now + RECOVERY_GRANT_TTL).isoformat()}
+        state.setdefault("recovery_grants", []).append(grant)
+        atomic_write(path, state)
+        return grant
+
+
 def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker: str = "",
         evidence: str = "", next_action: str = "", codex_home: Path | None = None) -> dict:
     if path.is_symlink():
@@ -335,10 +383,12 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
             if len(state["launches"]) + 1 > explicit.get("teams", float('inf')) or \
                     len(state["worker_attempts"]) + workers > explicit.get("worker_launches", float('inf')):
                 raise ValueError("OMC explicit owner dispatch limit exhausted; an owner extension is required")
-            if view["team_launches_remaining"] < 1 or view["worker_launches_remaining"] < workers:
+            grant = take_grant(state, team, "team_used_at") if workers == 1 else None
+            if not grant and (view["team_launches_remaining"] < 1 or view["worker_launches_remaining"] < workers):
                 raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action. Default launch allowances do not require owner approval.")
             state["launches"].append({"team": team, "workers": workers,
-                                      "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"]})
+                                      "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"],
+                                      **({"recovery": grant["kind"], "reference": grant["reference"]} if grant else {})})
             atomic_write(path, state)
             view = snapshot(state, codex_home)
         elif operation == "reserve-worker":
@@ -349,12 +399,15 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
                 raise ValueError("OMC team worker fanout budget exhausted")
             if len(state["worker_attempts"]) >= view["explicit_dispatch_limits"].get("worker_launches", float('inf')):
                 raise ValueError("OMC explicit owner worker limit exhausted; an owner extension is required")
-            if sum(x["team"] == team for x in state["worker_attempts"]) >= MAX_WORKER_ATTEMPTS_PER_TEAM:
-                raise ValueError("OMC worker launch budget exhausted for this team's startup attempts; preserve current team state and diagnose the startup failure")
-            if view["worker_launches_remaining"] < 1:
-                raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action")
+            grant = take_grant(state, team, "worker_used_at", worker)
+            if not grant:
+                if sum(x["team"] == team for x in ordinary(state["worker_attempts"])) >= MAX_WORKER_ATTEMPTS_PER_TEAM:
+                    raise ValueError("OMC worker launch budget exhausted for this team's startup attempts; preserve current team state and diagnose the startup failure")
+                if view["worker_launches_remaining"] < 1:
+                    raise ValueError("OMC lead continuation required; use `omc budget decide` with evidence and next action")
             state["worker_attempts"].append({"team": team, "worker": worker,
-                                             "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"]})
+                                             "at": utcnow().isoformat(), "raw_tokens_at_launch": view["raw_tokens"],
+                                             **({"recovery": grant["kind"], "reference": grant["reference"]} if grant else {})})
             atomic_write(path, state)
             view = snapshot(state, codex_home)
         elif operation == "decide":
@@ -365,8 +418,8 @@ def run(path: Path, operation: str, *, team: str = "", workers: int = 0, worker:
             state["reviews"].append({"at": utcnow().isoformat(), "raw_tokens": view["raw_tokens"],
                                      "evidence": evidence.strip(), "next_action": next_action.strip(),
                                      "dispatch_allowance": {
-                                         "teams": len(state["launches"]) + CONTINUATION_TEAMS,
-                                         "worker_launches": len(state["worker_attempts"]) + CONTINUATION_WORKERS}})
+                                         "teams": len(ordinary(state["launches"])) + CONTINUATION_TEAMS,
+                                         "worker_launches": len(ordinary(state["worker_attempts"])) + CONTINUATION_WORKERS}})
             atomic_write(path, state)
             view = snapshot(state, codex_home)
         elif operation != "status":

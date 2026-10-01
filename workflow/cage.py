@@ -270,6 +270,8 @@ def main():
         leader = Path(os.environ.get('OMC_TEAM_LEADER_CWD') or os.environ.get('OMC_CAGE_LEADER') or data['cwd'])
         ledger = Native(leader).team_root('pair-ledger').parent.parent / 'pair-ledger'
         ledgers = {ledger}
+        if os.environ.get('OMC_PAIR_JOURNAL'):
+            ledgers.add(Path(os.environ['OMC_PAIR_JOURNAL']))
         index = os.environ.get('OMC_CAGE_LEDGER_INDEX')
         if index and Path(index).exists():
             if Path(index).is_symlink():
