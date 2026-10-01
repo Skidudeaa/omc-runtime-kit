@@ -557,7 +557,13 @@ class Conductor:
         return False
 
     def notify_lead(self, step: dict | None, key: str, text: str) -> bool:
-        """One concise notice per key, through the native leader mailbox (throttle's channel)."""
+        """One concise notice per key, typed into the live lead pane.
+
+        Nothing wakes a Claude lead for native mailbox mail, and the native team's
+        leader pane is the Conductor's own pane (it launches the teams), so the
+        mailbox alone left notices unread in the first live proof. The mailbox copy
+        stays as the durable record; delivery succeeds only once the lead sees it.
+        """
         if self.j.sent(key) or self.retry_after.get(key, self.clock()) > self.clock():
             return self.j.sent(key)
         binding = (step or {}).get("binding") or {}
@@ -565,9 +571,12 @@ class Conductor:
         if binding.get("team"):
             reply = self.native.api("send-message", {"team_name": binding["team"], "from_worker": SENDER,
                                                      "to_worker": LEADER, "body": body}, binding.get("leader"))
-            ok = bool(reply.get("ok"))
+            if not reply.get("ok"):
+                self.log({"event": "lead_mailbox_copy_failed", "key": key, "error": reply.get("error")})
+        if self.lead is not None:
+            ok = bool(self.lead.alive() and self.lead.type("[omc-conductor] " + text))
         else:
-            ok = bool(self.lead and self.lead.type("[omc-conductor] " + text))
+            ok = bool(binding.get("team")) and bool(reply.get("ok"))
         if ok:
             self.j.mark_sent(key, {"text": text})
             self.j.event((step or {}).get("work_id"), "lead_notice", text=clip(text, 400))

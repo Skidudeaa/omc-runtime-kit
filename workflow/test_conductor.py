@@ -300,7 +300,7 @@ class FakeLedgerNative:
 
 class FakeLead:
     def __init__(self):
-        self.pane_alive, self.exists, self.relaunched = True, True, []
+        self.pane_alive, self.exists, self.relaunched, self.typed = True, True, [], []
         self.session_id = "lead-uuid"
 
     def session_exists(self):
@@ -315,6 +315,9 @@ class FakeLead:
         return "%77"
 
     def type(self, text):
+        if not self.pane_alive:
+            return False
+        self.typed.append(text)
         return True
 
 
@@ -444,6 +447,26 @@ class LaunchAndBind(Base):
         found = conductor.capture_thread(FakeHost(World(self.root, self.repo)), 1, str(self.world.worktree(team)),
                                          (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(), self.root / "elsewhere")
         self.assertEqual((found["thread_id"], found["method"]), (THREAD, "session_meta"))
+
+
+class LeadNotices(Base):
+    def test_bound_step_notice_reaches_lead_pane_and_mailbox_copy(self):
+        """Live proof regression: a mailbox-only notice was never seen by the Claude lead."""
+        self.working()
+        step = self.step()
+        self.assertTrue(self.c.notify_lead(step, "ready:x", "work fix-answer step_ready; acceptance PASSED"))
+        self.assertTrue(any("acceptance PASSED" in text for text in self.lead.typed), self.lead.typed)
+        copies = [a for a in self.ops("send-message") if a["to_worker"] == conductor.LEADER]
+        self.assertTrue(any("acceptance PASSED" in a["body"] for a in copies))
+        typed = len(self.lead.typed)
+        self.assertTrue(self.c.notify_lead(step, "ready:x", "again"))
+        self.assertEqual(len(self.lead.typed), typed, "one notice per key")
+
+    def test_dead_lead_pane_retries_instead_of_marking_sent(self):
+        self.working()
+        self.lead.pane_alive = False
+        self.assertFalse(self.c.notify_lead(self.step(), "ready:y", "pending notice"))
+        self.assertFalse(self.j.sent("ready:y"))
 
 
 class DeathAndRecovery(Base):
