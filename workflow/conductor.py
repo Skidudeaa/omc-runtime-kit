@@ -1127,7 +1127,7 @@ class Conductor:
                     f"exit evidence {(previous.get('exit') or {}).get('path')}")
         try:
             adopted = self.execute("adopt", wid, worker=b["worker"], profile=b["profile"], failure_class="environment",
-                                   recovery=recovery, preserve=True)
+                                   recovery=recovery, preserve=True, crash=True, continuity=att["continuity"])
         except GateError as error:
             self.log({"event": "adopt_pending", "work_id": wid, "error": str(error)})
             return

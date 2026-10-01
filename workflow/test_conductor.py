@@ -446,6 +446,26 @@ class DeathAndRecovery(Base):
         self.assertEqual((self.world.worktree(team) / "main.py").read_text(), "answer = 41\n")
         self.assertEqual(self.world.shutdowns, [], "a team with a live claim is never shut down")
 
+    def test_crash_recoveries_do_not_consume_explicit_attempt_budget(self):
+        self.add(attempt_limit=1)
+        self.tick()
+        self.world.admit(self.team())
+        self.tick()
+        self.as_worker("claim", expected_version=1)
+        team = self.team()
+        for n in (1, 2):
+            self.tick()
+            self.world.die(team, ended=self.now + timedelta(minutes=5))
+            self.tick()
+            self.tick()
+            self.world.adopt(team, self.ops("recover-worker")[-1]["request_id"])
+            self.tick()
+            s = self.step()
+            self.assertEqual((s["attempt"], s["crash_recoveries"], s["phase"]), (1 + n, n, "working"))
+            self.assertEqual((s["history"][-1]["crash"], s["history"][-1]["continuity"]), (True, "fresh_cold"))
+        with self.assertRaisesRegex(GateError, "budget exhausted"):
+            self.ledger.require_attempt({**s, "crash_recoveries": 0})
+
     def test_stale_adoption_from_previous_generation_is_ignored(self):
         self.working()
         team = self.team()
@@ -731,6 +751,18 @@ class WorkVerbs(Base):
             self.assertEqual(conductor.work_main(["status", "--json"]), 0)
         self.assertEqual(json.loads(out.getvalue()), {"ok": True, "data": []})
         self.assertTrue((journal / "steps.sqlite3").is_file())
+
+
+class LeadInstructions(unittest.TestCase):
+    def test_lead_documents_use_the_five_verbs_without_lifecycle_mechanics(self):
+        here = Path(conductor.__file__).resolve().parent
+        for name in ("coordinator.txt", "STEP_PROTOCOL.md"):
+            text = (here / name).read_text()
+            for verb in ("add", "status", "decide", "amend", "cancel"):
+                self.assertIn(verb, text)
+            for stale in ("Claims expire after 15 minutes", "lead calls `step bind`", "launch native teams asynchronously",
+                          "Checkpoints and heartbeats do not renew", "stop the old team through native shutdown"):
+                self.assertNotIn(stale, text, name)
 
 
 if __name__ == "__main__":

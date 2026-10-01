@@ -546,7 +546,10 @@ class Ledger:
         # Historical trials keep their original budget. New mandates carry an
         # explicit limit or no numerical cap; every retry still needs a lead decision.
         limit = s['contract'].get('attempt_limit', 2)
-        require(limit is None or s['attempt'] < limit, 'attempt budget exhausted')
+        # A provider crash or dead runtime owner is not a failed attempt at the work:
+        # those generations stay in history but do not consume the budget.
+        used = s['attempt'] - s.get('crash_recoveries', 0)
+        require(limit is None or used < limit, 'attempt budget exhausted')
 
     def workspace(self, s):
         return Path(s.get("binding", {}).get("workspace", s["contract"]["workspace"]))
@@ -867,7 +870,7 @@ class Ledger:
                 s["process"] = proof["process"]
                 s["failure"] = {"class": "environment", "evidence": args["evidence"], "orphan": proof["owner"]}
                 s["checkpoint"] = self.checkpoint(s, "retire-orphan")
-                s.update(phase="failed", pending=None)
+                s.update(phase="failed", pending=None, crash_recoveries=s.get("crash_recoveries", 0) + 1)
             elif op == "cancel":
                 self.actor(leader=True)
                 require(s["phase"] != "completed" and not s.get("cancelled"), "step is already completed or cancelled")
@@ -881,7 +884,10 @@ class Ledger:
             elif op == "adopt":
                 self.actor(leader=True)
                 require(s.get("binding") and s["phase"] != "completed", "no recoverable binding")
-                self.require_attempt(s)
+                # crash: the supervisor replaced a provider verified dead (stopped() below).
+                crash = args.get("crash") is True
+                if not crash:
+                    self.require_attempt(s)
                 require(s.get("process") and self.native.stopped(s["process"]), "old worker still live")
                 require(args.get("recovery") and args.get("failure_class") in CLASSES, "recovery evidence and failure classification required")
                 b = dict(s["binding"], worker=args["worker"], profile=args["profile"])
@@ -895,7 +901,10 @@ class Ledger:
                 require(task["status"] == "in_progress" and claim.get("owner") == b["worker"] and adoption.get("replacement_worker") == b["worker"], "native authenticated recovery adoption required")
                 observed = self.native.process(b)
                 require(claim.get("launch_attempt_id") == observed["launch_attempt"], "recovery launch identity differs")
-                s["history"].append({"attempt": s["attempt"], "binding": s["binding"], "claim": s.get("claim"), "checkpoint": s.get("checkpoint"), "recovery": args["recovery"], "failure_class": args["failure_class"]})
+                s["history"].append({"attempt": s["attempt"], "binding": s["binding"], "claim": s.get("claim"), "checkpoint": s.get("checkpoint"), "recovery": args["recovery"], "failure_class": args["failure_class"],
+                                     **({"crash": True, "continuity": args.get("continuity")} if crash else {})})
+                if crash:
+                    s["crash_recoveries"] = s.get("crash_recoveries", 0) + 1
                 # A supervised crash replacement continues the same authority: an open
                 # request, decision or proof survives. Otherwise a fresh decision is needed.
                 keep = args.get("preserve") is True and s["phase"] in {"working", "awaiting_lead", "awaiting_ack", "held", "accepted"}
