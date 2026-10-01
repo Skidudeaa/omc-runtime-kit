@@ -466,6 +466,75 @@ class DeathAndRecovery(Base):
         with self.assertRaisesRegex(GateError, "budget exhausted"):
             self.ledger.require_attempt({**s, "crash_recoveries": 0})
 
+    def test_startup_failed_rebind_does_not_consume_explicit_attempt_budget(self):
+        self.add(attempt_limit=1)
+        self.tick()
+        first = self.team()
+        self.world.admit(first)
+        self.tick()
+        self.world.alive.discard(self.world.provider(first))
+        self.tick()
+        s = self.step()
+        self.assertEqual((s["phase"], s["crash_recoveries"], s["failure"]["before_claim"]), ("failed", 1, True))
+        self.tick()
+        second = self.team()
+        self.assertNotEqual(second, first)
+        self.world.admit(second)
+        self.tick()
+        s = self.step()
+        self.assertEqual((s["phase"], s["attempt"], s["binding"]["team"]), ("bound", 2, second))
+        self.assertEqual(self.as_worker("claim", expected_version=1)["phase"], "working")
+
+    def recover_once(self, team):
+        self.tick()
+        self.world.die(team, ended=self.now + timedelta(minutes=5))
+        self.tick()
+        self.tick()
+        if self.j.item("fix-answer").get("blocked"):
+            return False
+        self.world.adopt(team, self.ops("recover-worker")[-1]["request_id"])
+        self.tick()
+        return True
+
+    def test_fourth_crash_within_window_blocks_until_lead_retry(self):
+        self.working(with_rollout=False)
+        team = self.team()
+        self.assertTrue(all(self.recover_once(team) for _ in range(conductor.CRASH_RECOVERY_LIMIT)))
+        self.assertFalse(self.recover_once(team))
+        self.assertEqual(self.j.item("fix-answer")["blocked"], "crash_loop")
+        self.assertEqual(len(self.ops("recover-worker")), conductor.CRASH_RECOVERY_LIMIT)
+        self.assertTrue(any("recovery stopped" in a["body"] for a in self.ops("send-message") if a["to_worker"] == "leader-fixed"))
+        with mock.patch.object(conductor, "utcnow", lambda: self.now):
+            conductor.work_decide(self.j, {"work_id": "fix-answer", "decision": "retry", "reason": "fixed env"})
+        self.tick()
+        self.assertEqual(len(self.ops("recover-worker")), conductor.CRASH_RECOVERY_LIMIT + 1)
+
+    def test_recoveries_and_startup_relaunches_write_budget_grants(self):
+        import dispatch_budget
+        budget = self.root / "budget.json"
+        dispatch_budget.create(budget, self.repo, "omc-pair-test")
+        self.c.budget_file = budget
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex")}):
+            self.add()
+            self.tick()
+            first = self.team()
+            self.world.admit(first)
+            self.tick()
+            self.world.alive.discard(self.world.provider(first))
+            self.tick()
+            self.tick()
+            second = self.team()
+            self.world.admit(second)
+            self.tick()
+            self.as_worker("claim", expected_version=1)
+            self.tick()
+            self.world.die(second)
+            self.tick()
+        grants = dispatch_budget.load(budget)["recovery_grants"]
+        self.assertEqual([(g["kind"], g["team"]) for g in grants], [("relaunch", second), ("recovery", second)])
+        self.assertEqual(grants[1]["reference"], self.ops("recover-worker")[0]["request_id"])
+        self.assertNotIn("exempt_relaunch", self.j.item("fix-answer"))
+
     def test_stale_adoption_from_previous_generation_is_ignored(self):
         self.working()
         team = self.team()

@@ -36,7 +36,7 @@ New registrations default to `execution_mode:"autonomous"`: a fresh bound claim 
 
 Registration probes recognizable pytest commands against a temporary sibling test under the same clean environment used by `step check`. The probe runs pytest setup and package imports without executing the feature assertions, then removes its file. A plugin or root-package failure rejects registration before any worker claim. If baseline package setup intentionally depends on the unimplemented feature, provide a concrete `harness_probe_skip_reason` in the registration; the normal fixed acceptance still runs at `step check`. Runner flags and pytest import mode are part of the frozen contract, so correct them before dispatch.
 
-`attempt_limit` is optional: omitted or null means no fixed cap, a positive integer sets an explicit ceiling. A `revise` decision or a relaunch after a failed attempt consumes an attempt. A supervised crash recovery or a dead-runtime-owner rebind does **not**: it is recorded in history with its continuity mode and exempt from the budget. Attempts never reset across teams or work IDs. There is no automatic retry loop for failed work; choose a changed approach from evidence.
+`attempt_limit` is optional: omitted or null means no fixed cap, a positive integer sets an explicit ceiling. A `revise` decision or a relaunch after a failed attempt consumes an attempt. A supervised crash recovery, a dead-runtime-owner rebind or a relaunch after a provider died before claiming does **not**: it is recorded in history with its continuity mode and exempt from the budget. The same launches are recorded as `recovery_launches` in `omc --budget` and are exempt from the default team/worker allowances and the per-team startup limit; explicit owner ceilings still count them. Attempts never reset across teams or work IDs. There is no automatic retry loop for failed work; choose a changed approach from evidence.
 
 ### One tripwire, several falsifiers
 
@@ -87,7 +87,7 @@ Registration accepts an optional `objective` naming the user's outcome beyond th
 - **Continuity.** The replacement resumes the dead worker's own Codex thread with a notice of what happened. If a resumed thread dies again with the same exit class within 2 minutes, the next replacement starts a fresh thread carrying a distilled tail of the old one (plan, messages, commands, files). A missing or unreadable rollout takes the cold path, recorded explicitly.
 - **Orphans.** If the runtime owner itself is verified dead, the attempt is closed as `environment` in this journal and the same work_id is relaunched with the retained edits re-applied. A second journal is never created.
 - **Lead.** If your pane exits while work is live, the Conductor resumes your Claude session by its ID with a summary of what happened meanwhile. Run `work status` before deciding anything.
-- Three worker deaths within 15 minutes, a failed native recovery or an unadopted replacement block the item for you with the evidence path.
+- More than 3 crash recoveries of one item within 30 minutes (resumes, fresh replacements and startup or owner relaunches), a failed native recovery or an unadopted replacement block the item for you with the evidence path.
 
 ## Correcting a contradictory acceptance test
 

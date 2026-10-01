@@ -43,8 +43,10 @@ EXIT_EVIDENCE_GRACE = timedelta(seconds=20)
 LAUNCH_TIMEOUT = timedelta(minutes=5)
 ADOPTION_TIMEOUT = timedelta(minutes=10)
 RECOVERY_TIMEOUT_MS = 180_000
-CRASH_LOOP_DEATHS = 3
-CRASH_LOOP_WINDOW = timedelta(minutes=15)
+# A step may be crash-recovered (resume, fresh, startup or owner relaunch) at most
+# this many times per window; the next death blocks it for the lead.
+CRASH_RECOVERY_LIMIT = 3
+CRASH_LOOP_WINDOW = timedelta(minutes=30)
 LAUNCH_FAILURE_LIMIT = 3
 LEAD_RELAUNCH_LIMIT = 3
 LEAD_RELAUNCH_WINDOW = timedelta(minutes=30)
@@ -575,6 +577,34 @@ class Conductor:
     def runtime_command(self) -> str:
         return str(self.runtime)
 
+    def grant(self, kind: str, team: str, worker: str, reference: str, reason: str) -> None:
+        """Mark the next native launch as a Conductor recovery: exempt from default allowances."""
+        if not self.budget_file:
+            return
+        import dispatch_budget
+        try:
+            dispatch_budget.grant_recovery(self.budget_file, kind=kind, team=team, worker=worker,
+                                           reference=reference, reason=reason)
+        except (OSError, ValueError) as error:
+            self.log({"event": "recovery_grant_failed", "team": team, "error": str(error)})
+
+    def crash_loop(self, step: dict, item: dict, att: dict, evidence) -> bool:
+        """Block after CRASH_RECOVERY_LIMIT crash recoveries of this step within the window."""
+        wid, now = step["work_id"], self.clock()
+        since = parse_ts(item.get("crash_window_start")) or datetime.min.replace(tzinfo=timezone.utc)
+        recent = [a for a in self.j.attempts(wid) if a.get("died_at") and now - parse_ts(a["died_at"]) <= CRASH_LOOP_WINDOW
+                  and parse_ts(a["died_at"]) >= since]
+        if len(recent) <= CRASH_RECOVERY_LIMIT:
+            return False
+        item["blocked"] = "crash_loop"
+        self.j.save_item(wid, item)
+        self.j.event(wid, "crash_loop", deaths=len(recent))
+        self.notify_lead(step, f"blocked:{wid}:crash:{att['seq']}",
+                         f"work {wid}: {len(recent)} worker deaths in {CRASH_LOOP_WINDOW} after {CRASH_RECOVERY_LIMIT} "
+                         f"automatic recoveries (last {att.get('exit_class') or att.get('admission')}); recovery stopped. "
+                         f"Evidence: {evidence}. work decide retry resumes it; work cancel abandons.")
+        return True
+
     def shutdown_async(self, team: str, cwd, reason: str) -> None:
         """Native shutdown can take minutes; never stall the loop on it."""
         def run():
@@ -653,6 +683,9 @@ class Conductor:
             return
         seq = (att["seq"] + 1) if att else 1
         name, text, root = self.team_name(step, item, seq)
+        if item.get("exempt_relaunch"):
+            self.grant("relaunch", name, "worker-1", f"{wid}-a{seq}", f"Conductor relaunch after {item['exempt_relaunch']}")
+            item.pop("exempt_relaunch")
         log = self.j.root / "evidence" / wid / f"launch-{seq}-{name}.log"
         pid = self.native.launch(Path(step["contract"]["workspace"]), text, item["profile"], item["role"], log)
         self.j.new_attempt(wid, status="launching", team=name, team_state_root=str(root), launch_pid=pid,
@@ -806,13 +839,16 @@ class Conductor:
             # Native termination proof may lag the death by a few seconds.
             self.log({"event": "startup_failed_pending", "work_id": wid, "error": str(error)})
             return
-        att.update(status="startup_failed", exit=la.get("exit"), ended_at=self.clock().isoformat())
+        now = self.clock().isoformat()
+        att.update(status="startup_failed", exit=la.get("exit"), ended_at=now, died_at=now)
         self.j.save_attempt(att)
-        item.update(relaunch=True, next_continuity="fresh_cold",
-                    recovery_text=f"startup failure before claim ({att.get('admission') or 'provider exited'}); nothing was claimed")
-        self.j.save_item(wid, item)
         self.j.event(wid, "startup_failed", team=b["team"], admission=att.get("admission"))
         self.shutdown_async(b["team"], b.get("leader"), "startup failed before claim")
+        if self.crash_loop(step, item, att, (la.get("dir") or "") and str(la["dir"])):
+            return
+        item.update(relaunch=True, next_continuity="fresh_cold", exempt_relaunch="startup failure",
+                    recovery_text=f"startup failure before claim ({att.get('admission') or 'provider exited'}); nothing was claimed")
+        self.j.save_item(wid, item)
 
     # ---- live claims ----------------------------------------------------
     def live(self, step: dict, item: dict, att: dict | None) -> None:
@@ -962,15 +998,7 @@ class Conductor:
             exit = {**exit, "path": str(la["dir"] / "exit.json")}
         att.update(exit=exit, exit_class=exit_class(exit), ended_at=(exit or {}).get("ended_at") or att["died_at"])
         self.j.save_attempt(att)
-        since = parse_ts(item.get("crash_window_start")) or datetime.min.replace(tzinfo=timezone.utc)
-        recent = [a for a in self.j.attempts(wid) if a.get("died_at") and now - parse_ts(a["died_at"]) <= CRASH_LOOP_WINDOW
-                  and parse_ts(a["died_at"]) >= since]
-        if len(recent) >= CRASH_LOOP_DEATHS:
-            item["blocked"] = "crash_loop"
-            self.j.save_item(wid, item)
-            self.notify_lead(step, f"blocked:{wid}:crash:{att['seq']}",
-                             f"work {wid}: {len(recent)} worker deaths in {CRASH_LOOP_WINDOW} (last {att['exit_class']}); "
-                             f"automatic recovery stopped. Evidence: {(exit or {}).get('path')}. work decide retry resumes it.")
+        if self.crash_loop(step, item, att, (exit or {}).get("path")):
             return
         owner = owner_record(Path(att["team_state_root"]))
         if owner and not self.host.alive(owner.get("pid"), owner.get("process_started_at")):
@@ -990,6 +1018,8 @@ class Conductor:
         request_id = f"{re.sub(r'[^A-Za-z0-9_-]', '-', step['work_id'])[:80]}-a{att['seq']}-{uuid.uuid4().hex[:8]}"
         recovery.update(request_id=request_id, requested_at=self.clock().isoformat(), retry_at=None)
         self.j.save_attempt(att)
+        self.grant("recovery", b["team"], b["worker"], request_id,
+                   f"Conductor {recovery['mode']} recovery after verified provider death ({att.get('exit_class')})")
         args = {"team_name": b["team"], "worker": b["worker"], "request_id": request_id,
                 "timeout_ms": RECOVERY_TIMEOUT_MS, "launch_prompt": recovery["launch_prompt"]}
         self.call_async("recover:" + request_id,
@@ -1160,7 +1190,7 @@ class Conductor:
                 continuation, mode = str(path), "fresh_distilled"
             except (RolloutError, OSError):
                 pass
-        item.update(relaunch=True, carry=retired["checkpoint"], next_continuity=mode,
+        item.update(relaunch=True, carry=retired["checkpoint"], next_continuity=mode, exempt_relaunch="runtime owner death",
                     recovery_text=f"runtime owner died; checkpoint {retired['checkpoint']}")
         if continuation:
             item["continuation"] = continuation

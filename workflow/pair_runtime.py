@@ -858,7 +858,8 @@ class Ledger:
                 s["process"] = observed
                 s["failure"] = {"class": "environment", "evidence": args["evidence"], "before_claim": True}
                 s["checkpoint"] = self.checkpoint(s, "startup-failed")
-                s["phase"] = "failed"
+                # Died or never admitted before claiming: infrastructure, not a work attempt.
+                s.update(phase="failed", crash_recoveries=s.get("crash_recoveries", 0) + 1)
             elif op == "retire-orphan":
                 # The runtime owner died with the claim; native recovery is impossible.
                 # Close the attempt in this journal so the same work_id can be rebound.
