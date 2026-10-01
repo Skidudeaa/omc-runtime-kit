@@ -86,6 +86,10 @@ The lead should organize implementation and review, resolve routine worker quest
 
 The three pillars mean: let facts overturn the design, stop work that buys no useful result, and judge each action by its effect on the overall goal. A long experiment can be worthwhile. Repeating the same failed approach without learning is a reason to change direction.
 
+## What the lead does now (October 2026)
+
+A session supervisor, the **Conductor**, runs in its own `conductor` window. It launches workers, keeps their task claims alive, restarts a crashed worker on the same Codex thread with its edits intact, and relaunches the lead with its conversation if the lead's pane dies. The lead only uses `work add`, `work status`, `work decide`, `work amend` and `work cancel`. Details: [Conductor handoff](HANDOFF-2026-10-01-CONDUCTOR.md).
+
 ## Leave, return, or stop
 
 To **leave it running**, press **Ctrl-b**, release both keys, then press **d**. This detaches the terminal; the agents can keep working.
