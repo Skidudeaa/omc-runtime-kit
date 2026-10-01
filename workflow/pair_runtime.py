@@ -34,6 +34,72 @@ IMPLEMENTATION_PROFILES = {"omc-pair", "omc-routine", "omc-deep"}
 EFFORT_RANK = {"medium": 1, "high": 2, "xhigh": 3}
 CLASSES = {"ambiguity", "context", "environment", "reasoning"}
 ABIDE_TIMEOUT_SECONDS = 180
+MAX_ACCEPTANCE_SECONDS = 3600
+# Phases in which a bound worker holds (or may reclaim) its native claim.
+LIVE_PHASES = {"claimed", "working", "awaiting_lead", "awaiting_ack", "held", "accepted", "released"}
+
+
+def journal_root(native) -> Path:
+    """One journal per session: OMC_PAIR_JOURNAL, else the legacy leader-derived path."""
+    configured = os.environ.get("OMC_PAIR_JOURNAL")
+    if configured:
+        path = Path(configured)
+        require(path.is_absolute() and path.name == "pair-ledger" and path.parent.name == "state",
+                "OMC_PAIR_JOURNAL must be an absolute state/pair-ledger path")
+        return path
+    return native.team_root("pair-ledger").parent.parent / "pair-ledger"
+
+
+def native_start_identity(pid):
+    """The provider start identity in native's own format, without the platform prefix."""
+    if sys.platform == "linux":
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return None
+        fields = stat[stat.rfind(")") + 2:].split()
+        return fields[19] if len(fields) > 19 else None
+    try:
+        raw = subprocess.run(["/usr/sbin/sysctl", "-b", f"kern.proc.pid.{pid}"], capture_output=True, timeout=5).stdout
+        if len(raw) >= 16:
+            seconds = int.from_bytes(raw[:8], "little")
+            if 946684800 <= seconds <= time.time() + 86400:
+                return str(seconds)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                            env={**os.environ, "LC_ALL": "C", "LANG": "C"})
+    try:
+        return str(int(time.mktime(time.strptime(result.stdout.strip(), "%a %b %d %H:%M:%S %Y"))))
+    except ValueError:
+        return None
+
+
+def identity_alive(pid, recorded) -> bool:
+    """True unless the recorded process is proven gone (exited or pid reused).
+
+    Accepts native receipts (`linux:T`, bare Linux ticks, `darwin:S:U`). An
+    unreadable or unknown format never proves death.
+    """
+    try:
+        pid = int(pid)
+        os.kill(pid, 0)
+    except (TypeError, ValueError):
+        return False
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    value = str(recorded or "")
+    match = re.fullmatch(r"(?:linux:)?(\d+)", value) if sys.platform == "linux" else re.fullmatch(r"darwin:(\d+):\d+", value)
+    if not match:
+        return True
+    observed = native_start_identity(pid)
+    if observed is None:
+        return True
+    if sys.platform == "linux":
+        return observed == match.group(1)
+    return abs(int(observed) - int(match.group(1))) <= 1
 
 
 def reasoning_escalation(previous: str, selected: str, failure_class: str) -> bool:
@@ -205,16 +271,22 @@ class Native:
         self.leader = Path(leader).resolve()
         self.candidate = Path(candidate)
 
-    def team_root(self, team):
+    def team_root(self, team, leader=None):
+        """Native team state root. Teams launched from another workspace carry their own leader."""
+        if isinstance(team, dict):
+            if team.get("team_state_root"):
+                return Path(team["team_state_root"])
+            leader, team = team.get("leader"), team["team"]
         require(bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,29}", team)), "invalid team name")
+        leader = Path(leader or self.leader)
         script = "const {teamStateRoot}=await import(process.argv[1]);process.stdout.write(teamStateRoot(process.argv[2],process.argv[3]));"
         return Path(run([NODE, "--input-type=module", "-e", script,
-                         (self.candidate / "dist/team/state-paths.js").as_uri(), str(self.leader), team],
-                        self.leader, text=True).stdout).resolve()
+                         (self.candidate / "dist/team/state-paths.js").as_uri(), str(leader), team],
+                        leader, text=True).stdout).resolve()
 
-    def api(self, op, args):
+    def api(self, op, args, cwd=None, timeout=45):
         result = run([NODE, str(self.candidate / "bridge/cli.cjs"), "team", "api", op,
-                      "--input", json.dumps(args), "--json"], self.leader, text=True, timeout=45)
+                      "--input", json.dumps(args), "--json"], Path(cwd or self.leader), text=True, timeout=timeout)
         value = json.loads(result.stdout)
         require(value.get("ok") is True, f"native {op}: {value.get('error')}")
         data = value["data"]
@@ -225,10 +297,11 @@ class Native:
         return {**require_workspace_trust(workspace), **process_observer.require_ready()}
 
     def task(self, binding):
-        return self.api("read-task", {"team_name": binding["team"], "task_id": binding["task"]})["task"]
+        return self.api("read-task", {"team_name": binding["team"], "task_id": binding["task"]},
+                        cwd=binding.get("leader"))["task"]
 
     def bindable(self, binding) -> None:
-        config = json.loads((self.team_root(binding["team"]) / "config.json").read_text())
+        config = json.loads((self.team_root(binding) / "config.json").read_text())
         require(config.get("lifecycle_state") not in {"shutting_down", "stopped"},
                 "team is shutting down or stopped; preserve its recovery evidence")
 
@@ -238,10 +311,10 @@ class Native:
             task = self.task(binding)
             require(task.get('role') == 'code-reviewer' and task.get('requires_code_change') is False, 'review task must be code-reviewer with requires_code_change=false')
 
-    def cleanup_required(self, team: str) -> dict:
+    def cleanup_required(self, team: str, journal=None) -> dict:
         """Inspect bindings while serializing with in-flight bind commits."""
         root = self.team_root(team)
-        path = root.parent.parent / "pair-ledger/steps.sqlite3"
+        path = Path(journal) / "steps.sqlite3" if journal else root.parent.parent / "pair-ledger/steps.sqlite3"
         if not path.exists():
             return {"preserve": False, "steps": []}
         require(not any(p.is_symlink() for p in (path, *path.parents)), "ledger path is symlinked")
@@ -260,7 +333,7 @@ class Native:
             db.close()
 
     def startup_failure(self, binding):
-        directory = self.team_root(binding["team"]) / "workers" / binding["worker"] / "launch-attempts"
+        directory = self.team_root(binding) / "workers" / binding["worker"] / "launch-attempts"
         require(directory.is_dir(), "native startup evidence is missing; preserve the original journal and stop for recovery review; do not rename/reset it or invent a replacement claim")
         pointer = directory / "current.json"
         if pointer.is_file():
@@ -288,7 +361,7 @@ class Native:
         return {"pid": started["pid"], "started": "terminated-launch:" + attempt, "launch_attempt": attempt, "effort": None, "terminal": matching[0]}
 
     def scaffolding(self, binding):
-        backup = self.team_root(binding["team"]) / "workers" / binding["worker"] / "worktree-root-agents.json"
+        backup = self.team_root(binding) / "workers" / binding["worker"] / "worktree-root-agents.json"
         if not backup.is_file():
             return {}
         data = json.loads(backup.read_text())
@@ -298,7 +371,7 @@ class Native:
         return {"AGENTS.md": expected}
 
     def process(self, binding):
-        directory = self.team_root(binding["team"]) / "workers" / binding["worker"] / "launch-attempts"
+        directory = self.team_root(binding) / "workers" / binding["worker"] / "launch-attempts"
         current = json.loads((directory / "current.json").read_text())
         attempt = current["attempt_id"]
         require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", attempt)), "invalid launch attempt")
@@ -330,13 +403,33 @@ class Native:
                 "supervisor_pid": root, "effort": PROFILES[binding["profile"]]}
 
     def stopped(self, process):
+        if process.get("native_identity"):
+            return not identity_alive(process["pid"], process["started"])
         return process_identity(process["pid"]) != process["started"]
+
+    def orphan_proof(self, binding):
+        """Prove both the runtime owner and this binding's provider are gone, by process identity."""
+        root = self.team_root(binding)
+        epochs = root / "recovery/owner-epochs"
+        numbers = sorted((int(p.stem) for p in epochs.glob("*.json") if re.fullmatch(r"[1-9]\d*", p.stem)), reverse=True)
+        require(numbers, "runtime owner identity is unavailable; cannot prove the owner is dead")
+        owner = json.loads((epochs / f"{numbers[0]}.json").read_text())
+        require(isinstance(owner.get("pid"), int) and owner.get("process_started_at"), "invalid runtime owner record")
+        require(not identity_alive(owner["pid"], owner["process_started_at"]), "runtime owner is still alive; use recover-worker")
+        directory = root / "workers" / binding["worker"] / "launch-attempts"
+        attempt = json.loads((directory / "current.json").read_text())["attempt_id"]
+        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", attempt)), "invalid launch attempt")
+        started = json.loads((directory / attempt / "provider-started.json").read_text())
+        require(not identity_alive(started.get("pid"), started.get("process_start_identity")), "worker provider is still alive")
+        return {"owner": {k: owner.get(k) for k in ("epoch", "pid", "process_started_at")},
+                "process": {"pid": started["pid"], "started": started["process_start_identity"], "native_identity": True,
+                            "launch_attempt": attempt, "effort": None}}
 
     def closed_attempt(self, s):
         """Verify the exact failed task and launch, including archived shutdowns."""
         b, process = s['binding'], s['process']
         require(self.stopped(process), 'old worker is still live')
-        root = self.team_root(b['team'])
+        root = self.team_root(b)
         roots = [root] if root.exists() else sorted((root.parent.parent / 'team-archive').glob(b['team'] + '-*'))
         proofs = []
         for folder in roots:
@@ -572,6 +665,64 @@ class Ledger:
         # Keep failed phase, binding, failure, attempt and every event. Normal
         # replacement binding consumes the next attempt under the retained limit.
 
+    def amend_live(self, s, args):
+        """Acceptance-only correction under a live claim: same worker, claim and attempt.
+
+        The corrected commit must descend from the registered baseline and change only
+        pinned acceptance files. The bound worktree moves to it, keeping the worker's edits.
+        """
+        self.actor(leader=True)
+        require(s['contract'].get('kind') != 'review', 'read-only reviews do not amend implementation acceptance')
+        require(s['phase'] in LIVE_PHASES, 'live amendment requires a bound, claimed worker; use amend-contract after failure')
+        require(args.get('reason') and args.get('evidence'), 'amendment reason and concrete evidence required')
+        old = s['contract']
+        root = Path(args.get('workspace') or old['workspace']).resolve(strict=True)
+        require(git(root, 'rev-parse', '--show-toplevel').decode().strip() == str(root), 'workspace must be Git root')
+        require(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').decode().strip() == old['repository'],
+                'corrected baseline is outside the original repository')
+        baseline = git(root, 'rev-parse', 'HEAD').decode().strip()
+        require(args.get('baseline') == baseline, 'reviewed baseline differs from HEAD')
+        git(root, 'merge-base', '--is-ancestor', old['baseline'], baseline)
+        changes = {os.fsdecode(p) for p in git(root, 'diff', '--name-only', '-z', old['baseline'], baseline).split(b'\0') if p}
+        require(changes and changes <= set(old['acceptance_hashes']), 'correction must change only pinned acceptance files')
+        for path, expected in old['acceptance_hashes'].items():
+            require(digest(git(root, 'show', old['baseline'] + ':' + path)) == expected, 'original acceptance provenance differs')
+        review_evidence = None
+        if args.get('review_work_id'):
+            review = self.read(args['review_work_id'])
+            require(review['phase'] == 'completed' and review['contract'].get('kind') == 'review'
+                    and review['contract']['reviewed_commit'] == baseline, 'correction review must cover the corrected baseline')
+            result = validate_review_result(review.get('review_result'), baseline)
+            require(result['verdict'] == 'approved', 'correction review did not approve')
+            review_evidence = {k: review[k] for k in ('work_id', 'revision', 'binding', 'review_result')}
+        worker = Path(s['binding']['workspace'])
+        require(git(worker, 'rev-parse', 'HEAD').decode().strip() == old['baseline'], 'worker HEAD moved; amend after failure instead')
+        checkpoint = self.checkpoint(s, 'amend-live')
+        # Keep the worker's edits: move HEAD/index to the correction, then take only
+        # the corrected acceptance bytes into its worktree.
+        git(worker, 'reset', '-q', '--mixed', baseline)
+        git(worker, 'checkout', baseline, '--', *sorted(changes))
+        hashes = {p: file_hash(root, p) for p in old['acceptance_hashes']}
+        require(all(file_hash(worker, p) == h for p, h in hashes.items()), 'corrected acceptance did not reach the worker')
+        s['amendments'] = [*s.get('amendments', []), {'at': stamp(), 'live': True, 'reason': args['reason'],
+            'evidence': args['evidence'], 'previous_contract': old, 'checkpoint': checkpoint, 'baseline': baseline,
+            'review': review_evidence, 'preflight': args.get('preflight')}]
+        s['contract'] = {**old, 'workspace': str(root), 'baseline': baseline, 'acceptance_hashes': hashes,
+                         'rollback': args.get('rollback') or old['rollback']}
+        if old.get('tripwire'):
+            updated = dict(old['tripwire'])
+            updated['protected_hashes'] = {**updated['protected_hashes'], **hashes}
+            tripwire.verify(root, updated)
+            snapshot = self.root / 'evidence' / s['work_id'] / ('contract-' + uuid.uuid4().hex)
+            for name in updated['protected_hashes']:
+                target = snapshot / 'inputs' / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((root / name).read_bytes())
+            updated['snapshot'] = str(snapshot)
+            s['contract']['tripwire'] = updated
+            (snapshot / 'contract.json').write_text(json.dumps(s['contract'], indent=2) + '\n')
+        s.update(proof=None, needs_retry=False)
+
     def register(self, args):
         self.actor(leader=True)
         work_id = args["work_id"]
@@ -606,7 +757,8 @@ class Ledger:
         contract.update(workspace=str(root), scope=scope, baseline=git(root, "rev-parse", "HEAD").decode().strip(),
                         repository=git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip(),
                         acceptance_hashes={p: file_hash(root, p) for p in files}, timeout_seconds=int(args.get("timeout_seconds", 300)))
-        require(1 <= contract["timeout_seconds"] <= 900, "acceptance timeout must be 1..900 seconds")
+        require(1 <= contract["timeout_seconds"] <= MAX_ACCEPTANCE_SECONDS,
+                f"acceptance timeout must be 1..{MAX_ACCEPTANCE_SECONDS} seconds; {contract['timeout_seconds']} is not clamped")
         abide_report = None
         if reviewing:
             contract['reviewed_commit'] = args['reviewed_commit']
@@ -631,7 +783,8 @@ class Ledger:
         with self.transaction():
             require(not self.db.execute("SELECT 1 FROM steps WHERE id=?", (work_id,)).fetchone(), "work_id already exists; resume its journal")
             for other in self.all():
-                if other["phase"] == "completed" or other["contract"]["repository"] != contract["repository"]:
+                if (other["phase"] == "completed" or other.get("cancelled")
+                        or other["contract"]["repository"] != contract["repository"]):
                     continue
                 require(not any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for a in scope for b in other["contract"]["scope"]), "scope overlaps existing logical work; resume that work_id")
             snapshot = self.root / 'evidence' / work_id / ('contract-' + uuid.uuid4().hex)
@@ -666,6 +819,7 @@ class Ledger:
             elif op == "bind":
                 self.actor(leader=True)
                 require(s["phase"] in {"registered", "failed"}, "step already bound or completed")
+                require(not s.get("cancelled"), "step was cancelled")
                 self.require_attempt(s)
                 if s["phase"] == "failed":
                     require(s.get("process") and self.native.stopped(s["process"]), "old worker still live or identity unknown")
@@ -681,6 +835,8 @@ class Ledger:
                 require(git(workspace, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip() == s["contract"]["repository"], "binding is outside registered repository")
                 require(git(workspace, "rev-parse", "HEAD").decode().strip() == s["contract"]["baseline"], "binding baseline differs from fixed contract")
                 b = {k: args[k] for k in ("team", "task", "worker", "profile")}
+                # The Conductor launches each team from its registration workspace.
+                b.update({k: str(Path(args[k]).resolve(strict=True)) for k in ("leader", "team_state_root") if args.get(k)})
                 require(bool(re.fullmatch(r"worker-\d+", b["worker"])), "invalid worker")
                 b.update(kind=s["contract"].get("kind", "implementation"), workspace=str(workspace), exception_reason=args.get("exception_reason"), recovery=args.get("recovery"))
                 self.native.bindable(b)
@@ -700,6 +856,28 @@ class Ledger:
                 s["failure"] = {"class": "environment", "evidence": args["evidence"], "before_claim": True}
                 s["checkpoint"] = self.checkpoint(s, "startup-failed")
                 s["phase"] = "failed"
+            elif op == "retire-orphan":
+                # The runtime owner died with the claim; native recovery is impossible.
+                # Close the attempt in this journal so the same work_id can be rebound.
+                self.actor(leader=True)
+                require(s.get("binding") and s["phase"] in LIVE_PHASES | {"bound"}, "retire-orphan requires a bound, unfinished step")
+                require(args.get("evidence"), "orphan evidence required")
+                proof = self.native.orphan_proof(s["binding"])
+                s["history"].append({k: s.get(k) for k in ("binding", "claim", "process", "attempt", "phase", "request", "decision")})
+                s["process"] = proof["process"]
+                s["failure"] = {"class": "environment", "evidence": args["evidence"], "orphan": proof["owner"]}
+                s["checkpoint"] = self.checkpoint(s, "retire-orphan")
+                s.update(phase="failed", pending=None)
+            elif op == "cancel":
+                self.actor(leader=True)
+                require(s["phase"] != "completed" and not s.get("cancelled"), "step is already completed or cancelled")
+                require(args.get("reason"), "cancel reason required")
+                if s.get("binding"):
+                    s["checkpoint"] = self.checkpoint(s, "cancel")
+                s["cancelled"] = {"reason": args["reason"], "at": stamp(), "phase": s["phase"]}
+                s.update(phase="failed", failure={"class": "cancelled", "evidence": args["reason"]})
+            elif op == "amend-live":
+                self.amend_live(s, args)
             elif op == "adopt":
                 self.actor(leader=True)
                 require(s.get("binding") and s["phase"] != "completed", "no recoverable binding")
@@ -718,8 +896,13 @@ class Ledger:
                 observed = self.native.process(b)
                 require(claim.get("launch_attempt_id") == observed["launch_attempt"], "recovery launch identity differs")
                 s["history"].append({"attempt": s["attempt"], "binding": s["binding"], "claim": s.get("claim"), "checkpoint": s.get("checkpoint"), "recovery": args["recovery"], "failure_class": args["failure_class"]})
-                s.update(binding=b, process=observed, attempt=s["attempt"] + 1, phase="claimed", proof=None, request=None, decision=None, needs_retry=False,
+                # A supervised crash replacement continues the same authority: an open
+                # request, decision or proof survives. Otherwise a fresh decision is needed.
+                keep = args.get("preserve") is True and s["phase"] in {"working", "awaiting_lead", "awaiting_ack", "held", "accepted"}
+                s.update(binding=b, process=observed, attempt=s["attempt"] + 1,
                          claim={"version": task["version"], "token_hash": digest(claim["token"].encode())})
+                if not keep:
+                    s.update(phase="claimed", proof=None, request=None, decision=None, needs_retry=False)
                 self.current(s)
                 self.contract_ok(s)
             elif op == "claim":
@@ -845,7 +1028,8 @@ class Ledger:
             self.save(s, op + ("-intent" if native_intent or check else ""))
         if native_intent:
             # Intent is durable before dispatch. A crash/error leaves it pending.
-            self.native.api(native_intent["operation"], native_intent["args"])
+            leader = s["binding"].get("leader")
+            self.native.api(native_intent["operation"], native_intent["args"], **({"cwd": leader} if leader else {}))
             with self.transaction():
                 s = self.read(s["work_id"])
                 return self.reconcile_locked(s)
@@ -951,6 +1135,9 @@ def main():
     if argv == ["step", "help"]:
         print((HERE / "STEP_PROTOCOL.md").read_text())
         return 0
+    if argv[:1] == ["work"]:
+        import conductor
+        return conductor.work_main(argv[1:])
     critical = len(argv) > 2 and argv[:2] == ["team", "api"] and argv[2] in {"claim-task", "transition-task-status", "release-task-claim"}
     if not critical and (not argv or argv[0] != "step"):
         if is_team_start(argv):
@@ -979,9 +1166,10 @@ def main():
         leader = Path(os.environ.get("OMC_TEAM_LEADER_CWD") or os.getcwd())
         native = Native(leader)
         if parsed.operation == "cleanup-check":
-            print(json.dumps({"ok": True, "data": native.cleanup_required(args["team"])}))
+            journal = os.environ.get("OMC_PAIR_JOURNAL")
+            print(json.dumps({"ok": True, "data": native.cleanup_required(args["team"], journal)}))
             return 0
-        ledger = Ledger(native.team_root("pair-ledger").parent.parent / "pair-ledger", native)
+        ledger = Ledger(journal_root(native), native)
         result = ledger.gate_native(parsed.operation, args) if critical else ledger.execute(parsed.operation, args)
         output = {"ok": True, "data": result}
         if not critical:

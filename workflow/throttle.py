@@ -88,8 +88,8 @@ class Finding:
     detail: dict = field(default_factory=dict)
 
 
-def ledger_steps(team_root: Path) -> list[dict]:
-    database = team_root.parent.parent / "pair-ledger/steps.sqlite3"
+def ledger_steps(team_root: Path, database: Path | None = None) -> list[dict]:
+    database = database or team_root.parent.parent / "pair-ledger/steps.sqlite3"
     if not database.is_file():
         return []
     connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)
@@ -471,7 +471,7 @@ def lead_alive(session: str, self_window: str = "throttle") -> bool:
         return False
     for line in result.stdout.splitlines():
         window, _, dead = line.partition("\t")
-        if window not in {self_window, "throttle", "jev"} and dead.strip() != "1":
+        if window not in {self_window, "throttle", "conductor", "jev"} and dead.strip() != "1":
             return True
     return False
 
@@ -502,25 +502,27 @@ def team_roots(default_dir: Path, ledger_index: Path, session: str) -> list[Path
                   and team_belongs_to_session(team, session))
 
 
-def completed_team_ready(team_root: Path, now: datetime, *, grace: timedelta = COMPLETED_GRACE) -> bool:
+def completed_team_ready(team_root: Path, now: datetime, *, grace: timedelta = COMPLETED_GRACE,
+                         database: Path | None = None) -> bool:
     """Require native and supervised terminal proof before automatic shutdown."""
     config = read_json(team_root / "config.json") or {}
-    if config.get("lifecycle_state") != "running":
+    # Native writes active|shutting_down|stopped (or omits it); never "running".
+    if not (team_root / "config.json").is_file() or config.get("lifecycle_state") in {"shutting_down", "stopped"}:
         return False
     tasks = [read_json(path) for path in (team_root / "tasks").glob("task-*.json")]
     if not tasks or any(not task or task.get("status") != "completed"
                         or not parse_ts(task.get("completed_at"))
                         or now - parse_ts(task["completed_at"]) < grace for task in tasks):
         return False
-    steps = ledger_steps(team_root)
+    steps = ledger_steps(team_root, database)
     task_ids = {str(task["id"]) for task in tasks}
     return (bool(steps) and {str((step.get("binding") or {}).get("task")) for step in steps} == task_ids
             and all(step.get("phase") == "completed" and not step.get("pending") for step in steps))
 
 
-def shutdown_completed(runtime: Path, team_root: Path, log) -> None:
+def shutdown_completed(runtime: Path, team_root: Path, log, project: Path | None = None) -> None:
     """Let native status and shutdown arbitrate termination and dirty-worktree preservation."""
-    project = team_root.parents[3]  # <project>/.omc/state/team/<name>
+    project = project or team_root.parents[3]  # <project>/.omc/state/team/<name>
     status = subprocess.run([str(runtime), "team", "status", team_root.name], cwd=project,
                             capture_output=True, text=True, timeout=60)
     lines = set(status.stdout.splitlines())
