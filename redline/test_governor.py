@@ -33,6 +33,7 @@ def usage_line(mid: str, inp: int = 10, cw: int = 0, cr: int = 0, out: int = 100
 
 def clean_env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOV_")}
+    env["NIGHT_NOTIFY"] = "0"  # e2e runs must not post desktop banners
     env.update(extra)
     return env
 

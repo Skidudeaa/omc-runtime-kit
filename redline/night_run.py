@@ -524,6 +524,21 @@ def write_report(night_dir: Path, night: str, records: list[dict[str, Any]], que
     return "\n".join(lines)
 
 
+def notify_done(records: list[dict[str, Any]], queue_len: int, halt: str | None) -> None:
+    """macOS banner when a night ends, so the owner learns without checking. No-op elsewhere."""
+    if sys.platform != "darwin" or not shutil.which("osascript") or os.environ.get("NIGHT_NOTIFY") == "0":
+        return
+    suspects = sum(1 for r in records if r.get("verdict") in ("abstained", "GREEN"))
+    body = (f"{len(records)}/{queue_len} done, {suspects} to review, "
+            f"${sum(r['usd'] for r in records):.2f}" + (f" (halted: {halt})" if halt else "") + " · night report")
+    # text goes in as argv: quoting it into AppleScript source breaks on non-ASCII and quotes
+    p = subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        'display notification (item 1 of argv) with title "Night finished"', "-e", "end run", body],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        print(f"notification failed: {p.stderr.strip()}", file=sys.stderr)
+
+
 # ---------- entry points ----------
 
 def run(args: argparse.Namespace) -> None:
@@ -572,6 +587,7 @@ def run(args: argparse.Namespace) -> None:
     finally:
         print(write_report(night_dir, night, records, len(queue), halt, spend, args.night_usd))
         pidfile.unlink(missing_ok=True)
+        notify_done(records, len(queue), halt)
     if halt:
         print(f"\nHALTED: {halt}", file=sys.stderr)
 

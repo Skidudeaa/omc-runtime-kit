@@ -126,7 +126,9 @@ PY
     probe_ok || die "limiter not verified for '$(claude --version)' — run: night probe"
     snap="$STATE/queues/$(date +%Y%m%d-%H%M%S).jsonl"
     mv "$QUEUE" "$snap"; touch "$QUEUE"
-    run="python3 '$HERE/night_run.py' --state '$STATE' run --queue '$snap' --model '$MODEL' \
+    # macOS: hold off idle/system sleep for exactly the run's lifetime (cron and tmux don't stop a lid-open Mac sleeping)
+    awake=""; command -v caffeinate >/dev/null && awake="caffeinate -i -s "
+    run="${awake}python3 '$HERE/night_run.py' --state '$STATE' run --queue '$snap' --model '$MODEL' \
 --night-usd '$NIGHT_USD' --run-usd '$RUN_USD' --wall '$WALL' --data-classification '$DATA_CLASSIFICATION'"
     echo; echo "=== night go $(date '+%F %T') · model=$MODEL night=\$$NIGHT_USD run=\$$RUN_USD · $(grep -c . "$snap") queued ===" >> "$LOG"
     if command -v tmux >/dev/null; then
