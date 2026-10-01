@@ -779,7 +779,7 @@ index 893bee1..707935e 100644
      const tasks = { '1': liveTask() }; const sidecars: Record<string, any> = {}; const writes: string[] = []; const d = deps(tasks, sidecars, writes);
      const first = await requeueRecoveredTask(recoveryInput, d);
 diff --git a/src/team/__tests__/runtime-v2.dispatch.test.ts b/src/team/__tests__/runtime-v2.dispatch.test.ts
-index 2c33901..a5e973c 100644
+index 2c33901..f2187c4 100644
 --- a/src/team/__tests__/runtime-v2.dispatch.test.ts
 +++ b/src/team/__tests__/runtime-v2.dispatch.test.ts
 @@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
@@ -1005,21 +1005,24 @@ index 2c33901..a5e973c 100644
      'rejects stale %s evidence during busy grace and fails closed within the bounded override',
      async provider => {
        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-@@ -2040,6 +2128,13 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2040,6 +2128,16 @@ describe('runtime v2 startup inbox dispatch', () => {
          await evidenceWriteGate.promise;
          await flushRealIo();
          await vi.advanceTimersByTimeAsync(2_000);
-+        // A failed notify then enters durable admission; advance through its budget.
++        // A failed notify then enters durable admission; advance through its full
++        // budget (OMC_STARTUP_EVIDENCE_TIMEOUT_MS, default 180 s) so the outcome
++        // never depends on how much fake time happened to elapse.
 +        let settled = false;
 +        void startPromise.then(() => { settled = true; }, () => { settled = true; });
 +        for (let step = 0; step < 400 && !settled; step++) {
-+          await vi.advanceTimersByTimeAsync(100);
++          await vi.advanceTimersByTimeAsync(1_000);
 +          await flushRealIo();
 +        }
++        expect(settled).toBe(true);
  
          const runtime = await startPromise;
          expect(runtime.config.workers[0]?.assigned_tasks).toEqual([]);
-@@ -2052,9 +2147,12 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2052,9 +2150,12 @@ describe('runtime v2 startup inbox dispatch', () => {
          if (startPromise) await startPromise;
        }
      },
@@ -1033,7 +1036,7 @@ index 2c33901..a5e973c 100644
      'executes the actual %s recovery owner at the restart before-first-dispatch checkpoint',
      async provider => {
        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-@@ -2119,11 +2217,8 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2119,11 +2220,8 @@ describe('runtime v2 startup inbox dispatch', () => {
    );
  
    it.each([
@@ -1045,7 +1048,7 @@ index 2c33901..a5e973c 100644
      ['cursor', 'probe-throw'],
    ] as const)(
      'keeps a committed %s recovery replacement on postcommit %s startup failure',
-@@ -2238,9 +2333,7 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2238,9 +2336,7 @@ describe('runtime v2 startup inbox dispatch', () => {
    );
  
    it.each([
@@ -1055,7 +1058,7 @@ index 2c33901..a5e973c 100644
      ['cursor', 'failed', 'none'],
    ] as const)(
      'characterizes the restart %s %s checkpoint with %s evidence without assuming universal deduplication',
-@@ -2331,9 +2424,10 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2331,9 +2427,10 @@ describe('runtime v2 startup inbox dispatch', () => {
      const requests = await listDispatchRequests('dispatch-team', cwd, { kind: 'inbox' });
      expect(requests[0]).toMatchObject({ status: 'failed', last_reason: 'worker_startup_evidence_missing' });
      expect(mocks.killOwnedWorkerPane).toHaveBeenCalledWith(expect.objectContaining({ paneId: '%2' }));
@@ -1067,7 +1070,7 @@ index 2c33901..a5e973c 100644
        expect.any(Function),
      );
    });
-@@ -2560,12 +2654,15 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2560,12 +2657,15 @@ describe('runtime v2 startup inbox dispatch', () => {
      expect(requests[0]).toMatchObject({ status: 'notified', last_reason: 'worker_startup_confirmed' });
    });
  
@@ -1084,7 +1087,7 @@ index 2c33901..a5e973c 100644
  
      const { startTeamV2 } = await import('../runtime-v2.js');
  
-@@ -2573,7 +2670,31 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2573,7 +2673,31 @@ describe('runtime v2 startup inbox dispatch', () => {
        teamName: 'dispatch-team',
        workerCount: 1,
        agentTypes: ['claude'],
@@ -1117,7 +1120,7 @@ index 2c33901..a5e973c 100644
        cwd,
      });
  
-@@ -2583,11 +2704,134 @@ describe('runtime v2 startup inbox dispatch', () => {
+@@ -2583,11 +2707,134 @@ describe('runtime v2 startup inbox dispatch', () => {
      expect(mocks.killOwnedWorkerPane).toHaveBeenCalledWith(expect.objectContaining({ paneId: '%2' }));
      expect(launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt).toHaveBeenCalledWith(
        expect.objectContaining({ attempt_id: 'attempt-worker-1' }),
