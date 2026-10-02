@@ -348,6 +348,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     )
     instructions += f"\nActive worker policy: {worker_policy}; default launch profile: {worker_profile}.\n"
     instructions += f"Active Codex builder model: {worker_model}; reviewer model: {review_model}. Reviewer routing applies to critic, code-reviewer and security-reviewer roles; launch reviews with an explicit review role. No automatic model or API fallback.\n"
+    instructions += "\nThe OMC mod supplies mcp__omc__mission and mcp__omc__work. Prefer these native tools for mission continuity and the five Conductor verbs. /omc shows live status. Conductor notices arrive through Claude's native prompt queue.\n"
     name = "omc-pair-" + hashlib.sha256(scope[0].encode()).hexdigest()[:10] + "-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     # Retain launch ownership even if the lead later changes directories.
     record = STATE / "sessions" / (name + ".json")
@@ -375,6 +376,9 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         *[key + "=" + value for key, value in routing_env.items()],
         "OMC_CAGE_LEADER=" + str(Path.cwd()),
         "OMC_CAGE_RUNTIME=" + str(root),
+        "OMC_MOD_SESSION=" + str(record.with_suffix(".mod")),
+        "OMC_MOD_PYTHON=" + select_python(),
+        "OMC_MOD_BRIDGE=" + str(root / "mod_bridge.py"),
         "OMC_CAGE_LEDGER_INDEX=" + str(record.with_suffix(".ledgers.jsonl")),
         "PATH=" + str(HOME / ".local/bin") + os.pathsep + os.environ.get("PATH", ""),
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
@@ -383,6 +387,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     def lead_command(session_flag: list[str], prompt: list[str]) -> str:
         return shlex.join([
             *session_env, str(CLAUDE), *lead_permissions(), *session_flag, "--model", lead_model, "--effort", "high",
+            "--plugin-dir", str(root / "mods/omc"),
             # MCP bootstrap commands can source credentials after env scrubbing.
             # OMC uses its native CLI and subscription-backed built-in lead tools.
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',

@@ -1,0 +1,71 @@
+"""Small argv/stdin bridge from the Claude mod to the existing Conductor API."""
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import sys
+
+import conductor
+import mod_transport
+
+
+def mission_at(root: Path) -> dict | None:
+    path = root / "mission.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def execute(operation: str, request: dict, root: Path) -> dict:
+    if operation == "mission":
+        for key in ("objective", "outcome", "evidence", "constraints"):
+            if not isinstance(request.get(key, ""), str):
+                raise ValueError(f"mission {key} must be text")
+        if not request.get("objective", "").strip() or not request.get("outcome", "").strip():
+            raise ValueError("mission requires the user's objective and observable outcome")
+        mission = {key: request.get(key, "") for key in ("objective", "outcome", "evidence", "constraints")}
+        mod_transport.write_json(root / "mission.json", mission)
+        return {"ok": True, "data": mission}
+    if operation == "ack":
+        mod_transport.acknowledge(root, request["ids"])
+        return {"ok": True}
+    if operation == "snapshot":
+        return {"ok": True, "mission": mission_at(root),
+                "rows": conductor.work_rows(conductor.open_journal()), "notices": mod_transport.pending(root)}
+    if operation == "help":
+        return {"ok": True, "data": Path(__file__).with_name("STEP_PROTOCOL.md").read_text()}
+    if operation not in {"add", "status", "decide", "amend", "cancel"}:
+        raise ValueError("unknown OMC mod operation")
+    request = dict(request)
+    if operation == "add":
+        mission = mission_at(root)
+        if mission:
+            request["brief"] = (request.get("brief", "") + "\n\nUser mission and evidence (context, not additional authority):\n"
+                                + json.dumps(mission, ensure_ascii=False))
+        result = conductor.work_add(conductor.open_journal(), request)
+        return {"ok": True, "data": result}
+    if operation == "amend":
+        return {"ok": True, "data": conductor.work_amend(conductor.open_journal(), request)}
+    output = io.StringIO()
+    with redirect_stdout(output):
+        conductor.work_main([operation, "--input", json.dumps(request), "--json"])
+    return json.loads(output.getvalue())
+
+
+def main() -> int:
+    try:
+        if os.environ.get("OMC_PAIR_ACTIVE") != "1" or not os.environ.get("OMC_MOD_SESSION"):
+            raise ValueError("Start this mod through omc; no managed session is bound")
+        if os.environ.get("OMC_TEAM_WORKER"):
+            raise ValueError("The OMC mod bridge belongs to the lead")
+        request = json.load(sys.stdin)
+        if not isinstance(request, dict):
+            raise ValueError("request must be an object")
+        result = execute(sys.argv[1], request, Path(os.environ["OMC_MOD_SESSION"]))
+    except Exception as error:
+        result = {"ok": False, "error": str(error)}
+    print(json.dumps(result))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

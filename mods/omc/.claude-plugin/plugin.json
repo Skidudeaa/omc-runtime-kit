@@ -1,0 +1,7 @@
+{
+  "name": "omc",
+  "version": "0.1.0",
+  "description": "Three Pillars mission, native Conductor tools, durable worker notices and live OMC status.",
+  "author": { "name": "Thomas Amosson" },
+  "types": "./types/index.d.ts"
+}

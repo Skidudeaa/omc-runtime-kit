@@ -581,7 +581,12 @@ class ReleaseManager:
         result = subprocess.run(args, capture_output=True, timeout=120, env={**os.environ, "OMC_RELEASE_TRANSACTION": nonce})
         self._audit("runtime-check", action=action, exitCode=result.returncode, stdoutSha256=sha256(result.stdout), stderrSha256=sha256(result.stderr))
         if result.returncode:
-            raise ReleaseError(f"omc-check {action} failed with exit {result.returncode}")
+            # omc-check emits allowlisted diagnostics with these prefixes; keep
+            # them when rolling back instead of losing the only failure cause.
+            diagnostics = [line for line in result.stderr.decode(errors="replace").splitlines()
+                           if line.startswith(("FAIL ", "ERROR "))]
+            detail = ": " + "; ".join(diagnostics)[:2000] if diagnostics else ""
+            raise ReleaseError(f"omc-check {action} failed with exit {result.returncode}{detail}")
         return result.stdout
 
     def _accept_lock(self, entry: JsonObject, side: str, project: Path, nonce: str, expected_current: JsonObject) -> None:

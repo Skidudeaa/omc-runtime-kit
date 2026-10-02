@@ -22,6 +22,21 @@ class TripwireTests(unittest.TestCase):
     claimed = test_step_runtime.StepTests.claimed
     request = test_step_runtime.StepTests.request
     # Reuse the real Git/ledger fixture and its normal lifecycle helpers.
+    def test_falsifier_errors_name_the_field_and_keep_checks_strict(self):
+        valid = {"name": "outage", "invariant": "Events survive", "files": ["accept.py"],
+                 "argv": [sys.executable, "accept.py"]}
+        cases = [({"name": 7}, r"falsifiers\[0\]\.name"),
+                 ({"name": "acceptance"}, r"falsifiers\[0\]\.name duplicates"),
+                 ({"invariant": " "}, r"falsifiers\[0\]\.invariant"),
+                 ({"files": []}, r"falsifiers\[0\]\.files"),
+                 ({"argv": []}, r"falsifiers\[0\]\.argv")]
+        for patch, message in cases:
+            with self.subTest(patch=patch), self.assertRaisesRegex(ValueError, message):
+                tripwire.prepare(self.repo, ["accept.py"], [sys.executable, "accept.py"],
+                                 [{**valid, **patch}], "answer")
+        with self.assertRaisesRegex(ValueError, r"falsifiers\[1\]\.name duplicates"):
+            tripwire.validate_falsifiers([valid, valid])
+
     def test_broken_pytest_harness_is_rejected_before_worker_registration(self):
         from pair_runtime import Ledger
 

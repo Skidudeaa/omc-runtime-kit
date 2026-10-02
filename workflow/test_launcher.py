@@ -370,6 +370,8 @@ class LauncherTests(unittest.TestCase):
                              build_candidate.source_identity(build_candidate.KIT))
             self.assertTrue((frozen / "workflow/launcher.py").is_file())
             self.assertTrue((frozen / "runtime/release_manager.py").is_file())
+            self.assertTrue((frozen / "mods/omc/hooks/omc.mjs").is_file())
+            self.assertTrue((frozen / "workflow/mod_bridge.py").is_file())
             with self.assertRaises(FileExistsError):
                 build_candidate.freeze_source(build_candidate.KIT, frozen)
 

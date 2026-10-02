@@ -88,6 +88,8 @@ The three pillars mean: let facts overturn the design, stop work that buys no us
 
 ## What the lead does now (October 2026)
 
+A native Claude Code mod now supplies mission memory, direct Conductor tools and a live `/omc` view. The lead records your objective and observable finish, then dispatches work through the native tools. That mission accompanies Astra's new assignments and survives lead compaction or recovery. Conductor notices enter Claude's prompt queue. See [the mod guide](mods/omc/README.md) for behavior and verification boundaries. This requires Claude Code 2.1.287 or newer and a rebuilt OMC candidate.
+
 A session supervisor, the **Conductor**, runs in its own `conductor` window. It launches workers, keeps their task claims alive, restarts a crashed worker on the same Codex thread with its edits intact, and relaunches the lead with its conversation if the lead's pane dies. The lead only uses `work add`, `work status`, `work decide`, `work amend` and `work cancel`. Details: [Conductor handoff](HANDOFF-2026-10-01-CONDUCTOR.md).
 
 ## Leave, return, or stop

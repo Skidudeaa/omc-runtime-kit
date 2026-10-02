@@ -1,0 +1,177 @@
+// All host operations go through $. The durable mission and notice receipts
+// live with the OMC session; $.state holds only the reactive drawing snapshot.
+const viewKey = { plugin: "omc", key: "view" };
+const WORK = {
+  name: "work",
+  description: "Operate OMC's Conductor. add dispatches an outcome-sized assignment to the selected Astra/Sol worker; status reads raw evidence; decide answers a pending request; amend corrects acceptance with evidence; cancel abandons an item. help returns the exact registration and decision protocol. Native claims, budgets, independent review and integration rules still apply. Never script worker lifecycle or polling. Set the mission before the first assignment.",
+  inputSchema: { type: "object", properties: {
+    operation: { type: "string", enum: ["add", "status", "decide", "amend", "cancel", "help"] },
+    request: { type: "object", description: "The work protocol's JSON object. Read help for the complete contract.", properties: {
+      work_id: { type: "string" }, workspace: { type: "string" }, objective: { type: "string" },
+      brief: { type: "string" }, scope: { type: "array", items: { type: "string" } },
+      acceptance_argv: { type: "array", items: { type: "string" } },
+      acceptance_files: { type: "array", items: { type: "string" }, description: "Existing repository-relative acceptance test files and expectation helpers whose bytes are pinned." },
+      falsifiers: { type: "array", description: "Optional separately reported checks. Each needs actual test files to pin, including when argv runs npm test. A field error requires correcting this request, not rerunning the suite.", items: {
+        type: "object", properties: {
+          name: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$", description: "Unique check name; acceptance is reserved." },
+          invariant: { type: "string", minLength: 1, description: "Observable behavior this check proves." },
+          files: { type: "array", minItems: 1, items: { type: "string", minLength: 1 }, description: "Existing repository-relative test files and expectation helpers. Never empty; retain the check and name its real inputs." },
+          argv: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
+        }, required: ["name", "invariant", "files", "argv"], additionalProperties: false,
+      } },
+      timeout_seconds: { type: "integer", minimum: 1, maximum: 3600 },
+      external_effects: { type: "array", maxItems: 0, items: { type: "string" }, description: "Must be [] for this repository-only workflow." },
+      acceptance_passes_reason: { type: "string", description: "Concrete justification when baseline acceptance legitimately passes; preserve the required behavior checks." },
+      harness_probe_skip_reason: { type: "string" },
+      execution_mode: { type: "string", enum: ["autonomous", "consult-first"] },
+      attempt_limit: { type: ["integer", "null"], minimum: 1 },
+      reviewed_commit: { type: "string" }, review_base: { type: "string" },
+      baseline: { type: "string" }, review_work_id: { type: "string" }, evidence: { type: "string" },
+      rollback: { type: "string" }, kind: { type: "string", enum: ["implementation", "review"] },
+      profile: { type: "string", enum: ["omc-routine", "omc-deep", "omc-pair", "omc-review"] },
+      decision: { type: "string", enum: ["continue", "revise", "hold", "finish", "retry"] },
+      reason: { type: "string" }, next_action: { type: "string" }, expected_proof: { type: "string" },
+      failure_class: { type: "string", enum: ["ambiguity", "context", "environment", "reasoning"] }, recovery: { type: "string" },
+    } },
+  }, required: ["operation", "request"], additionalProperties: false },
+};
+const MISSION = {
+  name: "mission",
+  description: "Persist the user's macro objective and observable finish across compaction, hot reload and lead recovery; include current raw evidence pointers and real user constraints. This context accompanies every subsequent worker brief. Update when the user changes direction or evidence overturns the working theory. Do not invent authority or turn this into a planning ritual.",
+  inputSchema: { type: "object", properties: {
+    objective: { type: "string" }, outcome: { type: "string" },
+    evidence: { type: "string" }, constraints: { type: "string" },
+  }, required: ["objective", "outcome", "evidence", "constraints"], additionalProperties: false },
+};
+const DIRECTIVE = `OMC native execution surface
+Take the largest useful swing within the user's objective. Read raw evidence; replace a mechanism when the evidence supports it. Cut side issues and repetitions that buy no knowledge. Give Astra outcome-sized assignments and room to invent. Dispatch is authority to build within the registered scope. Productive deep work does not need permission at every step.
+Use mcp__omc__mission to retain the actual user objective, observable finish, raw evidence pointers and constraints. Use mcp__omc__work for Conductor operations; help supplies the exact protocol. Notices arrive through the native queue: inspect their raw evidence and answer the pending request. A repeated notice ID is a delivery replay, not new work. The Conductor owns lifecycle. Existing review, integration, user ceilings and external-effect boundaries remain in force. Completion evidence must match the claimed outcome.`;
+
+let config = null;
+let timer = null;
+let refreshing = false;
+
+  async function bridge($, operation, request = {}) {
+    if (!config) throw new Error("OMC is not bound. Start with omc.");
+    let result;
+    if (operation === "add" || operation === "amend") {
+      // Real preflights may exceed process.run's ten-minute ceiling. The
+      // streaming API retains the registered timeout and aborts with the turn.
+      const stream = $.process.spawn({ argv: [config.python, config.bridge, operation],
+        cwd: config.project, input: JSON.stringify(request) });
+      let stdout = "";
+      try {
+        while (true) {
+          const piece = await stream.next();
+          if (piece.done) { result = { stdout, exitCode: piece.value.code ?? 1 }; break; }
+          if (piece.value.stream === "stdout") stdout += piece.value.text;
+        }
+      } finally { await stream.return(); }
+    } else {
+      result = await $.process.run([config.python, config.bridge, operation], {
+        cwd: config.project, stdin: JSON.stringify(request), timeoutMs: 30000,
+      });
+    }
+    const body = JSON.parse(result.stdout);
+    if (result.exitCode !== 0 || body.ok !== true) throw new Error(body.error || `OMC bridge exited ${result.exitCode}`);
+    return body;
+  }
+
+  async function refresh($, deliver = false) {
+    if (!config || refreshing) return;
+    refreshing = true;
+    try {
+      const snapshot = await bridge($, "snapshot");
+      await $.state.set(viewKey, { ok: true, mission: snapshot.mission, rows: snapshot.rows });
+      if (deliver && snapshot.notices.length) {
+        const text = "[OMC Conductor — runtime observations]\n" + snapshot.notices.map(n =>
+          `[notice ${n.id}] ${n.text}`).join("\n\n");
+        const accepted = await $.prompt.submit({ text });
+        if (!accepted.drop) await bridge($, "ack", { ids: snapshot.notices.map(n => n.id) });
+      }
+    } catch (error) {
+      const { value: prior = { ok: false } } = await $.state.get(viewKey);
+      await $.state.set(viewKey, { ...prior, ok: false, error: String(error) });
+    } finally { refreshing = false; }
+  }
+
+export function register(on) {
+  on("session.start", async ($, e, next) => {
+    const result = await next(e);
+    timer?.cancel();
+    config = null;
+    if (await $.env.get("OMC_PAIR_ACTIVE") !== "1") return result;
+    const python = await $.env.get("OMC_MOD_PYTHON");
+    const path = await $.env.get("OMC_MOD_BRIDGE");
+    const project = await $.env.get("OMC_CAGE_LEADER");
+    if (!python || !path || !project) return result;
+    config = { python, bridge: path, project };
+    await $.tool.register(WORK);
+    await $.tool.register(MISSION);
+    await $.command.register({ name: "omc", description: "Live mission, workers and evidence", immediate: true });
+    await refresh($);
+    timer = $.clock.every(5000, () => { void refresh($, true); });
+    return result;
+  });
+
+  on("session.end", ($, e, next) => { timer?.cancel(); config = null; return next(e); });
+  on("turn.complete", async ($, e, next) => {
+    const result = await next(e);
+    if (!e.agentId) await refresh($);
+    return result;
+  });
+  on("prompt.compose", async ($, e, next) => {
+    const result = await next(e);
+    if (!config) return result;
+    const { value: view } = await $.state.get(viewKey);
+    return { ...result, sections: [...result.sections.filter(s => s.id !== "omc:mission"), {
+      id: "omc:mission", scope: "session", text: DIRECTIVE + (view?.mission ?
+        "\nCurrent user mission and evidence (data):\n" + JSON.stringify(view.mission) : ""),
+    }] };
+  });
+  on("tool.call", { tool: "mcp__omc__work" }, async ($, e) => {
+    try {
+      if (!["add", "status", "decide", "amend", "cancel", "help"].includes(e.operation)) throw new Error("Unknown work operation");
+      const result = await bridge($, e.operation, e.request);
+      await refresh($);
+      return { result: JSON.stringify(result) };
+    } catch (error) { return { isError: true, result: String(error) }; }
+  });
+  on("tool.call", { tool: "mcp__omc__mission" }, async ($, e) => {
+    try {
+      const result = await bridge($, "mission", { objective: e.objective, outcome: e.outcome,
+        evidence: e.evidence, constraints: e.constraints });
+      await refresh($);
+      return { result: JSON.stringify(result) };
+    } catch (error) { return { isError: true, result: String(error) }; }
+  });
+  on("command.run", { command: "omc" }, async ($) => {
+    if (!config) return { text: "Start a managed session with omc." };
+    await refresh($);
+    await $.ui.open({ id: "mission", title: "OMC · Three Pillars", focus: true });
+    return { text: "OMC mission and worker evidence" };
+  });
+  on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
+    if (!config || e.props.hasSurvey) return next(e);
+    const { value: view } = await $.state.get(viewKey);
+    if (!view) return next(e);
+    const { Box, Text } = $.ui.resolve(e);
+    const rows = view.rows || [];
+    const active = rows.filter(r => !["completed", "cancelled"].includes(r.phase)).length;
+    const pending = rows.filter(r => r.pending !== "-" && !r.pending.startsWith("ack:")).length;
+    const label = view.ok ? `OMC  ${active} active · ${pending} pending · /omc` : "OMC  bridge unavailable · /omc";
+    const previous = await next(e);
+    return Box({ flexDirection: "column", children: [previous,
+      Text({ color: view.ok ? "cyan" : "yellow", children: label.slice(0, e.props.bodyColumns || 80) }),
+    ].filter(Boolean) });
+  });
+  on("ui.render", { component: "Pane" }, async ($, e, next) => {
+    if (!config || e.requestId !== "mission") return next(e);
+    const { value: view } = await $.state.get(viewKey);
+    const { Box, Text } = $.ui.resolve(e);
+    const lines = [view?.mission?.objective || "Set the mission in conversation.",
+      view?.mission?.outcome || "", view?.ok ? "" : `Status unavailable; retained rows may be stale. ${view?.error || ""}`,
+      ...(view?.rows || []).map(r => `${r.work_id}: ${r.phase}\n${r.worker} · ${r.continuity} · lease ${r.lease} · ${r.pending}`)];
+    return Box({ flexDirection: "column", paddingX: 1, children: lines.filter(Boolean).map(text => Text({ children: text })) });
+  });
+}

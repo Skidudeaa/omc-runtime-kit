@@ -13,7 +13,7 @@ try:
         stop = int(args[2])
         rows = []
         for _ in range(64):
-            rows.append({"pid": proc.pid, "started": time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(proc.create_time())), "argv": proc.cmdline()})
+            rows.append({"pid": proc.pid, "started": time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(proc.create_time())), "argv": proc.cmdline()})
             if proc.pid == stop:
                 print(json.dumps(rows))
                 sys.exit(0)
@@ -26,7 +26,7 @@ try:
         rows = []
         for proc in [root, *root.children(recursive=True)]:
             try:
-                rows.append({"pid": proc.pid, "started": time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(proc.create_time())), "argv": proc.cmdline()})
+                rows.append({"pid": proc.pid, "started": time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(proc.create_time())), "argv": proc.cmdline()})
             except psutil.NoSuchProcess:
                 continue
         print(json.dumps(rows))
@@ -39,7 +39,7 @@ try:
         field = None
     if field in ("lstart=", "ppid=", "args="):
         proc = psutil.Process(int(pid))
-        if field == "lstart=": print(time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(proc.create_time())))
+        if field == "lstart=": print(time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(proc.create_time())))
         elif field == "ppid=": print(proc.ppid())
         else: print(" ".join(proc.cmdline()))
         sys.exit(0)

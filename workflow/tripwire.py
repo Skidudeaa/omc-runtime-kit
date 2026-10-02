@@ -58,18 +58,39 @@ def command(argv):
     return list(argv)
 
 
-def prepare(root, acceptance_files, acceptance_argv, falsifiers, brief):
-    checks = [{'name': 'acceptance', 'invariant': brief, 'argv': command(acceptance_argv), 'files': acceptance_files}]
+def validate_falsifiers(falsifiers):
+    """Diagnose request fields before filesystem inspection or running checks."""
     if not isinstance(falsifiers, list):
         raise ValueError('falsifiers must be a list')
+    seen = {'acceptance'}
+    for index, item in enumerate(falsifiers):
+        field = f'falsifiers[{index}]'
+        if not isinstance(item, dict):
+            raise ValueError(f'{field} must be an object')
+        name = item.get('name')
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', name):
+            raise ValueError(f'{field}.name must be 1..80 letters, digits, underscores or hyphens, starting with a letter or digit')
+        if name in seen:
+            raise ValueError(f'{field}.name duplicates {name!r}; check names must be unique and acceptance is reserved')
+        seen.add(name)
+        if not isinstance(item.get('invariant'), str) or not item['invariant'].strip():
+            raise ValueError(f'{field}.invariant must describe the behavior this check proves')
+        files = item.get('files')
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) and f.strip() for f in files):
+            raise ValueError(f'{field}.files must name the existing repository-relative test files and expectation helpers '
+                             'to pin; [] is invalid even for npm test. Correct this request field and retry work add; '
+                             'rerunning the suite does not repair the payload. Keep the check and its invariant.')
+        try:
+            command(item.get('argv'))
+        except ValueError as error:
+            raise ValueError(f'{field}.argv: {error}') from error
+
+
+def prepare(root, acceptance_files, acceptance_argv, falsifiers, brief):
+    validate_falsifiers(falsifiers)
+    checks = [{'name': 'acceptance', 'invariant': brief, 'argv': command(acceptance_argv), 'files': acceptance_files}]
     for item in falsifiers:
-        if (not isinstance(item, dict) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', item.get('name', ''))
-                or not isinstance(item.get('invariant'), str) or not item['invariant'].strip()
-                or not isinstance(item.get('files'), list) or not item['files']):
-            raise ValueError('each falsifier needs a unique name, invariant, files and argv')
         checks.append({'name': item['name'], 'invariant': item['invariant'], 'files': item['files'], 'argv': command(item.get('argv'))})
-    if len({c['name'] for c in checks}) != len(checks):
-        raise ValueError('duplicate verification check name')
     pinned = protections(root)
     for check in checks:
         check['files'] = sorted({relative_file(root, f) for f in check['files']})

@@ -13,3 +13,4 @@ dist/
 # Project-scoped agent skill installs (skills add); local tooling, not kit source.
 .agents/
 skills-lock.json
+mods/*/.claude-plugin/types/

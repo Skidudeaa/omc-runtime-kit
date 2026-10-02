@@ -21,6 +21,15 @@ SPEC.loader.exec_module(release)
 
 
 class ReleaseManagerTests(unittest.TestCase):
+    def test_checker_failure_preserves_only_allowlisted_diagnostics(self) -> None:
+        from unittest import mock
+        import subprocess
+        reply = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"private debug output\nFAIL process identity mismatch\n")
+        with mock.patch.object(release.subprocess, "run", return_value=reply):
+            with self.assertRaisesRegex(release.ReleaseError, "FAIL process identity mismatch") as failed:
+                self.manager._run_checker("propose", self.project, None, "test")
+        self.assertNotIn("private debug", str(failed.exception))
+
     def setUp(self) -> None:
         test_root = MODULE_PATH.parents[1] / ".state/test-release-manager"
         test_root.mkdir(parents=True, exist_ok=True)

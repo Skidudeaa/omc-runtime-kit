@@ -2,6 +2,8 @@
 
 The supplied `bin/omc-pair-runtime` path is `R` below. The lead states intent with five verbs; the session **Conductor** performs every lifecycle transition. Each verb prints `{ok,data}` or `{ok:false,error}`:
 
+In mod-enabled sessions, use `mcp__omc__work` with `operation` and the corresponding `request` JSON below. Use `mcp__omc__mission` to retain the user's objective, outcome, evidence pointers and constraints; these accompany new worker briefs. `/omc` displays live status. Notices arrive through Claude's native prompt queue with stable IDs; a replayed ID is a delivery retry, not new work. The CLI examples remain equivalent.
+
 ```sh
 R work add    --input '<registration JSON>'      # or --input-file FILE
 R work status [WORK_ID] [--json]
@@ -47,6 +49,8 @@ The fixed `acceptance_argv` is always the first check. It can run the repository
 ```
 
 These fields extend the registration above. Each check runs in a separate process group within the step's total timeout. A failure stops the run and leaves later checks unrun. Each result includes argv, invariant, exit status, elapsed time, output path and SHA256. Launch errors and timeouts produce failed proof and clear the pending check normally. Verification strips inherited Python/pytest injection variables, Node loader options, shell startup injection and Git overrides. Pytest plugin autoload is off: explicitly name required plugins in the pinned command. This does not isolate arbitrary source code or disable repository configuration by itself; use your language's independent test invocation where appropriate.
+
+`files` must be nonempty for every falsifier, including `argv:["npm","test","--silent"]`: name the actual repository-relative test files and helpers that define its expectations. Suite commands do not identify those inputs for you. A registration field error means no worker was dispatched; correct the named field and retry the same assignment. Preserve the check and invariant. Running the whole suite again does not repair a malformed payload.
 
 New registrations pin all named acceptance/falsifier files, existing `tests/adversarial/` files and verification configuration, retaining original bytes in the ledger evidence directory. Put dependent expectation helpers in `files`. A new plain test file is allowed within registered scope; it is not automatically promoted into the fixed contract. Existing pinned files remain immutable even after a commit. Changes outside scope are compared with the registered baseline, including committed edits. New test configuration requires baseline review. Existing journals without a tripwire extension retain their original contract.
 

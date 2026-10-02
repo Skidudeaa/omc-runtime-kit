@@ -9,6 +9,9 @@ def source_paths(kit: Path) -> list[Path]:
     paths += list((kit / "runtime").glob("*.py"))
     paths += [p for p in (kit / "workflow").glob("*.py") if not p.name.startswith("test_")]
     paths += [kit / "workflow" / name for name in ("runtime.patch", "coordinator.txt", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md")]
+    paths += [p for p in (kit / "mods/omc").rglob("*") if p.is_file()
+              and ".claude-plugin/types" not in p.relative_to(kit / "mods/omc").as_posix()
+              and "tests" not in p.relative_to(kit / "mods/omc").parts]
     return sorted(paths)
 
 

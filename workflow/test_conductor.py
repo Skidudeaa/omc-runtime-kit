@@ -450,6 +450,21 @@ class LaunchAndBind(Base):
 
 
 class LeadNotices(Base):
+    def test_mod_notice_waits_for_native_queue_ack_without_typing(self):
+        import mod_transport
+        self.working()
+        self.lead.typed.clear()
+        root = self.root / "mod-session"
+        with mock.patch.dict(os.environ, {"OMC_MOD_SESSION": str(root)}):
+            self.assertFalse(self.c.notify_lead(self.step(), "ready:mod", "acceptance PASSED"))
+            self.assertFalse(self.j.sent("ready:mod"))
+            self.assertEqual(self.lead.typed, [])
+            notice = mod_transport.pending(root)[0]
+            mod_transport.acknowledge(root, [notice["id"]])
+            self.assertTrue(self.c.notify_lead(self.step(), "ready:mod", "acceptance PASSED"))
+            self.assertTrue(self.j.sent("ready:mod"))
+            self.assertEqual(self.lead.typed, [])
+
     def test_bound_step_notice_reaches_lead_pane_and_mailbox_copy(self):
         """Live proof regression: a mailbox-only notice was never seen by the Claude lead."""
         self.working()
@@ -840,6 +855,24 @@ class Preflight(unittest.TestCase):
         self.assertIn("still red", result["checks"][0]["output"])
         self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "worktree", "list"], capture_output=True,
                                         text=True).stdout.count("\n"), 1, "throwaway worktree removed")
+
+    def test_empty_falsifier_files_is_a_field_error_before_worktree_or_checks(self):
+        args = {"acceptance_files": [], "acceptance_argv": ["npm", "test", "--silent"],
+                "falsifiers": [{"name": "heading-boundary", "invariant": "Changes avoid heading lines",
+                                "files": [], "argv": ["npm", "test", "--silent"]}]}
+        with mock.patch.object(conductor, "git") as git_call, \
+             mock.patch.object(conductor.tripwire, "run_checks") as checks:
+            with self.assertRaisesRegex(ValueError, r"falsifiers\[0\]\.files.*\[\] is invalid even for npm test"):
+                conductor.preflight(self.repo, args)
+            git_call.assert_not_called()
+            checks.assert_not_called()
+
+    def test_corrected_falsifier_is_executed_and_its_failure_is_preserved(self):
+        result = self.check("raise SystemExit(1)\n", falsifiers=[{
+            "name": "heading-boundary", "invariant": "Changes avoid heading lines",
+            "files": ["accept.py"], "argv": [sys.executable, "-B", "accept.py"]}])
+        self.assertEqual([r["name"] for r in result["checks"]], ["acceptance", "heading-boundary"])
+        self.assertEqual([r["returncode"] for r in result["checks"]], [1, 1])
 
     def test_missing_symbol_in_scope_is_an_honest_red(self):
         self.assertTrue(self.check("from main import compute\n")["red"])

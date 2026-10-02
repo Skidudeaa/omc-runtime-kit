@@ -34,6 +34,7 @@ import pair_runtime
 from pair_runtime import GateError, LIVE_PHASES, Ledger, MAX_ACCEPTANCE_SECONDS, git, identity_alive, require
 import throttle
 import tripwire
+import mod_transport
 
 POLL_SECONDS = 5
 RENEW_BEFORE = timedelta(minutes=5)
@@ -566,6 +567,15 @@ class Conductor:
         """
         if self.j.sent(key) or self.retry_after.get(key, self.clock()) > self.clock():
             return self.j.sent(key)
+        mod_session = os.environ.get("OMC_MOD_SESSION")
+        if mod_session:
+            # Native queue delivery replaces terminal typing for mod sessions.
+            # Keep retrying until Claude accepts and acknowledges the notice.
+            accepted = mod_transport.publish(Path(mod_session), key, (step or {}).get("work_id"), text)
+            if accepted:
+                self.j.mark_sent(key, {"text": text, "transport": "claude-mod"})
+                self.j.event((step or {}).get("work_id"), "lead_notice", text=clip(text, 400))
+            return accepted
         binding = (step or {}).get("binding") or {}
         body = json.dumps({"kind": "conductor_notice", "work_id": (step or {}).get("work_id"), "text": text})
         if binding.get("team"):
@@ -1375,7 +1385,8 @@ def preflight(workspace: Path, args: dict, revision: str = "HEAD", window: int =
             f"timeout_seconds {timeout} exceeds the {MAX_ACCEPTANCE_SECONDS}s maximum; it is not clamped")
     budget = min(timeout, window)
     files = args.get("acceptance_files") or []
-    falsifiers = args.get("falsifiers") or []
+    falsifiers = args.get("falsifiers", [])
+    tripwire.validate_falsifiers(falsifiers)
     missing = [f for f in [*files, *(n for f in falsifiers if isinstance(f, dict) for n in f.get("files", []))]
                if not (workspace / f).is_file()]
     require(not missing, "acceptance files do not exist: " + ", ".join(missing))
