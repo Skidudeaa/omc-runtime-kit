@@ -259,7 +259,7 @@ class LauncherTests(unittest.TestCase):
                         "roles": {"executor": {"provider": "codex", "model": "gpt-6-astra"},
                                   "code-reviewer": {"provider": "codex", "model": "gpt-6-astra"},
                                   "orchestrator": {"model": "claude-fable-5-1[1m]"}}, "lead_model": model, "worker_profile_efforts":
-                        {"omc-worker": "high", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}}}}
+                        {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}}}}
                     return subprocess.CompletedProcess(args, 0, stdout=json.dumps(facts))
                 if args[0] == "tmux":
                     if args[1] == "attach-session":
@@ -293,12 +293,12 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(launcher.launch_b(["fixture one"]), 0)
                     first = attached[-1]
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
-                    self.assertEqual(record["effective_effort"], "high")
+                    self.assertEqual(record["effective_effort"], "medium")
                     self.assertEqual(record["lead_model"], "opus[1m]")
                     environment = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first, "#{pane_start_command}"], capture_output=True, text=True, check=True).stdout
                     launch_file = root / 'state/sessions' / (first + '.sh')
                     self.assertIn(str(launch_file), environment)
-                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-routine", launch_file.read_text())
+                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-pair", launch_file.read_text())
                     self.assertIn('cage.py', launch_file.read_text())
                     argv = shlex.split(launch_file.read_text().partition("\n")[2])
                     self.assertEqual(argv[argv.index("--model") + 1], "opus[1m]")
@@ -409,7 +409,7 @@ class LauncherTests(unittest.TestCase):
                 self.assertTrue(text.endswith("ORIGINAL BODY"))
 
     def test_trial_requires_verified_effective_profiles(self):
-        expected = {"omc-worker": "high", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
+        expected = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
         for mapping in ({}, {**expected, "omc-pair": "high"}, expected):
             facts = {"ok": True, "lock_values": {"config": {"lead_model": "opus[1m]", "worker_profile_efforts": mapping}}}
             with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(facts))):

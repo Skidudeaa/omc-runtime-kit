@@ -23,12 +23,12 @@ You do not need to run tasks from the OMC source folder. Run the commands below 
 
 ## Your chosen setup
 
-**Fable leads → Astra implements at high effort → Sol independently reviews at xhigh.**
+**Fable leads → Astra implements at medium effort → Sol independently reviews at xhigh.**
 
 Start a new session with this one command:
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy high-first --review-model sol "Describe what you want accomplished"
+omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy medium-first --review-model sol "Describe what you want accomplished"
 ```
 
 Replace the quoted description with your task. You can also omit that last quoted description and explain the task after OMC opens. Keep the quotes around the model name as shown.
@@ -37,7 +37,7 @@ Replace the quoted description with your task. You can also omit that last quote
 | --- | --- |
 | `--model 'claude-fable-5-1[1m]'` | Fable as the lead |
 | `--worker-model astra` | Astra to implement the work |
-| `--worker-policy high-first` | High reasoning effort for implementation |
+| `--worker-policy medium-first` | Medium reasoning effort for implementation |
 | `--review-model sol` | Sol for independent review; review uses xhigh |
 
 If you see a longer example spread over several lines with a backslash (`\`) at the end of each line, it is still one command. The backslashes join those lines. The one-line version above does exactly the same thing.
@@ -52,7 +52,7 @@ omc
 
 From a project's folder, this returns to that project's running OMC session, or starts one if none is running on that host.
 
-For a new session, plain `omc` uses your saved Claude lead, Astra implementation at high, and Astra review at xhigh. The lead can differ between your Mac and droplet. The droplet's saved selection was Opus at the September 30 installation check. Fresh installations default to Fable; updates preserve your saved selection.
+For a new session, plain `omc` uses your saved Claude lead, Astra implementation at medium, and Astra review at xhigh. The lead can differ between your Mac and droplet. The droplet's saved selection was Opus at the September 30 installation check. Fresh installations default to Fable; updates preserve your saved selection.
 
 **All runtime updates apply with plain `omc` too.** The longer command is how you explicitly choose the Fable/Astra/Sol combination. To return to an existing session, use plain `omc` without model options.
 
@@ -64,10 +64,10 @@ Use these changes when starting a new session:
 | --- | --- |
 | Opus 5.5 to lead | Replace the lead with `--model 'claude-opus-5-5[1m]'` |
 | Sol to implement and Astra to review | Use `--worker-model sol --review-model astra` |
-| Xhigh implementation for a particularly difficult task | Replace `high-first` with `deep-first` |
-| A deliberate medium-effort trial | Replace `high-first` with `medium-first` |
+| Xhigh implementation for a particularly difficult task | Replace `medium-first` with `deep-first` |
+| High implementation effort | Replace `medium-first` with `high-first` |
 
-High is your chosen implementation setting. Review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; the implemented worker pool is Astra and Sol.
+Medium is your default implementation setting. Review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; the implemented worker pool is Astra and Sol.
 
 ## Give it a useful task
 
@@ -113,7 +113,7 @@ To **stop work**, tell the lead to checkpoint unfinished work, shut down its wor
 To check your chosen combination without starting agents:
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy high-first --review-model sol --check
+omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy medium-first --review-model sol --check
 ```
 
 This inspects configuration and model availability; it does not run a coding task or make a model inference request.

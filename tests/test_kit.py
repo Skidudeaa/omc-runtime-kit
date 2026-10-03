@@ -217,7 +217,7 @@ class KitTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "OMC_PAIR_JOURNAL"):
                         profiles.worker_state_root({**env, "OMC_PAIR_JOURNAL": bad})
 
-    def test_medium_trial_profile_does_not_change_baseline_and_rejects_overrides(self) -> None:
+    def test_medium_default_preserves_explicit_profiles_and_rejects_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             found = {"mcp_servers": [], "plugins": {}}
@@ -225,7 +225,7 @@ class KitTests(unittest.TestCase):
                 (root / f"{name}.config.toml").write_text("\n".join(profiles.assignments(profiles.profile_settings(name, found))) + "\n")
             with mock.patch.object(profiles, "inventory", return_value=found), \
                  mock.patch.object(profiles, "worker_state_root", return_value=[]):
-                for name, effort in {"omc-worker": "high", "omc-pair": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh"}.items():
+                for name, effort in {"omc-worker": "medium", "omc-pair": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh"}.items():
                     env = {"PATH": "/usr/bin", "OMC_CODEX_WORKER_PROFILE": name}
                     argv, _ = profiles.launch_args(root, root, env, ["--version"])
                     self.assertIn(f'model_reasoning_effort="{effort}"', argv)
@@ -238,7 +238,7 @@ class KitTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "override is not allowed"):
                         profiles.launch_args(root, root, env, ["-c", 'model_reasoning_effort="max"'])
                 argv, _ = profiles.launch_args(root, root, {"PATH": "/usr/bin"}, ["--version"])
-                self.assertIn('model_reasoning_effort="high"', argv)
+                self.assertIn('model_reasoning_effort="medium"', argv)
                 path = root / "omc-pair.config.toml"
                 path.write_text(path.read_text().replace('effort="medium"', 'effort="high"'))
                 with self.assertRaisesRegex(ValueError, "differs from the enforced"):

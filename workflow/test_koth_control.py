@@ -63,6 +63,7 @@ class ControlChecks(unittest.TestCase):
         state = koth.read(Path(result["run_dir"]))
         self.assertEqual(state["slots"], 2)
         self.assertEqual(state["max_tokens"], 1000)
+        self.assertEqual(state["effort"], "medium")
         self.assertEqual(state["contract"]["metric_argv"], self.spec["metric_argv"])
         self.assertEqual(state["contract"]["smoke_argv"], self.spec["smoke_argv"])
         self.assertEqual(set(state["contract"]["input_hashes"]), {"metric.py", "smoke.py"})

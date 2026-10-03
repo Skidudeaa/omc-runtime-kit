@@ -1437,7 +1437,7 @@ def open_journal() -> Journal:
 def default_profile(kind: str) -> str:
     if kind == "review":
         return "omc-review"
-    return os.environ.get("OMC_CODEX_WORKER_PROFILE") or "omc-routine"
+    return os.environ.get("OMC_CODEX_WORKER_PROFILE") or "omc-pair"
 
 
 def work_add(j: Journal, args: dict, run_preflight=preflight) -> dict:

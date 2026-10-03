@@ -144,7 +144,7 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         self.patch.stop()
         self.temp.cleanup()
 
-    def launch(self, prompt="go", allowance=1000, timeout=10, effort="high"):
+    def launch(self, prompt="go", allowance=1000, timeout=10, effort="medium"):
         job = self.root / f"job-{len(self.jobs)}"
         self.jobs.append(job)
         with mock.patch.object(runner, "_binary", return_value=str(self.fake)), \
@@ -154,6 +154,8 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         return job, descriptor
 
     def test_selected_effort_is_immutable_and_fast_tier_is_disabled(self):
+        defaults = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6-astra", False)
+        self.assertEqual(cli_settings(defaults)["model_reasoning_effort"], "medium")
         for effort in ("medium", "high", "xhigh"):
             argv = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6-astra", False, effort)
             settings = cli_settings(argv)

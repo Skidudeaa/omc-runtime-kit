@@ -20,7 +20,7 @@ from observer_session import SESSION_ENV, descriptor as observer_descriptor
 
 MODEL = "gpt-6-astra"
 MODELS = (MODEL, "gpt-6.1-sol")
-PROFILES = {"omc-worker": "high", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
+PROFILES = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 DEFAULT_PROFILE = "omc-worker"
 PROFILE_ENV = "OMC_CODEX_WORKER_PROFILE"
 RUNTIME_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"

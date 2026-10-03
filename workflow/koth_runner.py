@@ -191,7 +191,7 @@ def _workspace(path: Path) -> Path:
 
 
 def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bool,
-                effort: str = "high") -> list[str]:
+                effort: str = "medium") -> list[str]:
     if not model or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", model):
         raise ValueError("Invalid Codex model")
     if effort not in {"medium", "high", "xhigh"}:
@@ -324,7 +324,7 @@ def _start(job_dir: Path, **kwargs) -> dict:
 
 
 def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = "gpt-6-astra",
-          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "high") -> dict:
+          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "medium") -> dict:
     if runner != "codex":
         raise ValueError("Only --runner codex is implemented for challengers")
     return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,

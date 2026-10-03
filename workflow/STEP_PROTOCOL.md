@@ -25,10 +25,10 @@ Codex trust is checked at registration against the actual baseline; it reads use
 ### work add
 
 ```json
-{"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"objective":"Imported events must appear once, in the order received.","brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[],"profile":"omc-routine"}
+{"work_id":"fix-import","workspace":"/absolute/git/root","scope":["src/importer.py"],"objective":"Imported events must appear once, in the order received.","brief":"Correct duplicate identity handling; preserve first-seen order.","acceptance_argv":["python3","-B","tests/acceptance_import.py"],"acceptance_files":["tests/acceptance_import.py"],"timeout_seconds":300,"rollback":"Restore src/importer.py from the recorded HEAD.","external_effects":[],"profile":"omc-pair"}
 ```
 
-`profile` is `omc-routine` (high, default), `omc-deep` (xhigh) or `omc-pair` (medium); reviews use `omc-review`. `timeout_seconds` is 1..3600; a larger value is rejected, never clamped.
+`profile` is `omc-pair` (medium, default), `omc-routine` (high) or `omc-deep` (xhigh); reviews use `omc-review`. `timeout_seconds` is 1..3600; a larger value is rejected, never clamped.
 
 **Preflight.** Before freezing the contract, `work add` runs the acceptance in a throwaway worktree of the baseline with the clean check environment. It rejects acceptance files that do not exist, pytest usage/collection failures, a missing module outside the registered scope, a check that times out, and a check that already passes. A missing symbol or module the worker is asked to create is an honest red. The response carries `preflight.acceptance_output`: read it and confirm the check fails for the reason the work will fix. A check that legitimately passes on the baseline (for example a regression guard paired with falsifiers) needs an explicit `acceptance_passes_reason`. A check allowed more than 900 s that is still running after 900 s is reported as unverified rather than blocking you.
 

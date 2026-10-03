@@ -70,14 +70,14 @@
         "provider": "codex"
       }
     },
-    "worker_effort_default": "high",
+    "worker_effort_default": "medium",
     "worker_model": "gpt-6-astra",
     "worker_profile_efforts": {
       "omc-deep": "xhigh",
       "omc-pair": "medium",
       "omc-review": "xhigh",
       "omc-routine": "high",
-      "omc-worker": "high"
+      "omc-worker": "medium"
     },
     "worker_provider": "codex",
     "worktree_mode": "branch"

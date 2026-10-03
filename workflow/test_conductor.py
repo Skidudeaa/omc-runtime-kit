@@ -404,7 +404,7 @@ class LaunchAndBind(Base):
         self.add()
         self.tick()
         launch = self.ops("launch")[0]
-        self.assertEqual((launch["profile"], launch["role"]), ("omc-routine", "executor"))
+        self.assertEqual((launch["profile"], launch["role"]), ("omc-pair", "executor"))
         self.assertTrue(launch["team"].startswith("fix-answer-"))
         self.tick()
         self.assertEqual(self.step()["phase"], "registered", "no binding before admission")

@@ -286,7 +286,7 @@ def inspect_worker_model(model: str, facts: dict, env: dict[str, str]) -> None:
         profiles.require_model_available(real, env, model)
 
 
-def launch_b(args: list[str], worker_policy: str = "high-first", lead_model_override: str | None = None,
+def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_override: str | None = None,
              worker_model_override: str | None = None, review_model_override: str | None = None) -> int:
     if worker_policy not in WORKER_POLICIES:
         raise ValueError("Worker policy must be medium-first, high-first, or deep-first")
@@ -306,7 +306,7 @@ def launch_b(args: list[str], worker_policy: str = "high-first", lead_model_over
         existing = live_pair_sessions(snapshot)
         if existing:
             # A B session is already running: rejoin it rather than starting a second one.
-            if args or worker_policy != "high-first" or lead_model_override or worker_model_override or review_model_override:
+            if args or worker_policy != "medium-first" or lead_model_override or worker_model_override or review_model_override:
                 raise ValueError(f"B session {existing[0]} is already running; attach without a task or model selection to continue it.")
             if len(existing) > 1:
                 raise ValueError("Multiple B sessions exist: " + ", ".join(existing) + ". Attach to one with tmux attach -t <name>.")
@@ -319,7 +319,7 @@ def launch_b(args: list[str], worker_policy: str = "high-first", lead_model_over
 
 
 def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str, str], child_env: dict[str, str],
-            worker_policy: str = "high-first", lead_model_override: str | None = None,
+            worker_policy: str = "medium-first", lead_model_override: str | None = None,
             worker_model_override: str | None = None, review_model_override: str | None = None) -> str:
     """Create a project-owned B session while its launch resources are locked."""
     blockers = blockers_for_b(snapshot)
@@ -477,7 +477,7 @@ def main() -> int:
         if args == ["--help"] or args == ["-h"]:
             print("omc [task text] — supervised work in the current project.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
-                  "omc --worker-policy high-first|deep-first|medium-first [task] — high (default), xhigh, or medium implementation.\n"
+                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium (default), high, or xhigh implementation.\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
                   "omc --worker-model astra|sol [task] — choose subscription-backed Codex workers for one new session.\n"
                   "omc --review-model astra|sol [task] — independently select critic and reviewer roles (defaults to worker model).\n"
@@ -538,7 +538,7 @@ def main() -> int:
             print("Supervised OMC runtime and shared worker profiles verified. "
                   + "Claude lead: " + facts["lock_values"]["config"]["lead_model"]
                   + "; Codex builders: " + worker_model + "; Codex reviewers: " + review_model
-                  + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or "high-first"]])
+                  + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or "medium-first"]])
             return 0
         if args[:1] == ["team"] and is_launch(args):
             raise ValueError("Start supervised work with omc [task text]; raw team launch requires omc --legacy team [...].")

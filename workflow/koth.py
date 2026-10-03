@@ -304,7 +304,7 @@ def control(operation, request, session_root=None):
             for field in ("slots", "max_launches", "max_tokens", "max_seconds"):
                 if type(request.get(field)) is not int or request[field] < 1:
                     raise ValueError(field + " must be an explicit positive integer")
-            effort = request.get("effort") or koth_runner.profiles.PROFILES.get(os.environ.get("OMC_CODEX_WORKER_PROFILE", "omc-routine"), "high")
+            effort = request.get("effort") or koth_runner.profiles.PROFILES.get(os.environ.get("OMC_CODEX_WORKER_PROFILE", koth_runner.profiles.DEFAULT_PROFILE), "medium")
             if effort not in {"medium", "high", "xhigh"}:
                 raise ValueError("effort must be medium, high or xhigh")
             if request.get("runner", "codex") != "codex":
