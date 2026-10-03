@@ -25,6 +25,49 @@ uncommitted owner changes stay untouched. Defaults per job: selected model and
 effort (Astra medium otherwise), 30 minutes and 2 million raw tokens. Jobs retain
 source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
+### Push an implementation further
+
+Inside Claude Code, **`/omc push`** asks the lead to inspect the current source,
+identify the largest concrete gap within your objective, and continue its
+implementation. You can name a job and target: `/omc push navigation connect
+the new route to the main screen`. **`/omc challenge navigation`** asks for an
+independent implementation with that job's actual diff as rival evidence.
+These commands queue work for the lead; the lead selects a specific target and
+calls the implementation tool. They do not silently change models or effort.
+
+The same controls are available directly in the CLI:
+
+```sh
+omc build diff --input '{"id":"navigation"}'
+omc build push --input '{"id":"navigation","target":"Connect the new route to the main screen and remove the duplicate navigation state"}'
+omc build challenge --input '{"id":"navigation","target":"Implement a single source of navigation state across the existing entry points"}'
+omc build integrate --input '{"id":"navigation"}'
+```
+
+- **Push** keeps the same worktree and selected model/effort. Each attempt has
+  separate receipts. The original token/time allowance covers all attempts;
+  explicit `max_tokens`/`max_seconds` overrides set a new **total** ceiling.
+  Time counts active runner execution across attempts, excluding idle time.
+  Incomplete token accounting reserves the unreported allowance.
+- **Challenge** starts a separate job from the original committed seed, with
+  an automatically captured rival patch and receipt. It gets its own allowance;
+  the lead must keep combined launches within your overall budget. `start` and
+  `push` also accept `rivals: ["job-id"]`. Snapshot refs and patch files retain
+  the evidence without changing the worker's Git index or creating commits.
+- **Integrate** applies source to the owner's worktree after its writer stops.
+  It preserves unrelated work, refuses overlapping owner changes and instruction/
+  security-file changes, and does not stage or commit. Subsequent deliveries
+  apply the advance beyond that job's previous integration. Read the patch first.
+- **Progress** shows changed implementation paths, delivery and remaining
+  allowance. Filename classification measures activity, not quality or whether
+  the feature is wired correctly. After five minutes with no observed source
+  advance and repeated provider activity, one notice asks the lead to inspect
+  the situation. No writer is automatically cancelled.
+
+Completion notices ask the lead to inspect and integrate the actual source,
+then push a concrete unfinished part of the requested outcome within the
+remaining allowance. There is no new scoring, review or planning phase.
+
 ## Start here
 
 On your **Mac**, open a terminal and go to your project's folder. For example, replace `your-project` below with the actual folder name:

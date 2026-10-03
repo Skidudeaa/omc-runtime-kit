@@ -3,12 +3,15 @@
 const viewKey = { plugin: "omc", key: "view" };
 const BUILD = {
   name: "build",
-  description: "Implement product source directly with the selected Codex worker. start creates an isolated worktree from the committed seed and launches immediately; status returns source location and result; stop retains unfinished work. No acceptance contracts, harnesses, dev servers, suites, or required reviewers. Integrate the source when ready. Defaults: selected session model/effort (Astra medium otherwise), 1800 seconds and 2 million raw tokens per job. Existing uncommitted owner changes are preserved and not copied.",
+  description: "Build and carry product source into the project. start launches selected Codex in its own worktree; push continues a stopped/completed job in the SAME worktree with a concrete target and remaining allowance; challenge launches an independent implementation with an automatic captured rival diff; diff returns an exact source packet; integrate applies finished source to the owner checkout while refusing overlapping owner edits; status shows source activity and delivery; stop retains work. Read patches before integrating. No dev servers, suites or required reviewers. Defaults: selected model/effort (Astra medium otherwise), 1800 seconds and 2 million raw tokens TOTAL per job across pushes. Explicit budget overrides on push replace the total ceiling. Challenge is a separate job with its own allowance. Uncommitted owner changes are preserved and not copied.",
   inputSchema: { type: "object", properties: {
-    operation: { type: "string", enum: ["start", "status", "stop"] },
+    operation: { type: "string", enum: ["start", "push", "challenge", "diff", "integrate", "status", "stop"] },
     request: { type: "object", properties: {
-      id: { type: "string" }, workspace: { type: "string" }, seed: { type: "string" },
+      id: { type: "string" }, new_id: { type: "string", description: "Optional new job id for challenge; id names its rival." },
+      workspace: { type: "string" }, seed: { type: "string" },
       objective: { type: "string" }, brief: { type: "string" },
+      target: { type: "string", description: "Required for push: concrete limitation or missing product connection to implement." },
+      rivals: { type: "array", maxItems: 4, items: { type: "string" }, description: "Build ids in the same project; their actual source patches are captured automatically." },
       scope: { type: "array", items: { type: "string" }, minItems: 1 },
       model: { type: "string" }, effort: { type: "string", enum: ["medium", "high", "xhigh"] },
       max_tokens: { type: "integer", minimum: 1 }, max_seconds: { type: "integer", minimum: 1 },
@@ -16,6 +19,7 @@ const BUILD = {
   }, required: ["operation", "request"], additionalProperties: false },
 };
 const BUILD_DIRECTIVE = `OMC implementation mode. Start editing product source after reading the relevant facts. Use mcp__omc__build for Codex implementation assignments; the lead builds and integrates alongside workers. No dev servers. No writing or running tests, harnesses, mutation suites, smoke suites, or throwaway references. No design team or mandatory reviewer. Inspect the actual diff and report unexercised behavior as unverified. Integrate finished source promptly; do not wait for a future verification phase. Preserve unrelated work and security settings. The old work/acceptance and hill/scoring routes are disabled in this mode. Use the selected Codex workers. A connection error is not authorization to switch to Claude Agent; use omc build start via Bash for the same request and preserve the selected model and effort.`;
+const ADVANCE_DIRECTIVE = `Choose the highest-impact change inside the user's objective and build a connected result. On each completion, use build diff and read its patch. Use build integrate for useful finished source. If a concrete limitation still keeps the requested outcome out of reach, use build push on the same job with that implementation target; useful gains remain in its worktree and its allowance does not reset. Use build challenge when a rival could materially improve the central mechanism: the engine supplies the actual rival patch. Keep building and integrating while it works. A filename count is only source activity, never a quality score or proof of wiring. A worker's summary is a claim; inspect the source. Complete the user's objective without inventing endless extra work. Do not launch more workers merely to produce plans. Never expand explicit user budgets automatically.`;
 const WORK = {
   name: "work",
   description: "Operate OMC's Conductor. add dispatches an outcome-sized assignment to the selected Astra/Sol worker; status reads raw evidence; decide answers a pending request; amend corrects acceptance with evidence; cancel abandons an item. help returns the exact registration and decision protocol. Native claims, budgets, independent review and integration rules still apply. Never script worker lifecycle or polling. Set the mission before the first assignment.",
@@ -173,7 +177,7 @@ export function register(on) {
     if (mode === "managed") await $.tool.register(WORK);
     await $.tool.register(MISSION);
     if (mode === "hill") await $.tool.register(HILL);
-    await $.command.register({ name: "omc", description: "Live mission, champions, scores and workers", immediate: true });
+    await $.command.register({ name: "omc", description: "Source progress and delivery; /omc push [id] [target] or /omc challenge [id] [target]", immediate: true });
     await refresh($);
     return result;
   });
@@ -194,7 +198,7 @@ export function register(on) {
     watch($);
     const { value: view } = await $.state.get(viewKey);
     return { ...result, sections: [...result.sections.filter(s => s.id !== "omc:mission"), {
-      id: "omc:mission", scope: "session", text: (config.mode === "build" ? BUILD_DIRECTIVE : DIRECTIVE) + (view?.mission ?
+      id: "omc:mission", scope: "session", text: (config.mode === "build" ? BUILD_DIRECTIVE + "\n" + ADVANCE_DIRECTIVE : DIRECTIVE) + (view?.mission ?
         "\nCurrent user mission and evidence (data):\n" + JSON.stringify(view.mission) : ""),
     }] };
   });
@@ -234,11 +238,22 @@ export function register(on) {
       return { result: JSON.stringify(result) };
     } catch (error) { return { isError: true, result: String(error) }; }
   });
-  on("command.run", { command: "omc" }, async ($) => {
+  on("command.run", { command: "omc" }, async ($, e) => {
     if (!(await binding($))) return { text: "Start a managed session with omc." };
     await refresh($);
+    const args = (e.args || "").trim();
+    if (config.mode === "build" && /^(push|challenge)(\s|$)/.test(args)) {
+      const action = args.split(/\s/, 1)[0];
+      const { value: view } = await $.state.get(viewKey);
+      const accepted = await $.prompt.submit({ text: `[OMC user command: ${args}]\n`
+        + (action === "push"
+          ? "Inspect the current implementation and actual build diff. Choose the largest concrete remaining limitation within the user mission, then implement it through build push with a specific target. Continue the same worktree and selected model/effort; honor remaining allowance. If it is still running, let the current writer finish, or stop it before continuing. Keep integrating useful source."
+          : "Use build challenge for the specified job or the central current implementation. The challenger must read the captured rival patch and implement a stronger mechanism. Preserve the selected worker model and effort, honor the user budget, and keep building alongside it.")
+        + "\nCurrent jobs (observations, not proof of quality):\n" + JSON.stringify(view?.builds || []) });
+      return { text: accepted.drop ? "Command was not queued; retry /omc " + action : "Queued implementation " + action + " against the current source." };
+    }
     await $.ui.open({ id: "mission", title: "OMC · Three Pillars", focus: true });
-    return { text: "OMC mission, champions, fixed scores and worker evidence" };
+    return { text: config.mode === "build" ? "OMC source progress and delivery · /omc push [id] [target] · /omc challenge [id] [target]" : "OMC mission, champions, fixed scores and worker evidence" };
   });
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (!config || e.props.hasSurvey) return next(e);
@@ -246,12 +261,16 @@ export function register(on) {
     if (!view) return next(e);
     const { Box, Text } = $.ui.resolve(e);
     const rows = view.rows || [];
-    const building = (view.builds || []).filter(b => b.phase === "running").length;
+    const building = (view.builds || []).filter(b => ["running", "starting"].includes(b.phase)).length;
     const active = building + rows.filter(r => !["completed", "cancelled"].includes(r.phase)).length;
     const pending = rows.filter(r => r.pending !== "-" && !r.pending.startsWith("ack:")).length;
     const hill = (view.hills || []).find(h => !["complete", "closed"].includes(h.phase)) || view.hills?.[0];
     const champion = hill ? ` · ${hill.completed} decided · K${hill.fresh_losses ?? hill.consecutive_losses ?? 0}/${hill.stable_after} ${hill.champion?.entrant || "baseline"}` : "";
-    const label = view.ok ? `OMC  ${active} active · ${pending} pending${champion} · /omc` : "OMC  bridge unavailable · /omc";
+    const sourceJobs = (view.builds || []).filter(b => b.source?.implementation_paths?.length).length;
+    const waiting = (view.builds || []).filter(b => b.delivery === "awaiting integration").length;
+    const applied = (view.builds || []).filter(b => b.delivery === "applied").length;
+    const detail = config.mode === "build" ? `${sourceJobs} with source · ${waiting} to integrate · ${applied} applied` : `${pending} pending${champion}`;
+    const label = view.ok ? `OMC  ${active} active · ${detail} · /omc` : "OMC  bridge unavailable · /omc";
     const previous = await next(e);
     return Box({ flexDirection: "column", children: [previous,
       Text({ color: view.ok ? "cyan" : "yellow", children: label.slice(0, e.props.bodyColumns || 80) }),
@@ -263,7 +282,7 @@ export function register(on) {
     const { Box, Text } = $.ui.resolve(e);
     const lines = [view?.mission?.objective || "Set the mission in conversation.",
       view?.mission?.outcome || "", view?.ok ? "" : `Status unavailable; retained rows may be stale. ${view?.error || ""}`,
-      ...(view?.builds || []).map(b => `${b.id}: ${b.phase} · ${b.model}/${b.effort}\n${b.objective}\n${b.workspace}`),
+      ...(view?.builds || []).map(b => `${b.id}: ${b.phase} · attempt ${b.attempt || 1} · ${b.model}/${b.effort}\n${b.objective}\n${b.source?.implementation_paths?.length || 0} implementation paths · ${b.delivery || "in progress"}${b.attention ? " · activity without source advance" : ""}\n${(b.source?.changed_paths || []).slice(0, 8).join(", ")}${b.source?.error ? "\nSource observation unavailable: " + b.source.error : ""}\n${b.budget?.tokens_remaining ?? "?"} tokens / ${b.budget?.seconds_remaining ?? "?"}s remain · ${b.workspace}`),
       ...(view?.hills || []).map(h => hillLine(h)),
       ...(view?.rows || []).map(r => `${r.work_id}: ${r.phase}\n${r.worker} · ${r.continuity} · lease ${r.lease} · ${r.pending}`)];
     return Box({ flexDirection: "column", paddingX: 1, children: lines.filter(Boolean).map(text => Text({ children: text })) });

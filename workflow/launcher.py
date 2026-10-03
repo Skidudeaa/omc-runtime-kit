@@ -344,7 +344,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     effort = profiles.PROFILES[worker_profile]
     instructions += f"\nSelected workflow: {workflow}. Codex model: {worker_model}; effort: {effort}.\n"
     if workflow == "build":
-        instructions += "Use mcp__omc__build start/status/stop. Implement and integrate source directly. No dev servers or tests.\n"
+        instructions += "Use mcp__omc__build start/push/challenge/diff/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. No dev servers or tests.\n"
     else:
         instructions += (f"Explicit {workflow} mode: its protocol supersedes the default direct-build routing. "
                          f"Runtime: {root / 'bin/omc-pair-runtime'}; protocol: {root / 'STEP_PROTOCOL.md'}. "
@@ -481,7 +481,7 @@ def main() -> int:
         if args == ["--help"] or args == ["-h"]:
             print("omc [task text] — direct feature implementation; no dev servers or tests.\n"
                   "omc --workflow build|hill|managed [task] — build is the default; other modes require explicit selection.\n"
-                  "omc build start|status|stop --input JSON — direct Codex jobs; use --input - for stdin.\n"
+                  "omc build start|push|challenge|diff|integrate|status|stop --input JSON — Codex implementation and continuation; use --input - for stdin.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
                   "omc --worker-policy medium-first|high-first|deep-first [task] — medium (default), high, or xhigh implementation.\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"

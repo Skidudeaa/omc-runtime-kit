@@ -365,6 +365,7 @@ class Events:
         self.events = 0
         self.usage_observed = False
         self.usage_complete = False
+        self.activity = {"messages": 0, "commands": 0, "file_changes": 0}
 
     def error(self, message: str) -> None:
         if message and message not in self.errors:
@@ -403,6 +404,9 @@ class Events:
             self.error(str(error.get("message", error)) if isinstance(error, dict) else str(error))
         elif kind == "item.completed":
             item = event.get("item", {})
+            counter = {"agent_message": "messages", "command_execution": "commands", "file_change": "file_changes"}.get(item.get("type"))
+            if counter:
+                self.activity[counter] += 1
             if item.get("type") == "agent_message":
                 self.result = item.get("text", "")
         elif kind == "assistant" and self.runner == "claude":
@@ -441,7 +445,7 @@ class Events:
                 "structured": structured, "result": self.result, "thread_id": self.thread_id,
                 "rate_limited": self.rate_limited, "retry_after_seconds": self.retry_after_seconds,
                 "error": ("Provider rate limit" if self.rate_limited else "Provider reported a failure") if self.errors else "",
-                "events": self.events,
+                "events": self.events, "activity": dict(self.activity),
                 "usage_observed": self.usage_observed, "usage_complete": self.usage_complete}
 
 

@@ -35,8 +35,21 @@ def execute(operation: str, request: dict, root: Path) -> dict:
             builds = build_worker.summaries(root)
             for job in builds:
                 if job["phase"] in {"ready", "interrupted", "launch_failed"}:
-                    mod_transport.publish(root, "build:" + job["id"] + ":" + job["phase"], job["id"],
-                                          "Build result: " + json.dumps(job, ensure_ascii=False))
+                    instruction = ("Read this job's actual patch with build diff. Integrate useful source now; "
+                                   "when a concrete part of the user's objective remains unfinished, call build push "
+                                   "with that target and the remaining job allowance. Use challenge only for a "
+                                   "consequential competing mechanism. Continue your own implementation alongside it. "
+                                   "Do not turn completion into another planning or review assignment. "
+                                   "If the source fulfills the objective, deliver it and finish.\n")
+                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:{job['phase']}", job["id"],
+                                          instruction + "Build evidence: " + json.dumps(job, ensure_ascii=False))
+                elif job.get("attention"):
+                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:no-source", job["id"],
+                        "Source observation: this worker has provider activity but no observed implementation advance. "
+                        "Inspect its evidence. Identify a concrete missing fact if reasoning still earns its time; "
+                        "otherwise stop this job, then push it with one consequential implementation target. "
+                        "Do not start a second writer in its worktree. No automatic cancellation occurred.\n"
+                        + json.dumps(job, ensure_ascii=False))
             return {"ok": True, "mission": mission_at(root), "rows": [], "hills": [],
                     "builds": builds, "notices": mod_transport.pending(root)}
         return {"ok": True, "mission": mission_at(root),
@@ -44,13 +57,13 @@ def execute(operation: str, request: dict, root: Path) -> dict:
                 "hills": koth.summaries(root)}
     if operation == "build":
         payload = dict(request["request"])
-        if request["operation"] == "start":
+        if request["operation"] in {"start", "push", "challenge"}:
             mission = mission_at(root)
             if mission:
                 payload["brief"] = payload.get("brief", "") + "\nUser mission:\n" + json.dumps(mission)
         return {"ok": True, "data": build_worker.control(request["operation"], payload, root)}
     if os.environ.get("OMC_EXECUTION_MODE") == "build":
-        raise ValueError("This is a direct build session. Use build start/status/stop; acceptance and scoring workflows are not enabled.")
+        raise ValueError("This is a direct build session. Use build start/push/challenge/diff/integrate/status/stop; acceptance and scoring workflows are not enabled.")
     if operation == "hill":
         return {"ok": True, "data": koth.control(request["operation"], request["request"], root)}
     if operation == "help":
