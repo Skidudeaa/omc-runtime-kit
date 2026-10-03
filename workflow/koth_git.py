@@ -21,13 +21,13 @@ def text(root, *args):
 
 
 def changed(root):
-    raw = git(root, "diff", "HEAD", "--name-only", "-z") + git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    raw = git(root, "diff", "HEAD", "--name-only", "-z")
     return {os.fsdecode(p) for p in raw.split(b"\0") if p}
 
 
-def fingerprint(root):
+def fingerprint(root, scope):
     h = hashlib.sha256(git(root, "rev-parse", "HEAD") + git(root, "diff", "HEAD", "--binary"))
-    for raw in sorted(git(root, "ls-files", "--others", "--exclude-standard", "-z").split(b"\0")):
+    for raw in sorted(git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", *scope).split(b"\0")):
         if not raw:
             continue
         p = root / os.fsdecode(raw)
@@ -59,6 +59,8 @@ def capture(run, c, entry, provider):
     folder = run / "candidates" / entry["id"]; root = folder / "tree"
     if text(root, "rev-parse", "HEAD") != entry["baseline"]:
         raise ValueError("challenger moved HEAD; the engine owns publication")
+    # Untracked build/cache files outside source scope are disposable worktree
+    # artifacts. Capture ignores them; tracked edits still enforce ownership.
     if any(not any(p == s or p.startswith(s + "/") for s in c["scope"]) for p in changed(root)):
         raise ValueError("challenger changed files outside registered scope")
     verify_inputs(root, c)
@@ -66,7 +68,7 @@ def capture(run, c, entry, provider):
     mechanism = structured.get("mechanism")
     if not isinstance(mechanism, str) or not mechanism.strip():
         raise ValueError("entry has no declared mechanism")
-    before = fingerprint(root); index = folder / ("index-" + uuid.uuid4().hex)
+    before = fingerprint(root, c["scope"]); index = folder / ("index-" + uuid.uuid4().hex)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}; env["GIT_INDEX_FILE"] = str(index)
     try:
         git(root, "read-tree", entry["baseline"], env=env)
@@ -78,7 +80,7 @@ def capture(run, c, entry, provider):
                      data=f"OMC hill {run.name}: {entry['id']}\n".encode(), env=env).decode().strip()
     finally:
         index.unlink(missing_ok=True)
-    if fingerprint(root) != before:
+    if fingerprint(root, c["scope"]) != before:
         raise ValueError("challenger changed during immutable capture")
     patch = folder / "candidate.patch"
     patch.write_bytes(git(root, "diff", "--binary", c["seed"], commit))
@@ -116,7 +118,7 @@ def retire(run, c, entry):
             raise ValueError("retirement repository differs")
         candidate = entry.get("candidate")
         if candidate:
-            if fingerprint(tree) != candidate["fingerprint"]:
+            if fingerprint(tree, c["scope"]) != candidate["fingerprint"]:
                 raise ValueError("source changed after immutable capture; retain worktree")
         git(owner, "worktree", "remove", "--force", str(tree))
     if current.returncode == 0:

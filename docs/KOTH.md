@@ -48,7 +48,7 @@ Run `omc` in the target project's folder. The lead first reads `mcp__omc__hill` 
 }
 ```
 
-The numbers are explicit example ceilings; choose them for the actual session. `slots` controls concurrent remote inference and has no CPU-derived default. Codex uses the saved Astra worker model unless `model` is supplied. Launches, reported tokens and elapsed time have separate limits. Interrupted usage retains its token reservation; complete usage returns unused reserved tokens.
+The numbers are explicit example ceilings; choose them for the actual session. `slots` controls concurrent remote inference and has no CPU-derived default. Codex uses the session’s selected builder model and effort, defaulting to Astra/high for direct CLI starts. `model` and `effort` can explicitly override them. Launches, reported tokens and elapsed time have separate limits. Interrupted usage retains its token reservation; complete usage returns unused reserved tokens.
 
 Open `/omc` for the champion, epoch, measured values, active entrants and fresh-loss count. Use hill `status` for the journal's fuller evidence. `start` with the same id resumes the saved run without resetting its budget. `stop` signals owned cancellation and cleanup. After the engine is stopped and cleanup completes, `close` releases its reserved scope and creates a champion delivery branch. The returned delivery workspace and commit are the result to inspect.
 
@@ -74,7 +74,7 @@ Wait for `status` to report the terminal phase and completed owned cleanup befor
 python3 "$OMC_KOTH_ENGINE" close --id importer-v1 --workspace "$PWD"
 ```
 
-The start response also gives `run_dir`; `--run-dir /absolute/run/path` can identify the run for later controls. Use `--model` for an explicit challenger model or `--no-referee` to disable tie refereeing. The engine uses the same host's Codex and Claude authentication. Connecting with `ssh digitalocean` and running these controls on the droplet places execution there.
+The start response also gives `run_dir`; `--run-dir /absolute/run/path` can identify the run for later controls. Use `--model` and `--effort` for explicit challenger configuration or `--no-referee` to disable tie refereeing. The engine uses the same host's Codex and Claude authentication. Connecting with `ssh digitalocean` and running these controls on the droplet places execution there.
 
 ## Competition rules and proof limits
 
@@ -86,10 +86,10 @@ Every challenger starts from the original **seed commit**. Its rival packet cont
 - Reversal of a named call edge.
 - Twice the primary metric's performance.
 
-Constraints carry concrete bounds or source anchors. Unsupported or impossible anchors advance to a feasible constraint. Named Python definitions and call edges, whole module paths, and Python/literal JS/TS imports support static checks. They establish those concrete changes; they do not prove an abstract architectural claim. Mechanism identity uses a normalized structured declaration. Repeated eliminated declarations are rejected before measurement; renamed descriptions of the same idea remain a limitation of declaration-based identity.
+Constraints carry concrete bounds or source anchors. Unsupported or impossible anchors advance to a feasible constraint. Named Python definitions and call edges, whole module paths, and Python/literal JS/TS imports support static checks. They establish those concrete changes; they do not prove an abstract architectural claim. Mechanism identity uses a normalized structured declaration. Repeated eliminated declarations and identical source trees are rejected before measurement; a renamed description plus differently written code can still express the same idea. Semantic mechanism identity remains a limitation.
 
 Completion drives decisions. A winner is promoted before the next entrant starts; other in-flight entrants continue. A late candidate can still beat the current champion. Only a loss whose `spawn_epoch` matches the champion's epoch at decision counts toward stability. The stopping threshold is K = slots + 2, so seven explicit slots need nine fresh consecutive losses. Infrastructure faults and stale losses do not establish stability.
 
 An exact tie across all ordered metrics may invoke read-only Opus. Its verdict is pinned to both commits and the champion epoch. A changed champion invalidates that verdict; the engine compares cached measurements again without rescoring. Failed refereeing keeps the champion. A referee cannot edit candidate source.
 
-The append-only journal records decisions and supports replay. The engine owns its candidate branches. Captured source commits and receipts precede decisions; owned worktrees and branches are then deleted. Uncaptured untracked files are discarded. Native mod checks establish forwarding and drawing. An actual engine run's journal, command evidence and delivery commit establish what happened in that run; the metric and smoke commands determine the practical limits of the claimed result.
+The append-only journal records decisions and supports replay. The engine owns its candidate branches. Captured source commits and receipts precede decisions; owned worktrees and branches are then deleted. Untracked build and cache files outside source scope stay disposable; only scoped source enters the capture. Native mod checks establish forwarding and drawing. An actual engine run's journal, command evidence and delivery commit establish what happened in that run; the metric and smoke commands determine the practical limits of the claimed result.

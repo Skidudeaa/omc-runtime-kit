@@ -7,10 +7,26 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest import mock
 
 import koth_runner as runner
+
+
+def cli_settings(argv):
+    """The CLI treats paths as literal dot-separated keys, not TOML keys."""
+    result = {}
+    for index, argument in enumerate(argv):
+        if argument != "-c":
+            continue
+        key, value = argv[index + 1].split("=", 1)
+        node = result
+        parts = key.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = tomllib.loads("value=" + value)["value"]
+    return result
 
 
 class EventTests(unittest.TestCase):
@@ -59,6 +75,35 @@ class EventTests(unittest.TestCase):
         self.assertIn("skills.bundled.enabled=false", argv)
         self.assertFalse(any("features.hooks" in x or "ignore-rules" in x or "bypass" in x for x in argv))
 
+    def test_mcp_overrides_disable_discovered_servers_without_changing_user_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home, work = root / "home", root / "work"
+            plugin = home / "plugins/cache/community/navigation/1.0"
+            files = {
+                home / "config.toml": '[mcp_servers.serena]\ncommand="serena"\n[features]\nhooks=true\n'
+                    '[plugins."navigation@community"]\nenabled=true\n',
+                work / ".codex/config.toml": '[mcp_servers.local]\ncommand="local"\n'
+                    '[plugins."navigation@community".mcp_servers.project]\nenabled=true\n',
+                plugin / ".codex-plugin/plugin.json": json.dumps({"name": "navigation"}),
+                plugin / ".mcp.json": json.dumps({"mcpServers": {"map": {"command": "map"}}}),
+            }
+            for path, content in files.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            (work / ".git").mkdir()
+            before = {path: path.read_bytes() for path in files}
+            with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+                argv = runner._codex_argv("/codex", work, root / "job", "gpt-6-astra", False)
+            settings = cli_settings(argv)
+            self.assertEqual(settings["mcp_servers"], {"local": {"enabled": False}, "serena": {"enabled": False}})
+            self.assertEqual(settings["plugins"], {"navigation@community": {"mcp_servers": {
+                "map": {"enabled": False}, "project": {"enabled": False}}}})
+            self.assertEqual(settings["features"], {"fast_mode": False})
+            self.assertIn("workspace-write", argv)
+            self.assertFalse(any("ignore-rules" in value or "allowedTools" in value for value in argv))
+            self.assertEqual({path: path.read_bytes() for path in files}, before)
+
 
 class DurableRunnerTests(unittest.TestCase):
     def setUp(self):
@@ -99,14 +144,33 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         self.patch.stop()
         self.temp.cleanup()
 
-    def launch(self, prompt="go", allowance=1000, timeout=10):
+    def launch(self, prompt="go", allowance=1000, timeout=10, effort="high"):
         job = self.root / f"job-{len(self.jobs)}"
         self.jobs.append(job)
         with mock.patch.object(runner, "_binary", return_value=str(self.fake)), \
              mock.patch.object(runner.profiles, "validate_subscription_provider"):
             descriptor = runner.start(job, runner="codex", workspace=self.work, prompt=prompt,
-                                      token_allowance=allowance, timeout_seconds=timeout)
+                                      token_allowance=allowance, timeout_seconds=timeout, effort=effort)
         return job, descriptor
+
+    def test_selected_effort_is_immutable_and_fast_tier_is_disabled(self):
+        for effort in ("medium", "high", "xhigh"):
+            argv = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6-astra", False, effort)
+            settings = cli_settings(argv)
+            self.assertEqual(settings["model_reasoning_effort"], effort)
+            self.assertEqual(settings["service_tier"], "default")
+            self.assertIs(settings["features"]["fast_mode"], False)
+        job, first = self.launch(effort="xhigh")
+        receipt = (job / "launch.json").read_bytes()
+        self.assertEqual(json.loads(receipt)["effort"], "xhigh")
+        second = runner.start(job, runner="codex", workspace=self.work, prompt="go", token_allowance=1000,
+                              timeout_seconds=10, effort="xhigh")
+        self.assertEqual(first["job_id"], second["job_id"])
+        with self.assertRaisesRegex(ValueError, "different launch inputs"):
+            runner.start(job, runner="codex", workspace=self.work, prompt="go", token_allowance=1000,
+                         timeout_seconds=10, effort="high")
+        self.assertEqual((job / "launch.json").read_bytes(), receipt)
+        self.assertTrue(self.wait(job)["ok"])
 
     def wait(self, job, timeout=12):
         deadline = time.monotonic() + timeout

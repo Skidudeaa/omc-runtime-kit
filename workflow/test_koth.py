@@ -121,6 +121,18 @@ class HillChecks(unittest.TestCase):
                                       "structured": {"winner": winner, "reason": "smaller concrete mechanism"} if ok else None}
         return ref
 
+    def test_later_capture_rejection_waits_for_prior_measurement(self):
+        earlier = self.candidate(None)
+        later = self.candidate(None)
+        self.engine.save_entry(later, rejection="entry rejected: outside source scope")
+        self.engine.compare_ready()
+        self.assertEqual(self.engine.s["completed"], 0)
+        self.engine.emit("score", commit=earlier["candidate"]["commit"], score=self.score(5))
+        self.engine.compare_ready()
+        self.assertEqual(self.engine.s["champion"]["commit"], earlier["candidate"]["commit"])
+        self.assertEqual(self.engine.s["completed"], 2)
+        self.assertEqual(self.engine.s["consecutive_losses"], 0)
+
     def test_stale_loss_does_not_count_and_stale_win_promotes(self):
         first = self.candidate(10, epoch=0)
         self.engine.compare_ready()
@@ -135,6 +147,33 @@ class HillChecks(unittest.TestCase):
         self.assertEqual(self.engine.s["epoch"], 2)
         self.assertEqual(self.engine.s["consecutive_losses"], 0)
         self.assertEqual(koth.read(self.run), self.engine.s)
+
+    def test_disposable_untracked_files_do_not_change_capture_or_prevent_retirement(self):
+        entry = self.candidate(10)
+        tree = self.run / "candidates" / entry["id"] / "tree"
+        fingerprint = kg.fingerprint(tree, self.contract["scope"])
+        for name in (".serena/project.yml", "__pycache__/logic.pyc", "build/output.bin"):
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("disposable startup or command output")
+        self.assertEqual(kg.fingerprint(tree, self.contract["scope"]), fingerprint)
+        captured = kg.capture(self.run, self.contract, entry, entry["provider"])
+        self.assertEqual(captured["tree"], entry["candidate"]["tree"])
+        self.assertEqual(kg.text(self.repo, "diff", "--name-only", self.seed, captured["commit"]), "logic.py")
+        entry["candidate"] = captured
+        kg.retire(self.run, self.contract, entry)
+        self.assertFalse(tree.exists())
+        self.assertFalse((self.run / "candidates" / entry["id"] / "archive").exists())
+
+    def test_tracked_metric_tampering_is_refused_and_retains_source(self):
+        entry = self.candidate(10)
+        tree = self.run / "candidates" / entry["id"] / "tree"
+        (tree / "metric.py").write_text('print(\'{"cost":0}\')\n')
+        with self.assertRaisesRegex(ValueError, "outside registered scope"):
+            kg.capture(self.run, self.contract, entry, entry["provider"])
+        with self.assertRaisesRegex(ValueError, "source changed after immutable capture"):
+            kg.retire(self.run, self.contract, entry)
+        self.assertTrue(tree.exists())
 
     def test_stability_requires_slots_plus_two_current_epoch_losses(self):
         winner = self.candidate(10)

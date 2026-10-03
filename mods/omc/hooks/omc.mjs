@@ -64,6 +64,7 @@ const HILL = {
       max_seconds: { type: "integer", minimum: 1, description: "Required for a new start: explicit elapsed-time ceiling in seconds." },
       runner: { type: "string", enum: ["codex"], default: "codex", description: "Pluggable CLI runner. Claude support can be added through the runner interface." },
       model: { type: "string", description: "Optional challenger model override; otherwise use the saved Astra worker model." },
+      effort: { type: "string", enum: ["medium", "high", "xhigh"], description: "Optional challenger effort override; otherwise preserve the session's selected worker policy." },
       referee: { type: "boolean", default: true, description: "Read-only Opus referee for exact metric ties, pinned to both commits and champion epoch. A failed referee preserves the champion." },
       timeout_seconds: { type: "integer", minimum: 1, maximum: 3600 },
       external_effects: { type: "array", maxItems: 0, items: { type: "string" } },

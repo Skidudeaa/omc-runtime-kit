@@ -342,13 +342,13 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     instructions = (root / "coordinator.txt").read_text()
     instructions += (
         f"\nB runtime R: {shlex.quote(str(root / 'bin/omc-pair-runtime'))}\n"
-        f"Your verbs: R work add|status|decide|amend|cancel. Protocol: {root / 'STEP_PROTOCOL.md'}\n"
-        "The session Conductor owns launch, binding, renewal, recovery and team shutdown. "
+        f"Separate ordinary-work verbs: R work add|status|decide|amend|cancel. Protocol: {root / 'STEP_PROTOCOL.md'}\n"
+        "The session Conductor owns ordinary-work launch, binding, renewal, recovery and team shutdown. "
         "Legacy skill examples do not override the supervised runtime.\n"
     )
     instructions += f"\nActive worker policy: {worker_policy}; default launch profile: {worker_profile}.\n"
     instructions += f"Active Codex builder model: {worker_model}; reviewer model: {review_model}. Reviewer routing applies to critic, code-reviewer and security-reviewer roles; launch reviews with an explicit review role. No automatic model or API fallback.\n"
-    instructions += "\nThe OMC mod supplies mcp__omc__mission and mcp__omc__work. Prefer these native tools for mission continuity and the five Conductor verbs. /omc shows live status. Conductor notices arrive through Claude's native prompt queue.\n"
+    instructions += "\nThe OMC mod supplies mcp__omc__mission, mcp__omc__hill and mcp__omc__work. For measurable ambitious work prefer hill start/status/stop/close; its standalone daemon owns the competition. work is the separate Conductor lane. /omc shows live status. Notices arrive through Claude's native prompt queue.\n"
     name = "omc-pair-" + hashlib.sha256(scope[0].encode()).hexdigest()[:10] + "-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     # Retain launch ownership even if the lead later changes directories.
     record = STATE / "sessions" / (name + ".json")

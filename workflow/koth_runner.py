@@ -190,21 +190,40 @@ def _workspace(path: Path) -> Path:
     return path
 
 
-def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bool) -> list[str]:
+def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bool,
+                effort: str = "high") -> list[str]:
     if not model or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", model):
         raise ValueError("Invalid Codex model")
+    if effort not in {"medium", "high", "xhigh"}:
+        raise ValueError("Codex effort must be medium, high or xhigh")
+    found = profiles.inventory(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")), workspace)
     settings = {
-        "forced_login_method": "chatgpt", "model_provider": "openai", "model_reasoning_effort": "high",
+        "forced_login_method": "chatgpt", "model_provider": "openai", "model_reasoning_effort": effort,
+        "service_tier": "default", "features": {"fast_mode": False},
         "approval_policy": "on-request", "approvals_reviewer": "auto_review",
         "skills": {"include_instructions": False, "bundled": {"enabled": False}},
         "sandbox_workspace_write": {"writable_roots": []},
         "shell_environment_policy": {"set": {key: "0" if key.startswith("CLAUDE_CODE_USE_") else "" for key in profiles.API_ENV}},
     }
+    # MCP startup can write project metadata before the model's first tool.
+    # Disable connectors only in this invocation; native tools, plugin hooks,
+    # security rules and every on-disk configuration remain unchanged.
+    if found["mcp_servers"]:
+        settings["mcp_servers"] = {server: {"enabled": False} for server in found["mcp_servers"]}
+    plugin_servers = {plugin: {"mcp_servers": {server: {"enabled": False} for server in servers}}
+                      for plugin, servers in found["plugins"].items() if servers}
+    if plugin_servers:
+        settings["plugins"] = plugin_servers
     argv = [real, "exec", "--json", "--color", "never", "--model", model,
             "--sandbox", "read-only" if read_only else "workspace-write", "--cd", str(workspace),
             "--output-schema", str(job / "schema.json"), "--output-last-message", str(job / "last-message.json")]
-    for assignment in profiles.assignments(settings):
-        argv.extend(["-c", assignment])
+    # The CLI splits override paths on literal dots; TOML quotes in a path
+    # become part of its key. Plugin identities such as name@marketplace must
+    # therefore stay unquoted. Values are still parsed as TOML.
+    for keys, value in profiles.flatten(settings):
+        if any(not key or "." in key or "=" in key for key in keys):
+            raise ValueError("Codex CLI cannot address this connector identity without changing its key")
+        argv.extend(["-c", ".".join(keys) + "=" + json.dumps(value, ensure_ascii=False)])
     return [*argv, "-"]
 
 
@@ -219,9 +238,11 @@ def _claude_argv(real: str, job: Path) -> list[str]:
 
 
 def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str,
-           token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool) -> dict:
+           token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool, effort: str) -> dict:
     if type(token_allowance) is not int or token_allowance <= 0 or type(timeout_seconds) is not int or timeout_seconds <= 0:
         raise ValueError("Runner token allowance and timeout must be positive integers")
+    if effort not in {"medium", "high", "xhigh"}:
+        raise ValueError("Runner effort must be medium, high or xhigh")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Runner prompt must be nonempty")
     workspace = _workspace(workspace)
@@ -229,12 +250,12 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     if job == workspace or job.is_relative_to(workspace):
         raise ValueError("Runner receipts must be outside the writable challenger worktree")
     job.mkdir(parents=True, exist_ok=True)
-    expected = {"runner": runner, "model": model, "workspace": str(workspace),
+    expected = {"runner": runner, "model": model, "effort": effort, "workspace": str(workspace),
                 "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "token_allowance": token_allowance,
                 "timeout_seconds": timeout_seconds, "read_only": read_only, "referee": referee}
     if (job / "launch.json").exists():
         previous = _read(job / "launch.json")
-        if any(previous.get(key) != value for key, value in expected.items()):
+        if any(previous.get(key, "high" if key == "effort" else None) != value for key, value in expected.items()):
             raise ValueError("Cannot reuse a runner job with different launch inputs")
         if (job / "result.json").exists():
             return {"job_id": previous["job_id"], "runner": runner, "job_dir": str(job), "done": True}
@@ -273,8 +294,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
             raise ValueError("Partially admitted runner schema differs")
     else:
         _write(job / "schema.json", schema, exclusive=True)
-    argv = _claude_argv(real, job) if referee else _codex_argv(real, workspace, job, model, read_only)
-    launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model,
+    argv = _claude_argv(real, job) if referee else _codex_argv(real, workspace, job, model, read_only, effort)
+    launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model, "effort": effort,
               "workspace": str(workspace), "argv": argv, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "token_allowance": token_allowance, "timeout_seconds": timeout_seconds,
               "read_only": read_only, "referee": referee, "created_at": time.time()}
@@ -303,17 +324,17 @@ def _start(job_dir: Path, **kwargs) -> dict:
 
 
 def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = "gpt-6-astra",
-          token_allowance: int, timeout_seconds: int, read_only: bool = False) -> dict:
+          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "high") -> dict:
     if runner != "codex":
         raise ValueError("Only --runner codex is implemented for challengers")
     return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,
-                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False)
+                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False, effort=effort)
 
 
 def start_referee(job_dir: Path, *, workspace: Path, prompt: str, timeout_seconds: int,
                   token_allowance: int = 50000) -> dict:
     return _start(job_dir, runner="claude", workspace=workspace, prompt=prompt, model="opus",
-                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=True, referee=True)
+                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=True, referee=True, effort="high")
 
 
 def _usage(usage: dict, *, claude: bool = False) -> dict[str, int]:

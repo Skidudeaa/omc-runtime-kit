@@ -6,8 +6,8 @@ export type OmcHill = {
   fresh_losses?: number;
   slots: number;
   phase: string;
-  champion: { commit: string; entrant: string; epoch: number; score: { eligible: boolean; metrics: Record<string, number> } };
-  active: { name: string; model: string; spawn_epoch: number; approach?: string }[];
+  champion: { commit: string; entrant: string; epoch: number; score: { eligible: boolean; metrics: Record<string, number> } } | null;
+  active: { name: string; model: string; spawn_epoch: number; mechanism?: string; effort?: string }[];
   dead_count: number;
 };
 

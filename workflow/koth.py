@@ -195,7 +195,7 @@ def _summary(s, run):
     return {"id": s["id"], "run_dir": str(run), "phase": s["phase"], "slots": s["slots"], "stable_after": s["slots"] + 2,
             "champion": champion, "completed": s["completed"], "consecutive_losses": s["consecutive_losses"],
             "fresh_losses": s["consecutive_losses"], "dead_count": len(s["dead"]),
-            "active": [{"name": e["id"], "model": s["model"], "spawn_epoch": e["spawn_epoch"], "phase": e["state"]} for e in entries if e["state"] in {"reserved", "running"}],
+            "active": [{"name": e["id"], "model": s["model"], "effort": s.get("effort", "high"), "spawn_epoch": e["spawn_epoch"], "phase": e["state"]} for e in entries if e["state"] in {"reserved", "running"}],
             "pending": [{"name": e["id"], "phase": e["state"]} for e in entries if e["state"] not in {"reserved", "running"}],
             "budget": {"launches": s["launched"], "max_launches": s["max_launches"], "charged_tokens": s["spent_tokens"], "reported_tokens": s["reported_tokens"],
                        "reserved_tokens": sum(s["reservations"].values()), "max_tokens": s["max_tokens"],
@@ -297,12 +297,16 @@ def control(operation, request, session_root=None):
             run = run_path(request["workspace"], request["id"])
         if not (run / "journal.jsonl").exists():
             import koth_scorer
+            import koth_runner
             from workspace_preflight import require_workspace_trust
             workspace = Path(request["workspace"]).resolve(strict=True)
             require_workspace_trust(workspace)
             for field in ("slots", "max_launches", "max_tokens", "max_seconds"):
                 if type(request.get(field)) is not int or request[field] < 1:
                     raise ValueError(field + " must be an explicit positive integer")
+            effort = request.get("effort") or koth_runner.profiles.PROFILES.get(os.environ.get("OMC_CODEX_WORKER_PROFILE", "omc-routine"), "high")
+            if effort not in {"medium", "high", "xhigh"}:
+                raise ValueError("effort must be medium, high or xhigh")
             if request.get("runner", "codex") != "codex":
                 raise ValueError("the installed challenger adapter is codex; no automatic provider fallback")
             if request.get("external_effects") != []:
@@ -311,7 +315,7 @@ def control(operation, request, session_root=None):
                 # Engine controls are not evaluator inputs. Unknown and retired
                 # specification fields still reach prepare and fail explicitly.
                 engine_fields = {"id", "workspace", "run_dir", "slots", "max_launches", "max_tokens",
-                                 "max_seconds", "runner", "model", "referee", "external_effects"}
+                                 "max_seconds", "runner", "model", "effort", "referee", "external_effects"}
                 c = koth_scorer.prepare(workspace, {key: value for key, value in request.items()
                                                    if key not in engine_fields})
                 reserved_scope(c["repository"], c["scope"])
@@ -325,7 +329,7 @@ def control(operation, request, session_root=None):
                         slots=request["slots"], max_launches=request["max_launches"], max_tokens=request["max_tokens"],
                         max_seconds=request["max_seconds"], runner="codex",
                         model=request.get("model") or os.environ.get("OMC_CODEX_DEFAULT_MODEL", "gpt-6-astra"),
-                        referee=request.get("referee", True), token=token,
+                        effort=effort, referee=request.get("referee", True), token=token,
                         champion_ref=f"refs/omc/koth/{request['id']}-{token}/champion",
                         notice_root=str(session_root) if session_root else None)
         register_session(session_root, run)
@@ -583,7 +587,7 @@ class Engine:
         job_dir = self.run / "providers" / entry["id"]
         prompt = Path(entry["prompt"]).read_text()
         self.runner.start(job_dir, runner=self.s["runner"], workspace=tree, prompt=prompt,
-                          model=self.s["model"], token_allowance=grant, timeout_seconds=entry["timeout_seconds"])
+                          model=self.s["model"], effort=self.s.get("effort", "high"), token_allowance=grant, timeout_seconds=entry["timeout_seconds"])
         self.save_entry(entry, state="running")
 
     def refill(self):
@@ -646,19 +650,11 @@ class Engine:
             try:
                 candidate = kg.capture(self.run, self.s["contract"], entry, result)
             except ValueError as error:
-                self.decision(entry, False, "entry rejected: " + str(error)); continue
+                self.save_entry(entry, state="queued", rejection="entry rejected: " + str(error), completed_order=len(self.j.events())); continue
             except Exception as error:
                 self.save_entry(entry, state="retiring", reason="capture fault")
                 self.fail(entry["id"], str(error)); continue
             self.save_entry(entry, state="queued", candidate=candidate, completed_order=len(self.j.events()))
-            entry = self.s["entries"][entry["id"]]
-            violation = kc.violation(self.s["contract"], candidate["commit"], entry["constraint"])
-            if self.mechanism_repeated(candidate):
-                self.decision(entry, False, "declared mechanism already eliminated or held by champion")
-            elif candidate["tree"] == kg.text(Path(self.s["contract"]["workspace"]), "rev-parse", self.s["contract"]["seed"] + "^{tree}"):
-                self.decision(entry, False, "no product change from seed")
-            elif violation:
-                self.decision(entry, False, violation)
 
     def fail(self, source, error):
         self.emit("fault", source=source, error=str(error))
@@ -692,9 +688,19 @@ class Engine:
         for entry in sorted(self.s["entries"].values(), key=lambda e: e.get("completed_order", 0)):
             if self.s["phase"] != "running":
                 return
-            if entry["state"] != "queued" or entry["candidate"]["commit"] not in self.s["scores"]:
+            if entry["state"] != "queued":
                 continue
+            if entry.get("rejection"):
+                self.decision(entry, False, entry["rejection"]); continue
             candidate = entry["candidate"]; king = self.s["champion"]
+            violation = kc.violation(self.s["contract"], candidate["commit"], entry["constraint"])
+            seed_tree = kg.text(Path(self.s["contract"]["workspace"]), "rev-parse", self.s["contract"]["seed"] + "^{tree}")
+            if violation or self.mechanism_repeated(candidate) or candidate["tree"] == seed_tree:
+                self.decision(entry, False, violation or "repeated mechanism or unchanged source"); continue
+            if candidate["commit"] not in self.s["scores"]:
+                # A later immediate rejection cannot establish stability ahead
+                # of an earlier valid completion awaiting its one measurement.
+                return
             receipt = self.s["scores"][candidate["commit"]]
             violation = kc.violation(self.s["contract"], candidate["commit"], entry["constraint"], receipt)
             grade = compare(self.s["contract"]["metrics"], receipt, self.s["scores"][king["commit"]])
@@ -841,7 +847,7 @@ class Engine:
                 self.start_grade(self.s["contract"]["seed"], "seed")
             else:
                 candidates = sorted((e for e in self.s["entries"].values() if e["state"] == "queued"
-                                     and e["candidate"]["commit"] not in self.s["scores"]), key=lambda e: e["completed_order"])
+                                     and e.get("candidate", {}).get("commit") not in self.s["scores"]), key=lambda e: e["completed_order"])
                 if candidates:
                     first = candidates[0]
                     if self.mechanism_repeated(first["candidate"]):
@@ -886,6 +892,7 @@ def main(argv=None):
     parser.add_argument("--slots", type=int); parser.add_argument("--max-launches", type=int)
     parser.add_argument("--max-tokens", type=int); parser.add_argument("--max-seconds", type=int)
     parser.add_argument("--runner", choices=("codex",)); parser.add_argument("--model")
+    parser.add_argument("--effort", choices=("medium", "high", "xhigh"))
     parser.add_argument("--no-referee", action="store_true"); parser.add_argument("--job", type=Path)
     args = parser.parse_args(argv)
     try:
