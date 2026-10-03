@@ -1,0 +1,202 @@
+"""Runner contract checks: real child lifecycles, accounting and shared admission."""
+import json
+import os
+import signal
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import koth_runner as runner
+
+
+class EventTests(unittest.TestCase):
+    def test_codex_overlapping_usage_streams_are_not_added(self):
+        events = runner.Events("codex")
+        for response, inputs, outputs, cached in (("a", 100, 10, 50), ("b", 130, 20, 70)):
+            event = {"type": "token_usage_record", "payload": {"response_id": response,
+                     "usage": {"input_tokens": inputs, "output_tokens": outputs, "cached_input_tokens": cached}}}
+            events.feed(event)
+            events.feed(event)
+        events.feed({"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 230, "output_tokens": 30, "cached_input_tokens": 120}}}})
+        events.feed({"type": "turn.completed", "usage": {
+            "input_tokens": 230, "output_tokens": 30, "cached_input_tokens": 120}})
+        value = events.snapshot()
+        self.assertEqual((value["tokens"], value["input_tokens"], value["output_tokens"], value["cached_input_tokens"]),
+                         (260, 230, 30, 120))
+
+    def test_claude_cached_tokens_are_part_of_input(self):
+        events = runner.Events("claude")
+        events.feed({"type": "assistant", "message": {"id": "a", "model": "claude-opus-5-5", "usage": {
+            "input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 5}}})
+        events.feed({"type": "result", "subtype": "success", "structured_output": {"winner": "champion", "reason": "same"},
+                     "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 5}})
+        value = events.snapshot()
+        self.assertEqual(value["tokens"], 135)
+        self.assertEqual(value["cached_input_tokens"], 100)
+        self.assertEqual(value["structured"]["winner"], "champion")
+
+    def test_rate_limit_event_preserves_retry_after(self):
+        events = runner.Events("codex")
+        events.feed({"type": "turn.failed", "error": {"message": "Rate limit. Retry-after: 2 minutes"}})
+        self.assertTrue(events.snapshot()["rate_limited"])
+        self.assertEqual(events.snapshot()["retry_after_seconds"], 120)
+
+    def test_subscription_environment_and_argv_keep_hooks(self):
+        env = runner.runner_environment({"OPENAI_API_KEY": "secret", "ANTHROPIC_API_KEY": "secret",
+                                        "OMC_PAIR_ACTIVE": "1", "OMC_TEAM_WORKER": "x/y",
+                                        "CLAUDECODE": "1", "PATH": "/bin", "USER_SETTING": "kept"})
+        self.assertEqual(env, {"PATH": "/bin", "USER_SETTING": "kept"})
+        argv = runner._codex_argv("/codex", Path("/work"), Path("/job"), "gpt-6-astra", False)
+        self.assertIn('forced_login_method="chatgpt"', argv)
+        self.assertIn('model_provider="openai"', argv)
+        self.assertIn("workspace-write", argv)
+        self.assertIn("skills.include_instructions=false", argv)
+        self.assertIn("skills.bundled.enabled=false", argv)
+        self.assertFalse(any("features.hooks" in x or "ignore-rules" in x or "bypass" in x for x in argv))
+
+
+class DurableRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.work)], check=True)
+        self.fake = self.root / "codex"
+        self.fake.write_text("#!" + sys.executable + "\n" + '''import json, os, pathlib, subprocess, sys, time
+if sys.argv[1:3] == ['login','status']:
+    print('Logged in using ChatGPT')
+    raise SystemExit(0)
+prompt = sys.stdin.read()
+pathlib.Path('launch-count').open('a').write('launch\\n')
+print(json.dumps({'type':'thread.started','thread_id':'fixture'}), flush=True)
+print(json.dumps({'type':'turn.started','model':'gpt-6-astra'}), flush=True)
+if prompt == 'hold':
+    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
+    time.sleep(120)
+if prompt == 'token-stop':
+    print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
+    time.sleep(120)
+result = {'mechanism':'fixture','summary':'owned edit'}
+pathlib.Path('candidate.txt').write_text('fixture')
+print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(result)}}), flush=True)
+print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
+pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(result))
+''')
+        self.fake.chmod(0o755)
+        self.patch = mock.patch.dict(os.environ, {"OMC_KOTH_RUNNER_STATE": str(self.root / "rates")})
+        self.patch.start()
+        self.jobs = []
+
+    def tearDown(self):
+        for job in self.jobs:
+            runner.cancel(job)
+        self.patch.stop()
+        self.temp.cleanup()
+
+    def launch(self, prompt="go", allowance=1000, timeout=10):
+        job = self.root / f"job-{len(self.jobs)}"
+        self.jobs.append(job)
+        with mock.patch.object(runner, "_binary", return_value=str(self.fake)), \
+             mock.patch.object(runner.profiles, "validate_subscription_provider"):
+            descriptor = runner.start(job, runner="codex", workspace=self.work, prompt=prompt,
+                                      token_allowance=allowance, timeout_seconds=timeout)
+        return job, descriptor
+
+    def wait(self, job, timeout=12):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = runner.poll(job)
+            if value["done"]:
+                return value
+            time.sleep(.05)
+        self.fail("Runner did not complete")
+
+    def test_handmade_worktree_and_idempotent_start_have_one_provider(self):
+        job, first = self.launch()
+        second = runner.start(job, runner="codex", workspace=self.work, prompt="go", token_allowance=1000, timeout_seconds=10)
+        self.assertEqual(first["job_id"], second["job_id"])
+        result = self.wait(job)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["tokens"], 110)
+        self.assertEqual(result["observed_models"], ["gpt-6-astra"])
+        self.assertEqual((self.work / "launch-count").read_text().splitlines(), ["launch"])
+        self.assertEqual(result["structured"]["mechanism"], "fixture")
+        with self.assertRaisesRegex(ValueError, "different launch inputs"):
+            runner.start(job, runner="codex", workspace=self.work, prompt="different", token_allowance=1000, timeout_seconds=10)
+
+    def test_cancel_stops_owned_descendants_before_receipt(self):
+        job, descriptor = self.launch("hold")
+        deadline = time.monotonic() + 5
+        while not (self.work / "launch-count").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue(runner.cancel(job))
+        result = self.wait(job)
+        self.assertEqual(result["stop_reason"], "cancelled")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["writers_stopped"])
+        self.assertFalse([p for p in runner._group_members(descriptor["pid"]) if p["pid"] != descriptor["pid"]])
+
+    def test_observed_token_limit_reports_overshoot(self):
+        job, _ = self.launch("token-stop", allowance=50)
+        value = self.wait(job)
+        self.assertEqual(value["stop_reason"], "token_limit")
+        self.assertEqual(value["tokens"], 110)
+        self.assertEqual(value["token_overshoot"], 60)
+        self.assertFalse(value["ok"])
+
+    def test_wall_clock_limit_terminates_provider(self):
+        job, _ = self.launch("hold", timeout=1)
+        value = self.wait(job)
+        self.assertEqual(value["stop_reason"], "wall_clock_limit")
+        self.assertTrue(value["writers_stopped"])
+
+    def test_supervisor_crash_is_recoverable_without_a_second_provider(self):
+        job, descriptor = self.launch("hold")
+        deadline = time.monotonic() + 5
+        while not (self.work / "launch-count").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        os.kill(descriptor["pid"], signal.SIGKILL)
+        while runner.process_identity(descriptor["pid"]) and time.monotonic() < deadline:
+            time.sleep(.05)
+        runner.start(job, runner="codex", workspace=self.work, prompt="hold", token_allowance=1000, timeout_seconds=10)
+        value = self.wait(job)
+        self.assertFalse(value["ok"])
+        self.assertTrue(value["writers_stopped"])
+        self.assertEqual(value["stop_reason"], "runner_error")
+        self.assertIn("will not launch twice", (job / "supervisor.log").read_text())
+        self.assertEqual((self.work / "launch-count").read_text().splitlines(), ["launch"])
+        self.assertFalse(value["usage_complete"])
+
+    def test_fresh_progress_poll_does_not_inspect_process_identity(self):
+        job, _ = self.launch("hold")
+        deadline = time.monotonic() + 5
+        while not (job / "progress.json").exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        with mock.patch.object(runner, "process_identity", side_effect=AssertionError("unexpected inspection")):
+            value = runner.poll(job)
+        self.assertFalse(value["done"])
+
+    def test_reused_pid_never_receives_a_signal(self):
+        identity = {"pid": os.getpid(), "started": "definitely-not-current"}
+        self.assertFalse(runner._alive(identity))
+
+    def test_runner_cooldown_is_shared_across_processes_and_idempotent(self):
+        limited = {"job_id": "a", "rate_limited": True, "retry_after_seconds": 40}
+        until = runner.note_rate_limit("codex", limited)
+        self.assertEqual(until, runner.note_rate_limit("codex", limited))
+        code = "import sys; sys.path.insert(0,sys.argv[1]); import koth_runner; print(koth_runner.cooldown('codex'))"
+        observed = subprocess.check_output([sys.executable, "-c", code, str(Path(runner.__file__).parent)], text=True)
+        self.assertEqual(float(observed), until)
+        self.assertEqual(runner.cooldown("claude"), 0)
+        rows = (self.root / "rates/codex.jsonl").read_text().splitlines()
+        self.assertEqual(len(rows), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import conductor
+import koth
 import mod_transport
 
 
@@ -30,7 +31,10 @@ def execute(operation: str, request: dict, root: Path) -> dict:
         return {"ok": True}
     if operation == "snapshot":
         return {"ok": True, "mission": mission_at(root),
-                "rows": conductor.work_rows(conductor.open_journal()), "notices": mod_transport.pending(root)}
+                "rows": conductor.work_rows(conductor.open_journal()), "notices": mod_transport.pending(root),
+                "hills": koth.summaries(root)}
+    if operation == "hill":
+        return {"ok": True, "data": koth.control(request["operation"], request["request"], root)}
     if operation == "help":
         return {"ok": True, "data": Path(__file__).with_name("STEP_PROTOCOL.md").read_text()}
     if operation not in {"add", "status", "decide", "amend", "cancel"}:

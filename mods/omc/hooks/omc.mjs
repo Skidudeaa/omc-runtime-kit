@@ -7,7 +7,7 @@ const WORK = {
   inputSchema: { type: "object", properties: {
     operation: { type: "string", enum: ["add", "status", "decide", "amend", "cancel", "help"] },
     request: { type: "object", description: "The work protocol's JSON object. Read help for the complete contract.", properties: {
-      work_id: { type: "string" }, workspace: { type: "string" }, objective: { type: "string" },
+      work_id: { type: "string" }, workspace: { type: "string" }, run_dir: { type: "string" }, objective: { type: "string" },
       brief: { type: "string" }, scope: { type: "array", items: { type: "string" } },
       acceptance_argv: { type: "array", items: { type: "string" } },
       acceptance_files: { type: "array", items: { type: "string" }, description: "Existing repository-relative acceptance test files and expectation helpers whose bytes are pinned." },
@@ -43,9 +43,37 @@ const MISSION = {
     evidence: { type: "string" }, constraints: { type: "string" },
   }, required: ["objective", "outcome", "evidence", "constraints"], additionalProperties: false },
 };
-const DIRECTIVE = `OMC native execution surface
-Invoking omc selects an exceptional, ambitious feature session. Take the largest useful swing within the user's objective. The Claude lead contributes its own diagnosis; Astra and the selected peer model challenge it with original evidence and stronger alternatives. Obtain independent challenge early for consequential design choices, then resolve credible competing routes with bounded prototypes or decisive measurements. Give workers outcome-sized assignments and room to invent. Build and demonstrate the actual feature; use focused checks for material risks. New test suites, coverage goals and generic SWE rituals need a concrete effect on the delivery decision. Cut side issues and repetitions that buy no knowledge. Dispatch is authority to build within the registered scope.
-Use mcp__omc__mission to retain the actual user objective, observable finish, raw evidence pointers and constraints. Use mcp__omc__work for Conductor operations; help supplies the exact protocol. Notices arrive through the native queue: inspect their raw evidence and answer the pending request. A repeated notice ID is a delivery replay, not new work. The Conductor owns lifecycle. Existing review, integration, user ceilings and external-effect boundaries remain in force. Completion evidence must match the claimed outcome.`;
+const HILL = {
+  name: "hill",
+  description: "Operate the standalone Codex king-of-the-hill daemon. start launches a bounded pipeline or resumes an existing id; status reads replayed evidence; stop signals the daemon; close delivers the result; help returns the full contract. New starts require explicit slots and launch/token/time ceilings. Each challenger starts from the seed commit and reads the champion diff, measurements and dead mechanism summaries as its rival target. Slots rotate structural constraints. Scoring uses only the metric command's exact finite JSON names and a passing smoke command. Structured mechanism fingerprints identify repeated eliminated approaches before scoring. Only current-epoch losses count toward K=slots+2. Opus is a read-only referee for exact metric ties, pinned to both commits and champion epoch; failed refereeing keeps the champion. The mod only issues controls and displays status. Read help before starting.",
+  inputSchema: { type: "object", properties: {
+    operation: { type: "string", enum: ["start", "status", "stop", "close", "help"] },
+    request: { type: "object", description: "New start requires workspace, objective, scope, smoke and metric commands/files, ordered metrics, explicit slots, max_launches, max_tokens and max_seconds ceilings, timeout_seconds and external_effects: []. Starting an existing id resumes its saved contract. Other operations use id, or {} for help/status. Read help for the complete contract.", properties: {
+      id: { type: "string" }, workspace: { type: "string" }, run_dir: { type: "string" }, objective: { type: "string" },
+      scope: { type: "array", items: { type: "string" } },
+      smoke_files: { type: "array", minItems: 1, items: { type: "string", minLength: 1 }, description: "Repository-relative smoke command and input files." },
+      smoke_argv: { type: "array", minItems: 1, items: { type: "string", minLength: 1 }, description: "Smoke command; it must exit successfully for the candidate to qualify." },
+      metric_files: { type: "array", minItems: 1, items: { type: "string", minLength: 1 }, description: "Existing repository-relative score program and input files whose bytes are pinned." },
+      metric_argv: { type: "array", minItems: 1, items: { type: "string", minLength: 1 }, description: "Score command; its JSON output must contain exactly the named finite numeric metrics." },
+      metrics: { type: "array", minItems: 1, items: { type: "object", properties: {
+        name: { type: "string", minLength: 1 }, direction: { type: "string", enum: ["min", "max"] },
+      }, required: ["name", "direction"], additionalProperties: false } },
+      slots: { type: "integer", minimum: 1, description: "Required for a new start: explicit concurrent candidate slot ceiling. K is slots plus two." },
+      max_launches: { type: "integer", minimum: 1, description: "Required for a new start: explicit total provider launch ceiling, including referees." },
+      max_tokens: { type: "integer", minimum: 1, description: "Required for a new start: explicit token ceiling." },
+      max_seconds: { type: "integer", minimum: 1, description: "Required for a new start: explicit elapsed-time ceiling in seconds." },
+      runner: { type: "string", enum: ["codex"], default: "codex", description: "Pluggable CLI runner. Claude support can be added through the runner interface." },
+      model: { type: "string", description: "Optional challenger model override; otherwise use the saved Astra worker model." },
+      referee: { type: "boolean", default: true, description: "Read-only Opus referee for exact metric ties, pinned to both commits and champion epoch. A failed referee preserves the champion." },
+      timeout_seconds: { type: "integer", minimum: 1, maximum: 3600 },
+      external_effects: { type: "array", maxItems: 0, items: { type: "string" } },
+    }, additionalProperties: false },
+  }, required: ["operation", "request"], additionalProperties: false },
+};
+const DIRECTIVE = `OMC operator contract
+mcp__omc__mission retains the user objective and evidence. mcp__omc__work operates ordinary managed assignments outside the hill. Read mcp__omc__hill help before start; provide the smoke/metric commands and explicit slots, max_launches, max_tokens and max_seconds ceilings. The standalone Codex daemon owns the hill independently of this mod's lifetime and uses the saved Astra model unless overridden.
+Challengers start from the seed commit. The current champion's diff, measurements and dead mechanism summaries form the rival target. Slots rotate these constraints: half the champion's lines, no added dependency, remove a layer, invert data flow, and double the primary metric's performance. Each candidate declares its mechanism; the engine fingerprints that declaration; a repeated eliminated mechanism is rejected before scoring. The score is exactly the metric command's named finite JSON values, with the smoke command passing.
+Compare each completion with the current champion. Promote a winner immediately before spawning the next candidate; other in-flight candidates continue. Only a loss with candidate.spawn_epoch === champion.epoch counts toward K=slots+2. A stale loss cannot prove stability; a stale candidate can still win. Opus is a read-only referee only for an exact tie across all ordered metrics, pinned to both commits and the champion epoch. Discard a stale verdict and compare cached measurements again without rescoring. A failed referee keeps the champion. Conductor notices retain their stable replay IDs; inspect their evidence before answering.`;
 
 let config = null;
 let timer = null;
@@ -82,7 +110,7 @@ let refreshing = false;
     refreshing = true;
     try {
       const snapshot = await bridge($, "snapshot");
-      await $.state.set(viewKey, { ok: true, mission: snapshot.mission, rows: snapshot.rows });
+      await $.state.set(viewKey, { ok: true, mission: snapshot.mission, rows: snapshot.rows, hills: snapshot.hills || [] });
       if (deliver && snapshot.notices.length) {
         const text = "[OMC Conductor — runtime observations]\n" + snapshot.notices.map(n =>
           `[notice ${n.id}] ${n.text}`).join("\n\n");
@@ -108,7 +136,8 @@ export function register(on) {
     config = { python, bridge: path, project };
     await $.tool.register(WORK);
     await $.tool.register(MISSION);
-    await $.command.register({ name: "omc", description: "Live mission, workers and evidence", immediate: true });
+    await $.tool.register(HILL);
+    await $.command.register({ name: "omc", description: "Live mission, champions, scores and workers", immediate: true });
     await refresh($);
     timer = $.clock.every(5000, () => { void refresh($, true); });
     return result;
@@ -145,11 +174,19 @@ export function register(on) {
       return { result: JSON.stringify(result) };
     } catch (error) { return { isError: true, result: String(error) }; }
   });
+  on("tool.call", { tool: "mcp__omc__hill" }, async ($, e) => {
+    try {
+      if (!["start", "status", "stop", "close", "help"].includes(e.operation)) throw new Error("Unknown hill operation");
+      const result = await bridge($, "hill", { operation: e.operation, request: e.request });
+      await refresh($);
+      return { result: JSON.stringify(result) };
+    } catch (error) { return { isError: true, result: String(error) }; }
+  });
   on("command.run", { command: "omc" }, async ($) => {
     if (!config) return { text: "Start a managed session with omc." };
     await refresh($);
     await $.ui.open({ id: "mission", title: "OMC · Three Pillars", focus: true });
-    return { text: "OMC mission and worker evidence" };
+    return { text: "OMC mission, champions, fixed scores and worker evidence" };
   });
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (!config || e.props.hasSurvey) return next(e);
@@ -159,7 +196,9 @@ export function register(on) {
     const rows = view.rows || [];
     const active = rows.filter(r => !["completed", "cancelled"].includes(r.phase)).length;
     const pending = rows.filter(r => r.pending !== "-" && !r.pending.startsWith("ack:")).length;
-    const label = view.ok ? `OMC  ${active} active · ${pending} pending · /omc` : "OMC  bridge unavailable · /omc";
+    const hill = (view.hills || []).find(h => !["complete", "closed"].includes(h.phase)) || view.hills?.[0];
+    const champion = hill ? ` · ${hill.completed} decided · K${hill.fresh_losses ?? hill.consecutive_losses ?? 0}/${hill.stable_after} ${hill.champion?.entrant || "baseline"}` : "";
+    const label = view.ok ? `OMC  ${active} active · ${pending} pending${champion} · /omc` : "OMC  bridge unavailable · /omc";
     const previous = await next(e);
     return Box({ flexDirection: "column", children: [previous,
       Text({ color: view.ok ? "cyan" : "yellow", children: label.slice(0, e.props.bodyColumns || 80) }),
@@ -171,7 +210,16 @@ export function register(on) {
     const { Box, Text } = $.ui.resolve(e);
     const lines = [view?.mission?.objective || "Set the mission in conversation.",
       view?.mission?.outcome || "", view?.ok ? "" : `Status unavailable; retained rows may be stale. ${view?.error || ""}`,
+      ...(view?.hills || []).map(h => hillLine(h)),
       ...(view?.rows || []).map(r => `${r.work_id}: ${r.phase}\n${r.worker} · ${r.continuity} · lease ${r.lease} · ${r.pending}`)];
     return Box({ flexDirection: "column", paddingX: 1, children: lines.filter(Boolean).map(text => Text({ children: text })) });
   });
+}
+
+function hillLine(hill) {
+  const champion = hill.champion || {};
+  const score = champion.score || {};
+  const metrics = Object.entries(score.metrics || {}).map(([name, value]) => `${name}=${value}`).join(" · ");
+  const active = (hill.active || []).map(a => `\nChallenger ${a.name}${a.model ? ` (${a.model})` : ""} · epoch ${a.spawn_epoch}${a.mechanism ? `: ${a.mechanism}` : ""}`).join("");
+  return `${hill.id} · ${hill.phase} · ${hill.completed} completed · ${hill.active?.length || 0}/${hill.slots} slots\nChampion ${champion.entrant || "baseline"} · ${(champion.commit || "").slice(0, 12)} · epoch ${champion.epoch} · ${score.eligible ? "smoke passed" : "ineligible"}${metrics ? `\nFixed scores: ${metrics}` : ""}${active}\nFresh consecutive losses: ${hill.fresh_losses ?? hill.consecutive_losses ?? 0}/${hill.stable_after} · eliminated mechanisms: ${hill.dead_count || 0}`;
 }

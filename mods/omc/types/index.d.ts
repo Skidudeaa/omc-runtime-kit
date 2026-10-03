@@ -1,8 +1,22 @@
+export type OmcHill = {
+  id: string;
+  completed: number;
+  stable_after: number;
+  consecutive_losses: number;
+  fresh_losses?: number;
+  slots: number;
+  phase: string;
+  champion: { commit: string; entrant: string; epoch: number; score: { eligible: boolean; metrics: Record<string, number> } };
+  active: { name: string; model: string; spawn_epoch: number; approach?: string }[];
+  dead_count: number;
+};
+
 export type OmcView = {
   ok: boolean;
   error?: string;
   mission?: { objective: string; outcome: string; evidence: string; constraints: string } | null;
   rows?: { work_id: string; phase: string; worker: string; pending: string; continuity: string; lease: string }[];
+  hills?: OmcHill[];
 };
 
 declare module "claude-code" {

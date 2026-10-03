@@ -34,6 +34,7 @@ from python_runtime import pinned_interpreters, select_python
 SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
+KOTH_MODULES = ("koth.py", "koth_journal.py", "koth_git.py", "koth_scorer.py", "koth_runner.py", "koth_constraints.py")
 PINNED = [
     "src/team/governance.ts", "dist/team/governance.js", "src/cli/team.ts", "dist/cli/team.js",
     "src/cli/commands/team.ts", "dist/cli/commands/team.js", "src/cli/__tests__/multi-team-admission.test.ts",
@@ -53,6 +54,7 @@ PINNED = [
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
     "mod_bridge.py", "mod_transport.py",
+    *KOTH_MODULES,
     "mods/omc/.claude-plugin/plugin.json", "mods/omc/hooks/hooks.json", "mods/omc/hooks/omc.mjs", "mods/omc/types/index.d.ts",
 ]
 BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p and p not in {"src/team/verification-receipts.ts", "src/team/__tests__/verification-receipts.test.ts", "src/cli/__tests__/multi-team-admission.test.ts"}]
@@ -228,7 +230,7 @@ def build(args) -> int:
     shutil.copyfile(KIT / "runtime/python_runtime.py", candidate / "python_runtime.py")
     for name in ("coordinator.txt", "conductor.py", "throttle.py", "typesafe_direction.py", "typesafe_service.py", "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "subscription_guard.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
         shutil.copyfile(HERE / name, candidate / name)
-    for name in ("mod_bridge.py", "mod_transport.py"):
+    for name in ("mod_bridge.py", "mod_transport.py", *KOTH_MODULES):
         shutil.copyfile(HERE / name, candidate / name)
     if freeze_source(KIT, candidate / "kit") != initial_source:
         raise ValueError("OMC source changed while freezing it; candidate was not activated")

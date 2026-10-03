@@ -783,7 +783,10 @@ class Ledger:
                 for check in contract['tripwire']['checks']:
                     tripwire.probe_pytest_harness(check, root)
             require(not changed_files(root), 'acceptance harness probe changed the registration workspace')
-        with self.transaction():
+        import koth
+        with koth.scope_catalog(), self.transaction():
+            koth.register_ordinary_journal(self.root)
+            koth.reserved_scope(contract["repository"], scope)
             require(not self.db.execute("SELECT 1 FROM steps WHERE id=?", (work_id,)).fetchone(), "work_id already exists; resume its journal")
             for other in self.all():
                 if (other["phase"] == "completed" or other.get("cancelled")
@@ -1111,9 +1114,11 @@ class Ledger:
                 latest["pending"]["child"] = {"pid": child.pid, "started": process_identity(child.pid)}
                 s = self.save(latest, "check-started")
 
-        results = tripwire.run_checks(checks, self.workspace(s), folder, s['pending']['id'],
-                                     s['contract']['timeout_seconds'], child_started,
-                                     lambda: self.contract_ok(s), clean_environment=bool(s['contract'].get('tripwire')))
+        from koth_scorer import host_lock
+        with host_lock():
+            results = tripwire.run_checks(checks, self.workspace(s), folder, s['pending']['id'],
+                                         s['contract']['timeout_seconds'], child_started,
+                                         lambda: self.contract_ok(s), clean_environment=bool(s['contract'].get('tripwire')))
         with self.transaction():
             latest = self.read(s["work_id"])
             require(latest["revision"] == s["revision"], "step changed during acceptance")

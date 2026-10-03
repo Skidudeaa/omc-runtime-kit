@@ -12,6 +12,31 @@ import mod_transport
 
 
 class ModBridgeTests(unittest.TestCase):
+    def test_hill_delegates_controls_without_adding_a_lifecycle_or_scores(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for operation in ("start", "status", "stop", "close", "help"):
+                request = {"id": "importer"} if operation != "help" else {}
+                result = {"id": "importer", "phase": "running"}
+                with mock.patch.object(mod_bridge.koth, "control", return_value=result) as control:
+                    self.assertEqual(mod_bridge.execute("hill", {"operation": operation, "request": request}, root),
+                                     {"ok": True, "data": result})
+                    control.assert_called_once_with(operation, request, root)
+            with mock.patch.object(mod_bridge.koth, "control", side_effect=ValueError("slots and ceilings are required")):
+                with self.assertRaisesRegex(ValueError, "slots and ceilings"):
+                    mod_bridge.execute("hill", {"operation": "start", "request": {}}, root)
+
+    def test_snapshot_contains_replayed_engine_summaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hills = [{"id": "importer", "champion": {"epoch": 3}, "fresh_losses": 1}]
+            with mock.patch.object(mod_bridge.conductor, "open_journal", return_value=object()), \
+                 mock.patch.object(mod_bridge.conductor, "work_rows", return_value=[]), \
+                 mock.patch.object(mod_bridge.koth, "summaries", return_value=hills) as summaries:
+                result = mod_bridge.execute("snapshot", {}, root)
+            self.assertEqual(result, {"ok": True, "mission": None, "rows": [], "notices": [], "hills": hills})
+            summaries.assert_called_once_with(root)
+
     def test_delivery_survives_restart_and_is_not_acked_on_publish(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

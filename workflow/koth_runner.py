@@ -1,0 +1,701 @@
+#!/usr/bin/env python3
+"""Durable subprocess runners for KOTH; no team runtime or model fallback.
+
+The detached supervisor owns its process group and leaves immutable launch and
+completion receipts. The engine owns reservations, scoring and promotion. Token
+limits are observed event limits: a response can exceed its reservation before
+Codex reports usage, and that overshoot is retained in the receipt.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import threading
+from typing import Any
+import uuid
+
+try:
+    import worker_profiles as profiles
+except ModuleNotFoundError:
+    source = Path(__file__).resolve()
+    roots = (source.with_name("kit") / "runtime", source.parents[1] / "runtime")
+    runtime = next((root for root in roots if (root / "worker_profiles.py").is_file()), None)
+    if runtime is None:
+        raise
+    sys.path.insert(0, str(runtime))
+    import worker_profiles as profiles
+
+VERSION = 1
+CHALLENGER_SCHEMA = {"type": "object", "properties": {"mechanism": {"type": "string"},
+                     "summary": {"type": "string"}}, "required": ["mechanism", "summary"],
+                     "additionalProperties": False}
+REFEREE_SCHEMA = {"type": "object", "properties": {"winner": {"type": "string", "enum": ["candidate", "champion"]},
+                  "reason": {"type": "string"}}, "required": ["winner", "reason"], "additionalProperties": False}
+RATE_LIMIT = re.compile(r"rate[ _-]?limit|usage limit|too many requests|\b429\b", re.I)
+
+
+def _write(path: Path, value: Any, *, exclusive: bool = False) -> None:
+    data = (json.dumps(value, sort_keys=True) + "\n").encode()
+    if exclusive:
+        with path.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    else:
+        temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _read(path: Path) -> dict:
+    return json.loads(path.read_text())
+
+
+def process_identity(pid: int) -> str | None:
+    """PID plus kernel start identity; reused PIDs never authorize a signal."""
+    try:
+        if sys.platform == "linux":
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            fields = stat[stat.rfind(")") + 2:].split()
+            if fields[0] == "Z":
+                return None
+            return "linux:" + fields[19]
+        if sys.platform == "darwin":
+            # proc_bsdinfo includes the process start time with microseconds.
+            # ps lstart rounds to seconds, which is too weak for PID reuse.
+            library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+            info = ctypes.create_string_buffer(136)
+            size = library.proc_pidinfo(pid, 3, 0, ctypes.byref(info), len(info))
+            if size == len(info):
+                seconds = int.from_bytes(info.raw[120:128], sys.byteorder)
+                micros = int.from_bytes(info.raw[128:136], sys.byteorder)
+                status = int.from_bytes(info.raw[4:8], sys.byteorder)
+                if status == 5:  # SZOMB
+                    return None
+                if seconds:
+                    return f"darwin:{seconds}:{micros}"
+            return None
+        result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,stat="],
+                                capture_output=True, text=True, timeout=5,
+                                env={**os.environ, "LC_ALL": "C", "LANG": "C"})
+        parts = result.stdout.strip().split()
+        if result.returncode or len(parts) < 6 or parts[-1].startswith("Z"):
+            return None
+        return sys.platform + ":" + " ".join(parts[:-1])
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return None
+
+
+def _owner(job: Path) -> dict | None:
+    owner = _read(job / "supervisor.json") if (job / "supervisor.json").exists() else None
+    dispatch = _read(job / "dispatch.json") if (job / "dispatch.json").exists() else None
+    if _alive(owner):
+        return owner
+    if _alive(dispatch):
+        return dispatch
+    return owner or dispatch
+
+
+def _alive(identity: dict | None) -> bool:
+    return bool(identity and identity.get("started") and
+                process_identity(int(identity["pid"])) == identity["started"])
+
+
+def _group_members(group: int) -> list[dict]:
+    result = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        raise RuntimeError("Cannot inspect runner process group")
+    members = []
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and int(fields[1]) == group and not fields[2].startswith("Z"):
+            pid = int(fields[0])
+            identity = process_identity(pid)
+            if identity:
+                members.append({"pid": pid, "started": identity})
+    return members
+
+
+def _stop_members(group: int, *, exclude: int | None = None) -> bool:
+    """Called by the live group owner, or after an exact child identity check."""
+    for sig, delay in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 1.0)):
+        members = [p for p in _group_members(group) if p["pid"] != exclude]
+        for member in members:
+            if _alive(member):
+                try:
+                    os.kill(member["pid"], sig)
+                except ProcessLookupError:
+                    pass
+        deadline = time.monotonic() + delay
+        while time.monotonic() < deadline:
+            if not [p for p in _group_members(group) if p["pid"] != exclude]:
+                return True
+            time.sleep(.05)
+    return not [p for p in _group_members(group) if p["pid"] != exclude]
+
+
+def runner_environment(env: dict[str, str]) -> dict[str, str]:
+    clean = profiles.subscription_environment(env)
+    # The standalone hill has no Conductor lease. Inheriting the operator's
+    # identity would send its user hooks to an unrelated pair ledger.
+    for key in list(clean):
+        if key.startswith(("OMC_PAIR_", "OMC_TEAM_", "OMC_CAGE_", "OMC_MOD_")) or key in {
+                "OMC_CODEX_WORKER_PROFILE", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}:
+            clean.pop(key, None)
+    return clean
+
+
+def _binary(runner: str) -> str:
+    if runner == "codex":
+        lock = Path.home() / ".config/claude-omc/runtime-lock.json"
+        if lock.exists():
+            value = _read(lock).get("paths", {}).get("codex_worker")
+            if not value or not os.access(value, os.X_OK):
+                raise ValueError("Pinned OMC Codex worker is missing; repair the runtime before launching a hill")
+            return str(Path(value).resolve())
+    value = shutil.which(runner)
+    if not value:
+        raise ValueError(f"{runner} executable is unavailable")
+    return value
+
+
+def _workspace(path: Path) -> Path:
+    path = path.expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise ValueError("Challenger workspace must be a directory")
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path, capture_output=True, text=True, timeout=10)
+    if result.returncode or Path(result.stdout.strip()).resolve() != path:
+        raise ValueError("Challenger workspace must be the supplied Git worktree root")
+    return path
+
+
+def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bool) -> list[str]:
+    if not model or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", model):
+        raise ValueError("Invalid Codex model")
+    settings = {
+        "forced_login_method": "chatgpt", "model_provider": "openai", "model_reasoning_effort": "high",
+        "approval_policy": "on-request", "approvals_reviewer": "auto_review",
+        "skills": {"include_instructions": False, "bundled": {"enabled": False}},
+        "sandbox_workspace_write": {"writable_roots": []},
+        "shell_environment_policy": {"set": {key: "0" if key.startswith("CLAUDE_CODE_USE_") else "" for key in profiles.API_ENV}},
+    }
+    argv = [real, "exec", "--json", "--color", "never", "--model", model,
+            "--sandbox", "read-only" if read_only else "workspace-write", "--cd", str(workspace),
+            "--output-schema", str(job / "schema.json"), "--output-last-message", str(job / "last-message.json")]
+    for assignment in profiles.assignments(settings):
+        argv.extend(["-c", assignment])
+    return [*argv, "-"]
+
+
+def _claude_argv(real: str, job: Path) -> list[str]:
+    # Read-only built-ins and no connector tools. Existing settings hooks remain
+    # enabled; no user settings or trust files are rewritten.
+    return [real, "--print", "--model", "opus", "--output-format", "stream-json", "--verbose",
+            "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
+            "--strict-mcp-config", "--mcp-config", "{}", "--permission-mode", "acceptEdits",
+            "--permission-prompts", "none", "--settings", '{"forceLoginMethod":"claudeai"}',
+            "--json-schema", json.dumps(REFEREE_SCHEMA, separators=(",", ":"))]
+
+
+def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str,
+           token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool) -> dict:
+    if type(token_allowance) is not int or token_allowance <= 0 or type(timeout_seconds) is not int or timeout_seconds <= 0:
+        raise ValueError("Runner token allowance and timeout must be positive integers")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("Runner prompt must be nonempty")
+    workspace = _workspace(workspace)
+    job = job_dir.expanduser().resolve()
+    if job == workspace or job.is_relative_to(workspace):
+        raise ValueError("Runner receipts must be outside the writable challenger worktree")
+    job.mkdir(parents=True, exist_ok=True)
+    expected = {"runner": runner, "model": model, "workspace": str(workspace),
+                "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "token_allowance": token_allowance,
+                "timeout_seconds": timeout_seconds, "read_only": read_only, "referee": referee}
+    if (job / "launch.json").exists():
+        previous = _read(job / "launch.json")
+        if any(previous.get(key) != value for key, value in expected.items()):
+            raise ValueError("Cannot reuse a runner job with different launch inputs")
+        if (job / "result.json").exists():
+            return {"job_id": previous["job_id"], "runner": runner, "job_dir": str(job), "done": True}
+        owner = _owner(job)
+        if _alive(owner):
+            return {**owner, "job_id": previous["job_id"], "runner": runner, "job_dir": str(job)}
+        return _dispatch(job, previous, runner_environment(dict(os.environ)))
+    if cooldown(runner) > time.time():
+        raise ValueError(f"{runner} is in shared rate-limit cooldown")
+    env = runner_environment(dict(os.environ))
+    real = _binary(runner)
+    if runner == "codex":
+        profiles.validate_subscription_provider(Path(env.get("CODEX_HOME", Path.home() / ".codex")), workspace)
+        profiles.require_chatgpt_login(real, env)
+    else:
+        status = subprocess.run([real, "auth", "status"], env=env, capture_output=True, text=True, timeout=25)
+        try:
+            auth = json.loads(status.stdout)
+        except ValueError:
+            auth = {}
+        if status.returncode or not auth.get("loggedIn") or auth.get("authMethod") != "claude.ai":
+            raise ValueError("KOTH referee requires Claude subscription login; run claude auth login outside OMC")
+    # Persist input before the supervisor can launch any provider process.
+    prompt_path = job / "prompt.txt"
+    if prompt_path.exists():
+        if prompt_path.read_text() != prompt:
+            raise ValueError("Partially admitted runner prompt differs")
+    else:
+        with prompt_path.open("x") as stream:
+            stream.write(prompt)
+            stream.flush()
+            os.fsync(stream.fileno())
+    schema = REFEREE_SCHEMA if referee else CHALLENGER_SCHEMA
+    if (job / "schema.json").exists():
+        if _read(job / "schema.json") != schema:
+            raise ValueError("Partially admitted runner schema differs")
+    else:
+        _write(job / "schema.json", schema, exclusive=True)
+    argv = _claude_argv(real, job) if referee else _codex_argv(real, workspace, job, model, read_only)
+    launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model,
+              "workspace": str(workspace), "argv": argv, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+              "token_allowance": token_allowance, "timeout_seconds": timeout_seconds,
+              "read_only": read_only, "referee": referee, "created_at": time.time()}
+    _write(job / "launch.json", launch, exclusive=True)
+    return _dispatch(job, launch, env)
+
+
+def _dispatch(job: Path, launch: dict, env: dict) -> dict:
+    with (job / "supervisor.log").open("ab", buffering=0) as log:
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_supervise", str(job)],
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=launch["workspace"],
+                                 env=env, start_new_session=True)
+    descriptor = {"job_id": launch["job_id"], "runner": launch["runner"], "job_dir": str(job), "pid": child.pid,
+                  "started": process_identity(child.pid), "created_at": launch["created_at"]}
+    _write(job / "dispatch.json", descriptor)
+    threading.Thread(target=child.wait, daemon=True).start()
+    return descriptor
+
+
+def _start(job_dir: Path, **kwargs) -> dict:
+    job = job_dir.expanduser().resolve()
+    job.mkdir(parents=True, exist_ok=True)
+    with (job / "admission.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _admit(job, **kwargs)
+
+
+def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = "gpt-6-astra",
+          token_allowance: int, timeout_seconds: int, read_only: bool = False) -> dict:
+    if runner != "codex":
+        raise ValueError("Only --runner codex is implemented for challengers")
+    return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,
+                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False)
+
+
+def start_referee(job_dir: Path, *, workspace: Path, prompt: str, timeout_seconds: int,
+                  token_allowance: int = 50000) -> dict:
+    return _start(job_dir, runner="claude", workspace=workspace, prompt=prompt, model="opus",
+                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=True, referee=True)
+
+
+def _usage(usage: dict, *, claude: bool = False) -> dict[str, int]:
+    def count(key: str) -> int:
+        value = usage.get(key, 0)
+        return value if type(value) is int and value >= 0 else 0
+    cached = count("cache_read_input_tokens") if claude else count("cached_input_tokens")
+    inputs = count("input_tokens") + (cached + count("cache_creation_input_tokens") if claude else 0)
+    outputs = count("output_tokens")
+    return {"input_tokens": inputs, "output_tokens": outputs, "cached_input_tokens": cached,
+            "tokens": max(inputs + outputs, count("total_tokens"))}
+
+
+class Events:
+    """Decode actual CLI JSON events, keeping raw and cached input distinct."""
+    def __init__(self, runner: str):
+        self.runner = runner
+        self.responses: dict[str, dict] = {}
+        self.turns: list[dict] = []
+        self.cumulative: dict = {}
+        self.models: set[str] = set()
+        self.errors: list[str] = []
+        self.result = ""
+        self.structured = None
+        self.thread_id = None
+        self.rate_limited = False
+        self.retry_after_seconds = 0.0
+        self.events = 0
+        self.usage_observed = False
+        self.usage_complete = False
+
+    def error(self, message: str) -> None:
+        if message and message not in self.errors:
+            self.errors.append(message[:4000])
+        if RATE_LIMIT.search(message):
+            self.rate_limited = True
+            match = re.search(r"(?:retry[- _]?after|try again in)\D{0,10}(\d+(?:\.\d+)?)\s*(ms|s|seconds?|minutes?|hours?)?", message, re.I)
+            if match:
+                unit = (match[2] or "s").lower()
+                factor = .001 if unit == "ms" else 3600 if unit.startswith("hour") else 60 if unit.startswith("min") else 1
+                self.retry_after_seconds = max(self.retry_after_seconds, float(match[1]) * factor)
+
+    def feed(self, event: dict) -> None:
+        self.events += 1
+        kind = event.get("type")
+        for node in (event, event.get("payload", {}), event.get("message", {}), event.get("item", {})):
+            if isinstance(node, dict) and isinstance(node.get("model"), str):
+                self.models.add(node["model"])
+        if kind == "thread.started":
+            self.thread_id = event.get("thread_id")
+        if kind == "token_usage_record":
+            payload = event.get("payload", {})
+            if isinstance(payload.get("response_id"), str) and isinstance(payload.get("usage"), dict):
+                self.responses[payload["response_id"]] = _usage(payload["usage"])
+                self.usage_observed = True
+        elif kind == "event_msg" and event.get("payload", {}).get("type") == "token_count":
+            total = (event["payload"].get("info") or {}).get("total_token_usage")
+            if isinstance(total, dict):
+                self.cumulative = _usage(total)
+                self.usage_observed = True
+        elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
+            self.turns.append(_usage(event["usage"]))
+            self.usage_observed = self.usage_complete = True
+        elif kind in ("error", "turn.failed"):
+            error = event.get("error", event)
+            self.error(str(error.get("message", error)) if isinstance(error, dict) else str(error))
+        elif kind == "item.completed":
+            item = event.get("item", {})
+            if item.get("type") == "agent_message":
+                self.result = item.get("text", "")
+        elif kind == "assistant" and self.runner == "claude":
+            message = event.get("message", {})
+            if isinstance(message.get("usage"), dict):
+                key = str(message.get("id", self.events))
+                self.responses[key] = _usage(message["usage"], claude=True)
+                self.usage_observed = True
+        elif kind == "result" and self.runner == "claude":
+            self.result = event.get("result", "")
+            self.structured = event.get("structured_output")
+            if isinstance(event.get("usage"), dict):
+                self.cumulative = _usage(event["usage"], claude=True)
+                self.usage_observed = self.usage_complete = True
+            self.models.update(event.get("modelUsage", {}))
+            if event.get("is_error") or event.get("subtype") not in (None, "success"):
+                self.error(str(event.get("errors") or self.result or event.get("subtype")))
+        if isinstance(event.get("error"), dict):
+            retry = event["error"].get("retry_after_seconds")
+            if isinstance(retry, (int, float)) and retry > 0:
+                self.retry_after_seconds = max(self.retry_after_seconds, retry)
+
+    def snapshot(self) -> dict:
+        keys = ("tokens", "input_tokens", "output_tokens", "cached_input_tokens")
+        # CLI versions expose either response records, cumulative totals or the
+        # exec turn total. These are overlapping views, never additive streams.
+        count = {key: max(sum(r.get(key, 0) for r in self.responses.values()),
+                          sum(t.get(key, 0) for t in self.turns), self.cumulative.get(key, 0)) for key in keys}
+        structured = self.structured
+        if structured is None and self.result:
+            try:
+                structured = json.loads(self.result)
+            except ValueError:
+                pass
+        return {**count, "usage_source": f"{self.runner} JSON events", "observed_models": sorted(self.models),
+                "structured": structured, "result": self.result, "thread_id": self.thread_id,
+                "rate_limited": self.rate_limited, "retry_after_seconds": self.retry_after_seconds,
+                "error": ("Provider rate limit" if self.rate_limited else "Provider reported a failure") if self.errors else "",
+                "events": self.events,
+                "usage_observed": self.usage_observed, "usage_complete": self.usage_complete}
+
+
+def _recover_events(job: Path, provider: str) -> Events:
+    events = Events(provider)
+    path = job / "events.jsonl"
+    if path.exists():
+        for line in path.read_bytes().splitlines():
+            try:
+                value = json.loads(line)
+                if isinstance(value, dict):
+                    events.feed(value)
+            except ValueError:
+                pass
+    if (job / "last-message.json").exists():
+        events.result = (job / "last-message.json").read_text()
+    return events
+
+
+def _supervise(job: Path) -> int:
+    # An engine can die immediately after spawning us. A retried dispatch may
+    # start a second wrapper; only one can own the provider invocation.
+    with (job / "execution.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        if (job / "result.json").exists():
+            return 0
+        return _supervise_owned(job)
+
+
+def _supervise_owned(job: Path) -> int:
+    launch = _read(job / "launch.json")
+    previous_owner = _read(job / "supervisor.json") if (job / "supervisor.json").exists() else None
+    mine = {"pid": os.getpid(), "started": process_identity(os.getpid()), "group": os.getpgrp()}
+    _write(job / "supervisor.json", mine)
+    cancel_requested = False
+
+    def request_cancel(signum, frame):
+        nonlocal cancel_requested
+        cancel_requested = True
+
+    signal.signal(signal.SIGTERM, request_cancel)
+    signal.signal(signal.SIGINT, request_cancel)
+    events = _recover_events(job, launch["runner"])
+    begun = time.monotonic()
+    reason = None
+    child = None
+    safe = True
+    exit_code = None
+    try:
+        if (job / "provider.json").exists():
+            previous = _read(job / "provider.json")
+            safe = _stop_members(previous["group"]) if _alive(previous) else not _group_members(previous["group"])
+            raise RuntimeError("Previous supervisor exited after provider launch; this job will not launch twice")
+        if previous_owner and _group_members(previous_owner["group"]):
+            safe = False
+            raise RuntimeError("Previous supervisor group remains without a provider receipt; retain this worktree for recovery")
+        if (job / "cancel.json").exists():
+            reason = "cancelled"
+            raise RuntimeError("Runner cancelled before provider launch")
+        prompt = (job / "prompt.txt").read_bytes()
+        if hashlib.sha256(prompt).hexdigest() != launch["prompt_sha256"]:
+            raise ValueError("Runner prompt changed after admission")
+        with (job / "prompt.txt").open("rb") as incoming:
+            child = subprocess.Popen(launch["argv"], cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
+                                     stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        _write(job / "provider.json", {"pid": child.pid, "started": process_identity(child.pid),
+                                      "group": mine["group"]}, exclusive=True)
+        selector = selectors.DefaultSelector()
+        pending = {"stdout": b"", "stderr": b""}
+        selector.register(child.stdout, selectors.EVENT_READ, "stdout")
+        selector.register(child.stderr, selectors.EVENT_READ, "stderr")
+        streams = {name: (job / ("events.jsonl" if name == "stdout" else "stderr.log")).open("ab", buffering=0)
+                   for name in ("stdout", "stderr")}
+        try:
+            last_snapshot = 0.0
+            while True:
+                if cancel_requested or (job / "cancel.json").exists():
+                    reason = "cancelled"
+                elif time.monotonic() - begun >= launch["timeout_seconds"]:
+                    reason = "wall_clock_limit"
+                elif events.snapshot()["tokens"] >= launch["token_allowance"]:
+                    reason = "token_limit"
+                if reason:
+                    safe = _stop_members(mine["group"], exclude=mine["pid"])
+                for key, _ in selector.select(.1):
+                    name = key.data
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    streams[name].write(chunk)
+                    pending[name] += chunk
+                    while b"\n" in pending[name]:
+                        line, pending[name] = pending[name].split(b"\n", 1)
+                        if name == "stdout":
+                            try:
+                                event = json.loads(line)
+                                if isinstance(event, dict):
+                                    events.feed(event)
+                            except ValueError:
+                                pass  # Raw diagnostics remain in events.jsonl.
+                        elif RATE_LIMIT.search(line.decode(errors="replace")):
+                            events.error(line.decode(errors="replace"))
+                now = time.monotonic()
+                if now - last_snapshot >= .5:
+                    _write(job / "progress.json", {"done": False, "ok": False, "job_id": launch["job_id"],
+                                                  **events.snapshot(), "elapsed_seconds": now - begun})
+                    last_snapshot = now
+                if child.poll() is not None:
+                    exit_code = child.returncode
+                    safe = _stop_members(mine["group"], exclude=mine["pid"])
+                    if not selector.get_map():
+                        break
+                if reason and not safe:
+                    break
+            for name, remaining in pending.items():
+                if remaining and name == "stdout":
+                    try:
+                        value = json.loads(remaining)
+                        if isinstance(value, dict):
+                            events.feed(value)
+                    except ValueError:
+                        pass
+                elif remaining and RATE_LIMIT.search(remaining.decode(errors="replace")):
+                    events.error(remaining.decode(errors="replace"))
+            for stream in streams.values():
+                os.fsync(stream.fileno())
+        finally:
+            selector.close()
+            for stream in streams.values():
+                stream.close()
+            child.stdout.close()
+            child.stderr.close()
+        if child.poll() is not None:
+            exit_code = child.wait()
+        if (job / "last-message.json").exists():
+            events.result = (job / "last-message.json").read_text()
+    except Exception as error:
+        print(f"Runner supervisor: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        events.error(f"Runner supervisor: {type(error).__name__}: {error}")
+        reason = reason or "runner_error"
+    finally:
+        safe = _stop_members(mine["group"], exclude=mine["pid"]) and safe
+        if child is not None and child.poll() is not None:
+            exit_code = child.wait()
+    snapshot = events.snapshot()
+    structured = snapshot["structured"]
+    shape_ok = isinstance(structured, dict)
+    if shape_ok and launch["referee"]:
+        shape_ok = set(structured) == {"winner", "reason"} and structured.get("winner") in {"candidate", "champion"} and isinstance(structured.get("reason"), str) and bool(structured["reason"].strip())
+    elif shape_ok:
+        shape_ok = set(structured) == {"mechanism", "summary"} and all(isinstance(structured.get(key), str) and structured[key].strip() for key in ("mechanism", "summary"))
+    ok = exit_code == 0 and not reason and not snapshot["error"] and shape_ok
+    result = {"version": VERSION, "job_id": launch["job_id"], "runner": launch["runner"],
+              "done": True, "ok": ok and safe, "writers_stopped": safe, "exit_code": exit_code,
+              "stop_reason": reason, "elapsed_seconds": time.monotonic() - begun, "completed_at": time.time(),
+              "token_allowance": launch["token_allowance"],
+              "token_overshoot": max(0, snapshot["tokens"] - launch["token_allowance"]), **snapshot}
+    if not ok and not result["error"]:
+        result["error"] = reason or f"Provider exited {exit_code} without a structured result"
+    _write(job / "result.json", result, exclusive=True)
+    return 0 if result["ok"] else 1
+
+
+def poll(job_dir: Path) -> dict:
+    job = job_dir.expanduser().resolve()
+    launch = _read(job / "launch.json")
+    if (job / "result.json").exists():
+        return _read(job / "result.json")
+    progress_path = job / "progress.json"
+    progress = _read(progress_path) if progress_path.exists() else Events(launch["runner"]).snapshot()
+    # Healthy wrappers publish progress at least twice per second, including
+    # while the remote model is thinking. The normal read path has no process
+    # inspection. Identity checks are reserved for genuinely stale recovery.
+    fresh = progress_path.exists() and time.time() - progress_path.stat().st_mtime < 3
+    starting = not progress_path.exists() and time.time() - launch["created_at"] < 5
+    if fresh or starting:
+        return {**progress, "job_id": launch["job_id"], "done": False, "ok": False}
+    owner = _owner(job)
+    if _alive(owner) or (owner is None and time.time() - launch["created_at"] < 5):
+        return {**progress, "job_id": launch["job_id"], "done": False, "ok": False}
+    # No completion receipt means an unclean supervisor exit. Keep this a runner
+    # fault even if it had emitted a plausible final answer before disappearing.
+    return {**progress, **_recover_events(job, launch["runner"]).snapshot(), "job_id": launch["job_id"], "done": True, "ok": False,
+            "error": "Runner supervisor exited without a durable completion receipt",
+            "stop_reason": "supervisor_lost", "writers_stopped": cancel(job)}
+
+
+def cancel(job_dir: Path) -> bool:
+    job = job_dir.expanduser().resolve()
+    if not (job / "launch.json").exists():
+        return True
+    if not (job / "cancel.json").exists():
+        try:
+            _write(job / "cancel.json", {"at": time.time()}, exclusive=True)
+        except FileExistsError:
+            pass
+    for _ in range(70):
+        if (job / "result.json").exists():
+            return bool(_read(job / "result.json").get("writers_stopped"))
+        owner = _owner(job)
+        if owner and _alive(owner):
+            try:
+                os.kill(owner["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            time.sleep(.1)
+            continue
+        provider = _read(job / "provider.json") if (job / "provider.json").exists() else None
+        if provider and _alive(provider):
+            return _stop_members(provider["group"])
+        group = owner.get("group", owner["pid"]) if owner else None
+        # An unexplained orphan group cannot authorize destructive cleanup. The
+        # engine retains its worktree and surfaces this recovery requirement.
+        return bool(group is not None and not _group_members(group))
+    return False
+
+
+def _rate_root() -> Path:
+    return Path(os.environ.get("OMC_KOTH_RUNNER_STATE", str(Path.home() / ".local/share/omc-runtime-kit/koth/runners")))
+
+
+@contextmanager
+def _rate_journal(runner: str):
+    if runner not in {"codex", "claude"}:
+        raise ValueError("Unknown runner")
+    root = _rate_root()
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / f"{runner}.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = root / f"{runner}.jsonl"
+        rows = []
+        if path.exists():
+            for line in path.read_text().splitlines():
+                if line:
+                    rows.append(json.loads(line))
+        yield path, rows
+
+
+def cooldown(runner: str) -> float:
+    """Shared subscription retry deadline, independent of the hill identity."""
+    with _rate_journal(runner) as (_, rows):
+        deadline = max((r["blocked_until"] for r in rows), default=0.0)
+        return deadline if deadline > time.time() else 0.0
+
+
+def note_rate_limit(runner: str, result: dict) -> float:
+    if not result.get("rate_limited"):
+        return cooldown(runner)
+    now = time.time()
+    with _rate_journal(runner) as (path, rows):
+        identity = result.get("job_id")
+        if identity and any(row.get("job_id") == identity for row in rows):
+            return max((r["blocked_until"] for r in rows), default=0.0)
+        recent = [r for r in rows if r["at"] >= now - 600]
+        delay = min(900, 15 * 2 ** min(len(recent), 6))
+        retry = result.get("retry_after_seconds", 0)
+        if isinstance(retry, (int, float)) and retry > 0:
+            delay = max(delay, min(float(retry), 86400))
+        until = max(now + delay, max((r["blocked_until"] for r in rows), default=0))
+        row = {"at": now, "runner": runner, "job_id": identity, "blocked_until": until,
+               "retry_after_seconds": retry, "consecutive_recent_limits": len(recent) + 1}
+        with path.open("a") as stream:
+            stream.write(json.dumps(row, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        return until
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=["_supervise"])
+    parser.add_argument("job", type=Path)
+    arguments = parser.parse_args()
+    raise SystemExit(_supervise(arguments.job.resolve()))

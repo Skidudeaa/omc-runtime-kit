@@ -1,20 +1,37 @@
 # OMC inside Claude Code
 
-OMC's native mod keeps the mission visible and gives the Claude lead direct tools for its Conductor. Astra and Sol workers continue through the existing managed Codex runtime.
+OMC's native mod is a thin operator surface for the Conductor and standalone `koth.py` daemon. It issues control requests and displays replayed evidence. The daemon owns candidate execution, scoring, promotion and stopping independently of the Claude session. Codex is the current pluggable CLI runner and uses the saved Astra model unless overridden. Opus is a read-only referee only when all ordered metrics tie exactly.
 
 ## Use
 
-Start `omc` from your project. The launcher loads the mod from the same immutable candidate as its Conductor and restores that path when the lead resumes. Open `/omc` to see the mission, worker phases, liveness, lease, continuity and pending requests. The compact band updates every five seconds without a model call.
+Start `omc` from your project. The launcher loads the mod from the same immutable candidate as its Conductor and restores that path when the lead resumes. Open `/omc` to see the mission, current champion and epoch, fixed scores, occupied candidate slots, fresh consecutive losses, eliminated approach count and worker evidence. The compact band shows completed candidates, fresh losses toward the stopping threshold and the champion. It updates every five seconds without a model call.
 
 Tell the lead the result you want and the constraints that matter. It records these with `mcp__omc__mission`, then uses `mcp__omc__work` to add work, inspect evidence, answer consultations, amend contradictory acceptance or cancel an assignment. `work` with `operation: "help"` returns the existing full protocol. The original CLI remains available for diagnosis and integration.
 
-## What the three pillars change
+`mcp__omc__hill` controls a completion-driven pipeline. Call it with `operation: "help", request: {}` for the full contract. Its operations are:
 
-- **Raw grounding:** mission context names original evidence and the observable outcome. Work status returns the existing ledger's evidence; the mod does not invent a progress score.
+| Operation | Result |
+| --- | --- |
+| `start` | Freeze the contract and detach a bounded pipeline; resume the saved contract when the id already exists |
+| `status` | Read measured scores, champion, active entrant and contest state |
+| `stop` | Signal the standalone daemon to stop |
+| `close` | Deliver the contest result through the engine |
+
+Each challenger starts from the original **seed commit**. The champion's diff and measurements are the rival target; dead mechanisms arrive as summaries. A slot receives a new challenge when its candidate completes. Slot constraints rotate through half the champion's lines, no added dependency, removal of a layer, inversion of data flow, and double the primary metric's performance. Each candidate reports a structured mechanism fingerprint. The contract rejects a repeated eliminated mechanism before scoring.
+
+A new start requires explicit `slots`, `max_launches`, `max_tokens` and `max_seconds` ceilings alongside its workspace, objective, scope, smoke command/files and metric command/files. Scoring consists of the metric command's JSON output, containing exactly the named finite numeric metrics, and a successful smoke command. The ordinary work tool keeps its own registration protocol outside the hill.
+
+Every completed candidate competes against the current champion. A winner is promoted before the next candidate starts; other in-flight candidates continue. Losing candidate branches are removed and their mechanism summaries are retained. Slots determine K = slots + 2; seven explicit slots give K = 9. A loss counts toward K only when the candidate's `spawn_epoch` equals the champion's current `epoch` at the decision. A stale loss cannot prove stability, while a stale candidate can still win. A win resets the count and advances the champion epoch. The pipeline stops after K fresh consecutive losses or when a ceiling is reached.
+
+The runner interface uses Codex with the saved Astra worker model by default. The optional Opus referee reads code only for an exact tie across every ordered metric and performs no candidate edits. Each verdict is pinned to both candidate and champion commits and the champion epoch. If the champion changes during refereeing, discard the stale verdict and compare cached measurements again without rescoring. A failed referee preserves the champion and leaves the pipeline running.
+
+## Operator state
+
+- **Evidence:** mission context names original evidence and the observable outcome. Competitors see the rival diff, measurements and dead mechanism summaries. Work status returns the existing ledger's evidence.
 - **Cut waste:** the Conductor sends actionable notices into Claude's native prompt queue. The lead no longer writes shell polling loops or waits for terminal keystroke injection.
-- **Macro outcome:** mission context is recomposed into the lead's system prompt and attached to new worker briefs. It survives compaction, hot reload and lead recovery. The same shared execution charter still reaches both lead and workers. Assignments grant execution authority within their registered scope.
+- **Continuity:** mission context and the competition contract are recomposed into the lead's system prompt. The standalone daemon retains competition state across mod reload and lead recovery.
 
-Invoking `omc` selects an exceptional feature session. The Claude lead contributes its own diagnosis, seeks early independent challenge from the selected reviewer model and organizes bounded competing prototypes when credible alternatives need comparison. Models should challenge premises with raw evidence, then commit to the route that best serves the user outcome. Verification uses working demonstrations and focused checks; a new test suite or generic engineering checklist needs a concrete contribution to delivery. The runtime carries these instructions; their presence does not prove the models followed them in a particular project run.
+The native mod checks verify control forwarding, drawing and reload continuity. Engine evidence establishes how the competition contract behaved in a particular run.
 
 ## Implementation and API research
 
@@ -22,16 +39,16 @@ Verified on Claude Code **2.1.287**. Read the [October 1 mods guide](https://cla
 
 | API | OMC use |
 | --- | --- |
-| `tool.register` / `tool.call` | Native mission and work tools with JSON schemas |
+| `tool.register` / `tool.call` | Native mission, work and hill tools with JSON schemas |
 | `prompt.compose` | Restore current mission context for each composed prompt |
 | `prompt.submit` | Queue Conductor notices when Claude can handle them |
 | `process.run` | Short argv/stdin bridge calls; no shell interpolation |
-| `process.spawn` | Stream long registration/amendment preflights without imposing the ten-minute `run` limit |
+| `process.spawn` | Stream long registration and amendment preflights without imposing the ten-minute `run` limit |
 | `state.get/set` | Reactive status drawing, retained across hot reload |
 | `clock.every` | Refresh and notice delivery independent of model turns |
 | `command.register`, `ui.open`, `ui.render` | `/omc`, mission pane and compact status band |
 
-The bridge is `workflow/mod_bridge.py`. It calls the existing Conductor functions; it does not create another lifecycle state machine. Native claims, frozen acceptance, worker profiles, subscription routing, explicit user limits and integration receipts retain their existing semantics. An unmanaged Claude session that loads the plugin registers no tools and starts no polling.
+The bridge is `workflow/mod_bridge.py`. Work operations call the existing Conductor functions. Hill operations call `koth.control(operation, request, session_root)`; the drawing uses `koth.summaries(session_root)`. The mod owns no hill lifecycle or arbitration. Native claims, frozen acceptance, worker profiles, subscription routing, explicit user limits and integration receipts retain their existing semantics. An unmanaged Claude session that loads the plugin registers no tools and starts no polling. Closing or reloading the mod does not stop the standalone daemon.
 
 ### Notice durability
 
@@ -50,7 +67,7 @@ cd workflow
 python3 -m unittest test_mod_bridge test_conductor test_launcher
 ```
 
-The native test harness covers inactive sessions, argv/stdin separation, mission continuity, notice acknowledgement and refusal, reactive status, bridge failure and pane rendering. Python tests exercise durable receipts, mission transfer into registration, ownership checks and Conductor acknowledgement behavior. Generated Claude type declarations are ignored by Git and excluded from frozen source identity.
+The native test harness covers inactive sessions, argv/stdin separation, mission continuity, bounded pipeline control routing, replayed score redraw, competition context after reload, notice acknowledgement and refusal, bridge failure and pane rendering. Python bridge tests mock only the engine API to verify forwarding and replayed summaries; engine tests prove scoring and lifecycle separately. Generated Claude type declarations are ignored by Git and excluded from frozen source identity.
 
 Build and activate through the normal kit workflow. Merely editing this folder does not update an installed OMC candidate:
 
