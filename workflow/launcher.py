@@ -340,15 +340,15 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     worker_profile = WORKER_POLICIES[worker_policy]
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
-    instructions += (
-        f"\nB runtime R: {shlex.quote(str(root / 'bin/omc-pair-runtime'))}\n"
-        f"Separate ordinary-work verbs: R work add|status|decide|amend|cancel. Protocol: {root / 'STEP_PROTOCOL.md'}\n"
-        "The session Conductor owns ordinary-work launch, binding, renewal, recovery and team shutdown. "
-        "Legacy skill examples do not override the supervised runtime.\n"
-    )
-    instructions += f"\nActive worker policy: {worker_policy}; default launch profile: {worker_profile}.\n"
-    instructions += f"Active Codex builder model: {worker_model}; reviewer model: {review_model}. Reviewer routing applies to critic, code-reviewer and security-reviewer roles; launch reviews with an explicit review role. No automatic model or API fallback.\n"
-    instructions += "\nThe OMC mod supplies mcp__omc__mission, mcp__omc__hill and mcp__omc__work. For measurable ambitious work prefer hill start/status/stop/close; its standalone daemon owns the competition. work is the separate Conductor lane. /omc shows live status. Notices arrive through Claude's native prompt queue.\n"
+    workflow = child_env.get("OMC_EXECUTION_MODE", "build")
+    effort = profiles.PROFILES[worker_profile]
+    instructions += f"\nSelected workflow: {workflow}. Codex model: {worker_model}; effort: {effort}.\n"
+    if workflow == "build":
+        instructions += "Use mcp__omc__build start/status/stop. Implement and integrate source directly. No dev servers or tests.\n"
+    else:
+        instructions += (f"Explicit {workflow} mode: its protocol supersedes the default direct-build routing. "
+                         f"Runtime: {root / 'bin/omc-pair-runtime'}; protocol: {root / 'STEP_PROTOCOL.md'}. "
+                         "Use mcp__omc__hill for hill controls or mcp__omc__work for managed assignments.\n")
     name = "omc-pair-" + hashlib.sha256(scope[0].encode()).hexdigest()[:10] + "-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     # Retain launch ownership even if the lead later changes directories.
     record = STATE / "sessions" / (name + ".json")
@@ -356,7 +356,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     release.atomic_file(record, release.encoded({"repository": scope[0], "team_root": scope[1],
         "lead_model": lead_model, "worker_model": worker_model, "review_model": review_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
         "effective_effort": runtime_facts["lock_values"]["config"]["worker_profile_efforts"][worker_profile],
-        "candidate_root": str(root)}), 0o600)
+        "candidate_root": str(root), "workflow": workflow}), 0o600)
     budget_file = STATE / "budgets" / (name + ".json")
     dispatch_budget.create(budget_file, Path.cwd(), name)
     # One journal per session (C1). The Conductor launches every team from its
@@ -367,6 +367,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     session_env = [
         "env", *[arg for key in profiles.API_ENV for arg in ("-u", key)],
         "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
+        "OMC_EXECUTION_MODE=" + workflow, "OMC_BUILD_EFFORT=" + effort,
         "OMC_PAIR_JOURNAL=" + str(journal),
         "OMC_PAIR_BUDGET_FILE=" + str(budget_file),
         "OMC_PAIR_BUDGET_SCRIPT=" + str(root / "dispatch_budget.py"),
@@ -411,6 +412,9 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         raise ValueError("B tmux launch failed; no other session was touched.")
     lead_pane = (result.stdout or "").strip() or f"{name}:0.0"
     subprocess.run(["tmux", "set-option", "-t", name, "mouse", "on"], check=True)
+    if workflow != "managed":
+        subprocess.run(["tmux", "select-window", "-t", f"{name}:0"], env=child_env)
+        return name
     # The session Conductor: a detached window in the same session so it dies with B.
     conductor = shlex.join([
         *session_env, sys.executable, str(root / "conductor.py"),
@@ -475,7 +479,9 @@ def main() -> int:
     args = sys.argv[1:]
     try:
         if args == ["--help"] or args == ["-h"]:
-            print("omc [task text] — supervised work in the current project.\n"
+            print("omc [task text] — direct feature implementation; no dev servers or tests.\n"
+                  "omc --workflow build|hill|managed [task] — build is the default; other modes require explicit selection.\n"
+                  "omc build start|status|stop --input JSON — direct Codex jobs; use --input - for stdin.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
                   "omc --worker-policy medium-first|high-first|deep-first [task] — medium (default), high, or xhigh implementation.\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
@@ -497,13 +503,17 @@ def main() -> int:
         review_model_override = None
         worker_policy = None
         seen = set()
-        while args and args[0] in {"--model", "--worker-model", "--review-model", "--worker-policy"}:
+        while args and args[0] in {"--model", "--worker-model", "--review-model", "--worker-policy", "--workflow"}:
             option = args[0]
             if option in seen or len(args) < 2 or not args[1] or args[1].startswith("-") or any(char.isspace() for char in args[1]):
                 raise ValueError(f"{option} requires one value and may be specified once.")
             seen.add(option)
             value, args = args[1], args[2:]
-            if option == "--model":
+            if option == "--workflow":
+                if value not in {"build", "hill", "managed"}:
+                    raise ValueError("--workflow requires build, hill or managed")
+                os.environ["OMC_EXECUTION_MODE"] = value
+            elif option == "--model":
                 lead_model_override = value
             elif option == "--worker-model":
                 worker_model_override = worker_model_selection(value)
@@ -540,8 +550,16 @@ def main() -> int:
                   + "; Codex builders: " + worker_model + "; Codex reviewers: " + review_model
                   + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or "medium-first"]])
             return 0
+        if args[:1] == ["build"]:
+            manifest = release.object_at(MANIFEST)
+            verify_candidate(manifest, check_baseline=False)
+            script = str(Path(manifest["root"]) / "build_worker.py")
+            os.execv(sys.executable, [sys.executable, script, *args[1:]])
+            return 0
         if args[:1] == ["team"] and is_launch(args):
             raise ValueError("Start supervised work with omc [task text]; raw team launch requires omc --legacy team [...].")
+        if os.environ.get("OMC_EXECUTION_MODE") == "build" and args[:2] == ["work", "add"]:
+            raise ValueError("Direct build mode has no acceptance registration. Use omc build start.")
         if args[:1] in (["team"], ["step"], ["work"]):
             # Cleanup must use the same lifecycle gate as supervised execution.
             # Source edits or signed-out clients must not strand existing teams:

@@ -17,6 +17,7 @@ export type OmcView = {
   mission?: { objective: string; outcome: string; evidence: string; constraints: string } | null;
   rows?: { work_id: string; phase: string; worker: string; pending: string; continuity: string; lease: string }[];
   hills?: OmcHill[];
+  builds?: { id: string; phase: string; model: string; effort: string; workspace: string; objective: string; tokens: number; result?: { mechanism: string; summary: string } | null }[];
 };
 
 declare module "claude-code" {

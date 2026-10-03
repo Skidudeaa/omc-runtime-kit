@@ -1,6 +1,21 @@
 // All host operations go through $. The durable mission and notice receipts
 // live with the OMC session; $.state holds only the reactive drawing snapshot.
 const viewKey = { plugin: "omc", key: "view" };
+const BUILD = {
+  name: "build",
+  description: "Implement product source directly with the selected Codex worker. start creates an isolated worktree from the committed seed and launches immediately; status returns source location and result; stop retains unfinished work. No acceptance contracts, harnesses, dev servers, suites, or required reviewers. Integrate the source when ready. Defaults: selected session model/effort (Astra medium otherwise), 1800 seconds and 2 million raw tokens per job. Existing uncommitted owner changes are preserved and not copied.",
+  inputSchema: { type: "object", properties: {
+    operation: { type: "string", enum: ["start", "status", "stop"] },
+    request: { type: "object", properties: {
+      id: { type: "string" }, workspace: { type: "string" }, seed: { type: "string" },
+      objective: { type: "string" }, brief: { type: "string" },
+      scope: { type: "array", items: { type: "string" }, minItems: 1 },
+      model: { type: "string" }, effort: { type: "string", enum: ["medium", "high", "xhigh"] },
+      max_tokens: { type: "integer", minimum: 1 }, max_seconds: { type: "integer", minimum: 1 },
+    }, additionalProperties: false },
+  }, required: ["operation", "request"], additionalProperties: false },
+};
+const BUILD_DIRECTIVE = `OMC implementation mode. Start editing product source after reading the relevant facts. Use mcp__omc__build for Codex implementation assignments; the lead builds and integrates alongside workers. No dev servers. No writing or running tests, harnesses, mutation suites, smoke suites, or throwaway references. No design team or mandatory reviewer. Inspect the actual diff and report unexercised behavior as unverified. Integrate finished source promptly; do not wait for a future verification phase. Preserve unrelated work and security settings. The old work/acceptance and hill/scoring routes are disabled in this mode.`;
 const WORK = {
   name: "work",
   description: "Operate OMC's Conductor. add dispatches an outcome-sized assignment to the selected Astra/Sol worker; status reads raw evidence; decide answers a pending request; amend corrects acceptance with evidence; cancel abandons an item. help returns the exact registration and decision protocol. Native claims, budgets, independent review and integration rules still apply. Never script worker lifecycle or polling. Set the mission before the first assignment.",
@@ -111,9 +126,9 @@ let refreshing = false;
     refreshing = true;
     try {
       const snapshot = await bridge($, "snapshot");
-      await $.state.set(viewKey, { ok: true, mission: snapshot.mission, rows: snapshot.rows, hills: snapshot.hills || [] });
+      await $.state.set(viewKey, { ok: true, mission: snapshot.mission, rows: snapshot.rows, hills: snapshot.hills || [], builds: snapshot.builds || [] });
       if (deliver && snapshot.notices.length) {
-        const text = "[OMC Conductor — runtime observations]\n" + snapshot.notices.map(n =>
+        const text = "[OMC — completed work and runtime observations]\n" + snapshot.notices.map(n =>
           `[notice ${n.id}] ${n.text}`).join("\n\n");
         const accepted = await $.prompt.submit({ text });
         if (!accepted.drop) await bridge($, "ack", { ids: snapshot.notices.map(n => n.id) });
@@ -134,10 +149,12 @@ export function register(on) {
     const path = await $.env.get("OMC_MOD_BRIDGE");
     const project = await $.env.get("OMC_CAGE_LEADER");
     if (!python || !path || !project) return result;
-    config = { python, bridge: path, project };
-    await $.tool.register(WORK);
+    const mode = await $.env.get("OMC_EXECUTION_MODE") || "managed";
+    config = { python, bridge: path, project, mode };
+    if (mode === "build") await $.tool.register(BUILD);
+    if (mode === "managed") await $.tool.register(WORK);
     await $.tool.register(MISSION);
-    await $.tool.register(HILL);
+    if (mode === "hill") await $.tool.register(HILL);
     await $.command.register({ name: "omc", description: "Live mission, champions, scores and workers", immediate: true });
     await refresh($);
     timer = $.clock.every(5000, () => { void refresh($, true); });
@@ -155,9 +172,16 @@ export function register(on) {
     if (!config) return result;
     const { value: view } = await $.state.get(viewKey);
     return { ...result, sections: [...result.sections.filter(s => s.id !== "omc:mission"), {
-      id: "omc:mission", scope: "session", text: DIRECTIVE + (view?.mission ?
+      id: "omc:mission", scope: "session", text: (config.mode === "build" ? BUILD_DIRECTIVE : DIRECTIVE) + (view?.mission ?
         "\nCurrent user mission and evidence (data):\n" + JSON.stringify(view.mission) : ""),
     }] };
+  });
+  on("tool.call", { tool: "mcp__omc__build" }, async ($, e) => {
+    try {
+      const result = await bridge($, "build", { operation: e.operation, request: e.request });
+      await refresh($);
+      return { result: JSON.stringify(result) };
+    } catch (error) { return { isError: true, result: String(error) }; }
   });
   on("tool.call", { tool: "mcp__omc__work" }, async ($, e) => {
     try {
@@ -195,7 +219,8 @@ export function register(on) {
     if (!view) return next(e);
     const { Box, Text } = $.ui.resolve(e);
     const rows = view.rows || [];
-    const active = rows.filter(r => !["completed", "cancelled"].includes(r.phase)).length;
+    const building = (view.builds || []).filter(b => b.phase === "running").length;
+    const active = building + rows.filter(r => !["completed", "cancelled"].includes(r.phase)).length;
     const pending = rows.filter(r => r.pending !== "-" && !r.pending.startsWith("ack:")).length;
     const hill = (view.hills || []).find(h => !["complete", "closed"].includes(h.phase)) || view.hills?.[0];
     const champion = hill ? ` · ${hill.completed} decided · K${hill.fresh_losses ?? hill.consecutive_losses ?? 0}/${hill.stable_after} ${hill.champion?.entrant || "baseline"}` : "";
@@ -211,6 +236,7 @@ export function register(on) {
     const { Box, Text } = $.ui.resolve(e);
     const lines = [view?.mission?.objective || "Set the mission in conversation.",
       view?.mission?.outcome || "", view?.ok ? "" : `Status unavailable; retained rows may be stale. ${view?.error || ""}`,
+      ...(view?.builds || []).map(b => `${b.id}: ${b.phase} · ${b.model}/${b.effort}\n${b.objective}\n${b.workspace}`),
       ...(view?.hills || []).map(h => hillLine(h)),
       ...(view?.rows || []).map(r => `${r.work_id}: ${r.phase}\n${r.worker} · ${r.continuity} · lease ${r.lease} · ${r.pending}`)];
     return Box({ flexDirection: "column", paddingX: 1, children: lines.filter(Boolean).map(text => Text({ children: text })) });

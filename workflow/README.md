@@ -1,3 +1,16 @@
+# Direct implementation is the default
+
+New `omc` sessions use `mcp__omc__build` to launch the configured Codex worker
+in an isolated worktree. No dev servers or tests are written or run. No
+acceptance registration or required independent review precedes implementation
+or integration. The lead builds and integrates alongside workers. Existing
+sessions remain on their frozen runtime.
+
+The Conductor and hill documentation below describes explicitly selected
+`--workflow managed` and `--workflow hill` modes, not the default.
+
+## Historical workflow reference
+
 # Supervised workflow
 
 This is the default behind `omc`. Historical A/B terminology below refers to the legacy fallback (A) and supervised workflow (B).

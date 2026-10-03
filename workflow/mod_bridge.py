@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import conductor
+import build_worker
 import koth
 import mod_transport
 
@@ -30,9 +31,26 @@ def execute(operation: str, request: dict, root: Path) -> dict:
         mod_transport.acknowledge(root, request["ids"])
         return {"ok": True}
     if operation == "snapshot":
+        if os.environ.get("OMC_EXECUTION_MODE") == "build":
+            builds = build_worker.summaries(root)
+            for job in builds:
+                if job["phase"] in {"ready", "interrupted", "launch_failed"}:
+                    mod_transport.publish(root, "build:" + job["id"] + ":" + job["phase"], job["id"],
+                                          "Build result: " + json.dumps(job, ensure_ascii=False))
+            return {"ok": True, "mission": mission_at(root), "rows": [], "hills": [],
+                    "builds": builds, "notices": mod_transport.pending(root)}
         return {"ok": True, "mission": mission_at(root),
                 "rows": conductor.work_rows(conductor.open_journal()), "notices": mod_transport.pending(root),
                 "hills": koth.summaries(root)}
+    if operation == "build":
+        payload = dict(request["request"])
+        if request["operation"] == "start":
+            mission = mission_at(root)
+            if mission:
+                payload["brief"] = payload.get("brief", "") + "\nUser mission:\n" + json.dumps(mission)
+        return {"ok": True, "data": build_worker.control(request["operation"], payload, root)}
+    if os.environ.get("OMC_EXECUTION_MODE") == "build":
+        raise ValueError("This is a direct build session. Use build start/status/stop; acceptance and scoring workflows are not enabled.")
     if operation == "hill":
         return {"ok": True, "data": koth.control(request["operation"], request["request"], root)}
     if operation == "help":

@@ -53,7 +53,7 @@ PINNED = [
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
-    "mod_bridge.py", "mod_transport.py",
+    "mod_bridge.py", "mod_transport.py", "build_worker.py",
     *KOTH_MODULES,
     "mods/omc/.claude-plugin/plugin.json", "mods/omc/hooks/hooks.json", "mods/omc/hooks/omc.mjs", "mods/omc/types/index.d.ts",
 ]
@@ -187,12 +187,105 @@ def activate_candidate(manifest_path: Path) -> None:
                 layout.marker.unlink()
 
 
+def publish_next(manifest_path: Path) -> None:
+    """Select immutable code for future launches; never edit a running release.
+
+    Shared binaries, profiles and settings remain untouched. Existing session
+    launch scripts and workers retain absolute paths into their own candidate.
+    Unknown session ownership refuses this narrower publication operation.
+    """
+    import launcher
+    release = launcher.release
+    manifest = json.loads(manifest_path.read_text())
+    launcher.verify_candidate(manifest, require_current_source=True)
+    layout = release.production_layout()
+    with release.maintenance_lock(layout.marker), layout.lock.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for session in live_b_sessions():
+            record = STATE / "sessions" / (session + ".json")
+            owner = json.loads(record.read_text())
+            root = Path(owner["candidate_root"])
+            if not root.is_absolute() or not root.is_dir() or root == Path(manifest["root"]):
+                raise ValueError("Cannot preserve the frozen runtime for " + session)
+            for suffix in (".sh", ".resume.sh"):
+                script = record.with_suffix(suffix)
+                if not script.is_file() or str(root) not in script.read_text():
+                    raise ValueError("Session launch is not pinned to its frozen runtime: " + session)
+        active = STATE / "candidate.json"
+        release.no_symlinks(active)
+        previous = active.read_bytes()
+        release.atomic_file(manifest_path.parent / "previous-candidate.json", previous, 0o600)
+        release.atomic_file(active, manifest_path.read_bytes(), 0o600)
+        release.atomic_file(manifest_path.parent / "activation-receipt.json", release.encoded({
+            "state": "selected_for_new_sessions", "root": manifest["root"],
+            "preserved_sessions": live_b_sessions(), "shared_runtime_changed": False}), 0o600)
+
+
+def refresh_from_active(args) -> int:
+    """Package Python/mod/prompt changes without rebuilding unchanged legacy JS.
+
+    This performs no behavioral execution. Its manifest records that limit.
+    Changes to the legacy TypeScript patch require the full build path.
+    """
+    import launcher
+    old = json.loads((STATE / "candidate.json").read_text())
+    launcher.verify_candidate(old, check_baseline=True)
+    if old["patch_sha256"] != sha(HERE / "runtime.patch"):
+        raise ValueError("Legacy runtime patch changed; cannot reuse its compiled binaries")
+    identity = source_identity(KIT)
+    stage = storage.base(HOME) / "runtimes" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+    candidate = stage / "candidate"
+    original = Path(old["root"])
+    shutil.copytree(original, candidate, ignore=shutil.ignore_patterns("node_modules", "kit", ".git", "__pycache__"))
+    (candidate / "node_modules").symlink_to((original / "node_modules").resolve(), target_is_directory=True)
+    # Existing generated bundles contain their own immutable runtime paths.
+    for relative in old["files"]:
+        path = candidate / relative
+        if path.is_file():
+            data = path.read_bytes()
+            if str(original).encode() in data:
+                path.write_bytes(data.replace(str(original).encode(), str(candidate).encode()))
+    for name in ("mod_bridge.py", "mod_transport.py", "build_worker.py", *KOTH_MODULES,
+                 "conductor.py", "throttle.py", "typesafe_direction.py", "typesafe_service.py",
+                 "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py",
+                 "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py",
+                 "subscription_guard.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
+        shutil.copyfile(HERE / name, candidate / name)
+    freeze_source(KIT, candidate / "kit")
+    shutil.rmtree(candidate / "mods/omc")
+    shutil.copytree(candidate / "kit/mods/omc", candidate / "mods/omc")
+    prompt = (HERE / "OPERATING_CHARTER.md").read_text() + "\n" + (HERE / "coordinator.txt").read_text()
+    (candidate / "coordinator.txt").write_text(prompt)
+    for name in ("team", "autopilot"):
+        path = candidate / "skill-bodies" / name / "SKILL.md"
+        previous = path.read_text()
+        boundary = previous.index("\n---\n", 4) + len("\n---\n")
+        path.write_text(previous[:boundary] + "\n" + prompt)
+    if source_identity(KIT) != identity or source_identity(candidate / "kit") != identity:
+        raise ValueError("Source changed during packaging")
+    manifest = {**old, "root": str(candidate), "files": {p: sha(candidate / p) for p in PINNED},
+                "coordinator_sha256": sha(candidate / "coordinator.txt"), "source_files": identity,
+                "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "behavioral_acceptance": "not_run_user_requested", "build_method": "reuse_unchanged_legacy_bundles",
+                "activation_scope": "direct implementation; behavior unverified"}
+    path = stage / "candidate.json"
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
+    launcher.verify_candidate(manifest, require_current_source=True)
+    if args.publish_next:
+        publish_next(path)
+    print(json.dumps({"manifest": str(path), "root": str(candidate), "selected_for_new_sessions": args.publish_next,
+                      "behavioral_execution": "not run"}))
+    return 0
+
+
 def build(args) -> int:
     # Review branches may build immutable candidates while the canonical
     # checkout and running sessions stay on their current release. Activation
     # still requires the canonical source and an idle runtime.
     source = linked_repository(KIT) if args.stage_only else None
     storage.canonical_source(HOME, source or KIT, register=source is None)
+    if args.refresh_from_active:
+        return refresh_from_active(args)
     if args.activate_staged:
         if args.stage_only:
             raise ValueError("--stage-only and --activate-staged are mutually exclusive")
@@ -230,7 +323,7 @@ def build(args) -> int:
     shutil.copyfile(KIT / "runtime/python_runtime.py", candidate / "python_runtime.py")
     for name in ("coordinator.txt", "conductor.py", "throttle.py", "typesafe_direction.py", "typesafe_service.py", "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "subscription_guard.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
         shutil.copyfile(HERE / name, candidate / name)
-    for name in ("mod_bridge.py", "mod_transport.py", *KOTH_MODULES):
+    for name in ("mod_bridge.py", "mod_transport.py", "build_worker.py", *KOTH_MODULES):
         shutil.copyfile(HERE / name, candidate / name)
     if freeze_source(KIT, candidate / "kit") != initial_source:
         raise ValueError("OMC source changed while freezing it; candidate was not activated")
@@ -274,10 +367,14 @@ def main() -> int:
     parser.add_argument('--stage-only', action='store_true')
     parser.add_argument('--activate-staged', type=Path)
     parser.add_argument('--rebuild', action='store_true', help='Build again even when the active release already matches verified source')
+    parser.add_argument('--refresh-from-active', action='store_true', help='Package Python/mod/prompt changes using unchanged legacy bundles; no behavioral execution')
+    parser.add_argument('--publish-next', action='store_true', help='Select a refreshed immutable candidate for future sessions; preserve active sessions')
     args = parser.parse_args()
+    if args.publish_next and not args.refresh_from_active:
+        parser.error('--publish-next requires --refresh-from-active')
     with storage.storage_lock(HOME):
         result = build(args)
-    if not args.stage_only:
+    if not args.stage_only and not args.refresh_from_active:
         report = storage.maintain(HOME, KIT, apply=True)
         print(f"retention: archived {len(report['archived_this_run'])} unreferenced trees")
     return result

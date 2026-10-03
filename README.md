@@ -1,8 +1,29 @@
 # OMC: ambitious feature sessions
 
-Invoke `omc` when you want a serious feature, difficult problem or architectural leap. The Claude lead and Codex workers develop independent reasoning, challenge each other's assumptions and compete with working alternatives when the route matters. The lead turns that collaboration into a delivered result. Raw evidence decides the approach; demonstrations and focused checks establish what works.
+Invoke `omc` when you want a serious feature, difficult problem or architectural leap. The Claude lead and Codex workers develop independent reasoning, challenge each other's assumptions and compete with working alternatives when the route matters. The lead turns that collaboration into a delivered result. Raw evidence decides the approach. The default workflow builds product source directly, with no dev servers and no writing or running tests.
 
 OMC is installed on your Mac and DigitalOcean droplet. **You do not need a separate Bash script.** Start it with a terminal command from the project you want to work on.
+
+## Default execution
+
+`omc` now exposes `mcp__omc__build`: direct Codex implementation in an isolated
+worktree, with source and receipts retained when the operator exits. There is no
+acceptance registration, reference implementation, scoring setup or required
+review before dispatch. The lead implements and integrates alongside workers.
+No dev servers, generated tests, test runs, mutation suites or smoke suites.
+Unexercised behavior is reported as unverified.
+
+Use `omc --workflow hill` or `omc --workflow managed` only to explicitly select
+the older workflows. Running sessions retain their frozen instructions; plain
+`omc` reattaches to them. New sessions use the new default.
+
+CLI access: `omc build start --input '<JSON>'`, `omc build status`, and
+`omc build stop --input '{"id":"…"}'`. Start requires `workspace`, `objective`
+and `scope`; optional `brief`, `seed`, `model`, `effort`, `max_tokens` and
+`max_seconds` customize the job. The committed seed defaults to HEAD; unrelated
+uncommitted owner changes stay untouched. Defaults per job: selected model and
+effort (Astra medium otherwise), 30 minutes and 2 million raw tokens. Jobs retain
+source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
 ## Start here
 
@@ -23,12 +44,12 @@ You do not need to run tasks from the OMC source folder. Run the commands below 
 
 ## Your chosen setup
 
-**Fable leads → Astra implements at medium effort → Sol independently reviews at xhigh.**
+**Your selected Claude model leads; Astra implements at medium effort. No mandatory review stage.**
 
 Start a new session with this one command:
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy medium-first --review-model sol "Describe what you want accomplished"
+omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy medium-first "Describe what you want accomplished"
 ```
 
 Replace the quoted description with your task. You can also omit that last quoted description and explain the task after OMC opens. Keep the quotes around the model name as shown.
@@ -38,7 +59,7 @@ Replace the quoted description with your task. You can also omit that last quote
 | `--model 'claude-fable-5-1[1m]'` | Fable as the lead |
 | `--worker-model astra` | Astra to implement the work |
 | `--worker-policy medium-first` | Medium reasoning effort for implementation |
-| `--review-model sol` | Sol for independent review; review uses xhigh |
+| `--review-model sol` | Reviewer selection for an explicitly selected managed workflow |
 
 If you see a longer example spread over several lines with a backslash (`\`) at the end of each line, it is still one command. The backslashes join those lines. The one-line version above does exactly the same thing.
 
@@ -52,7 +73,7 @@ omc
 
 From a project's folder, this returns to that project's running OMC session, or starts one if none is running on that host.
 
-For a new session, plain `omc` uses your saved Claude lead, Astra implementation at medium, and Astra review at xhigh. The lead can differ between your Mac and droplet. The droplet's saved selection was Opus at the September 30 installation check. Fresh installations default to Fable; updates preserve your saved selection.
+For a new session, plain `omc` uses your saved Claude lead, Astra implementation at medium, and the direct build workflow. The lead can differ between your Mac and droplet. The droplet's saved selection was Opus at the September 30 installation check. Fresh installations default to Fable; updates preserve your saved selection.
 
 **All runtime updates apply with plain `omc` too.** The longer command is how you explicitly choose the Fable/Astra/Sol combination. To return to an existing session, use plain `omc` without model options.
 
@@ -67,7 +88,7 @@ Use these changes when starting a new session:
 | Xhigh implementation for a particularly difficult task | Replace `medium-first` with `deep-first` |
 | High implementation effort | Replace `medium-first` with `high-first` |
 
-Medium is your default implementation setting. Review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; the implemented worker pool is Astra and Sol.
+Medium is your default implementation setting. Explicit managed-mode review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; the implemented worker pool is Astra and Sol.
 
 ## Give it a useful task
 
