@@ -83,6 +83,8 @@ describe("omc", () => {
     expect(composed.sections[0].id).toBe("intro");
     expect(composed.sections.filter(s => s.id === "omc:mission").length).toBe(1);
     expect(composed.sections[1].text).toContain("No duplicates");
+    expect(composed.sections[1].text).toContain("independent challenge early");
+    expect(composed.sections[1].text).toContain("focused checks for material risks");
   });
 
   test("notices enter the queue once and then receive an acknowledgement", async ($, on) => {

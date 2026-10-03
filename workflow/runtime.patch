@@ -138,7 +138,7 @@ index 26eda5f..b1cacf3 100644
    'read-recovery-result': ['team_name', 'request_id'],
 +  'renew-task-claim': ['team_name', 'task_id', 'worker', 'claim_token', 'launch_attempt_id'],
  };
- 
+
  const TEAM_API_OPERATION_OPTIONAL_FIELDS: Partial<Record<TeamApiOperation, string[]>> = {
 @@ -120,7 +121,7 @@ const TEAM_API_OPERATION_OPTIONAL_FIELDS: Partial<Record<TeamApiOperation, strin
    ],
@@ -147,7 +147,7 @@ index 26eda5f..b1cacf3 100644
 -  'recover-worker': ['request_id', 'timeout_ms'],
 +  'recover-worker': ['request_id', 'timeout_ms', 'launch_prompt'],
  };
- 
+
  const TEAM_API_OPERATION_NOTES: Partial<Record<TeamApiOperation, string>> = {
 @@ -133,6 +134,7 @@ const TEAM_API_OPERATION_NOTES: Partial<Record<TeamApiOperation, string>> = {
    'recover-worker': 'v2 live-session recovery only: it proceeds only after confirmed worker death, refuses unknown liveness, and replays idempotently by request_id. A timeout may return before the durable result is final; use read-recovery-result to look it up. In-progress tasks require a checkpoint; idle dead workers recover without one.',
@@ -155,12 +155,12 @@ index 26eda5f..b1cacf3 100644
    'read-recovery-result': 'Looks up the durable pending, succeeded, failed, or commit_unknown recovery outcome by request_id in the canonical team workspace state.',
 +  'renew-task-claim': 'Supervisor lease renewal for a live owner: extends leased_until by 15 minutes without changing version or claim token. Requires the matching owner, claim token and current launch_attempt_id.',
  };
- 
+
  function shouldPrintTeamHelpForError(error: unknown): boolean {
 @@ -342,6 +344,11 @@ export async function assertTeamSpawnAllowed(cwd: string, env: NodeJS.ProcessEnv
      return;
    }
- 
+
 +  // Supervised OMC owns independent work through durable per-team bindings.
 +  // A preserved failed team is recovery evidence, not a global dispatch lock.
 +  // Check worker nesting above before applying the leader-only policy.
@@ -188,13 +188,13 @@ index e1ecb8d..a220b6e 100644
 -  | 'read-recovery-result';
 +  | 'read-recovery-result'
 +  | 'renew-task-claim';
- 
+
  interface TeamApiEnvelope {
    ok: boolean;
 @@ -181,6 +183,11 @@ async function assertTeamSpawnAllowed(cwd: string, env: NodeJS.ProcessEnv = proc
      return;
    }
- 
+
 +  // Supervised OMC owns independent work through durable per-team bindings.
 +  // A preserved failed team is recovery evidence, not a global dispatch lock.
 +  // Check worker nesting above before applying the leader-only policy.
@@ -210,7 +210,7 @@ index aeb441a..016ef53 100644
 @@ -49,6 +49,27 @@ describe('team api compatibility (task + mailbox legacy formats)', () => {
      await rm(cwd, { recursive: true, force: true });
    });
- 
+
 +  it.each(['code-reviewer', 'executor'])('structured review preserves JSON without exempting implementation delegation (%s)', async role => {
 +    const taskPath = join(getOmcRoot(cwd), 'state', 'team', teamName, 'tasks', 'task-1.json');
 +    await writeFile(taskPath, JSON.stringify({ id: '1', subject: 'Independent review', description: 'Read only', status: 'pending',
@@ -631,7 +631,7 @@ index fa4bad2..6e26eef 100644
 +++ b/src/team/__tests__/mcp-comm.mailbox-notification.test.ts
 @@ -4,13 +4,14 @@ import { join } from 'node:path';
  import { tmpdir } from 'node:os';
- 
+
  import {
 +  flushPendingWorkerMailboxNudge,
    queueBroadcastMailboxMessage,
@@ -746,7 +746,7 @@ index 893bee1..707935e 100644
 +++ b/src/team/__tests__/recovery-reservation-claim.test.ts
 @@ -26,6 +26,33 @@ function deps(tasks: Record<string, TeamTaskV2>, sidecars: Record<string, any> =
  }
- 
+
  describe('recovery reservation claim protocol', () => {
 +  it('releases a consultation before expiry and reclaims with a new generation', async () => {
 +    const tasks = { '1': liveTask() };
@@ -888,7 +888,7 @@ index 2c33901..5462e29 100644
 @@ -1211,6 +1243,41 @@ describe('runtime v2 startup inbox dispatch', () => {
        .rejects.toMatchObject({ code: 'ENOENT' });
    });
- 
+
 +  it('retains supervised startup state and clean worktrees for ledger retirement', async () => {
 +    const originalPair = process.env.OMC_PAIR_ACTIVE;
 +    process.env.OMC_PAIR_ACTIVE = '1';
@@ -924,13 +924,13 @@ index 2c33901..5462e29 100644
 +    }
 +  });
 +
- 
+
    it('uses owner-aware startup allocation when task owners are provided', async () => {
      cwd = await mkdtempFixture('omc-runtime-v2-owner-startup-');
 @@ -1437,7 +1504,7 @@ describe('runtime v2 startup inbox dispatch', () => {
      expect(mocks.deliverStartupInbox).not.toHaveBeenCalled();
    });
- 
+
 -  it('aborts startup without persisting a live worker when launch acknowledgement fails', async () => {
 +  it('retains launch ownership when acknowledgement fails before the provider returns', async () => {
      cwd = await mkdtempFixture('omc-runtime-v2-start-delivery-fail-');
@@ -945,7 +945,7 @@ index 2c33901..5462e29 100644
 +    expect(persisted.workers[0].launch_attempt_id).toBe('attempt-worker-1');
      expect(persisted.workers[0].assigned_tasks).toEqual([]);
    });
- 
+
 +  it('persists ownership before readiness failure and retains it when cleanup is uncertain', async () => {
 +    cwd = await mkdtempFixture('omc-startup-durable-owner-');
 +    // Codex is admitted from durable evidence; an idle, unchanged pane with no
@@ -976,7 +976,7 @@ index 2c33901..5462e29 100644
 +    launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt.mockResolvedValue(false);
      mocks.killOwnedWorkerPane.mockClear();
      const { startTeamV2 } = await import('../runtime-v2.js');
- 
+
 @@ -1574,7 +1661,7 @@ describe('runtime v2 startup inbox dispatch', () => {
        agentTypes: ['claude'],
        tasks: [{ subject: 'Dispatch test', description: 'Reject unverified provider cleanup' }],
@@ -989,7 +989,7 @@ index 2c33901..5462e29 100644
 @@ -1906,7 +1993,8 @@ describe('runtime v2 startup inbox dispatch', () => {
      expect(Date.now() - startedAt).toBe(31_000);
    });
- 
+
 -  it.each(['codex', 'cursor'] as const)(
 +  // Codex startup uses the argv prompt and durable admission (see the codex admission tests).
 +  it.each(['cursor'] as const)(
@@ -999,7 +999,7 @@ index 2c33901..5462e29 100644
 @@ -1983,7 +2071,10 @@ describe('runtime v2 startup inbox dispatch', () => {
      },
    );
- 
+
 -  it.each(['codex', 'cursor'] as const)(
 +  // On Linux the admission provider probe performs real /proc I/O that fake timers
 +  // cannot advance, so this cursor-only harness never settles there. OMC launches
@@ -1022,7 +1022,7 @@ index 2c33901..5462e29 100644
 +          await flushRealIo();
 +        }
 +        expect(settled).toBe(true);
- 
+
          const runtime = await startPromise;
          expect(runtime.config.workers[0]?.assigned_tasks).toEqual([]);
 @@ -2052,9 +2153,12 @@ describe('runtime v2 startup inbox dispatch', () => {
@@ -1033,7 +1033,7 @@ index 2c33901..5462e29 100644
 +    // slower hosts need more wall-clock time than the 30 s default.
 +    120_000,
    );
- 
+
 -  it.each(['codex', 'cursor'] as const)(
 +  it.each(['cursor'] as const)(
      'executes the actual %s recovery owner at the restart before-first-dispatch checkpoint',
@@ -1041,7 +1041,7 @@ index 2c33901..5462e29 100644
        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 @@ -2119,11 +2223,8 @@ describe('runtime v2 startup inbox dispatch', () => {
    );
- 
+
    it.each([
 -    ['codex', 'stale'],
      ['cursor', 'stale'],
@@ -1053,7 +1053,7 @@ index 2c33901..5462e29 100644
      'keeps a committed %s recovery replacement on postcommit %s startup failure',
 @@ -2238,9 +2339,7 @@ describe('runtime v2 startup inbox dispatch', () => {
    );
- 
+
    it.each([
 -    ['codex', 'notified', 'current'],
      ['cursor', 'notified', 'current'],
@@ -1076,20 +1076,20 @@ index 2c33901..5462e29 100644
 @@ -2560,12 +2660,15 @@ describe('runtime v2 startup inbox dispatch', () => {
      expect(requests[0]).toMatchObject({ status: 'notified', last_reason: 'worker_startup_confirmed' });
    });
- 
+
 -  it('fails closed with verified teardown when an engaged Claude pane never publishes evidence', async () => {
 +  it('never kills an engaged live Claude pane that has not published evidence (admitted_active)', async () => {
      cwd = await mkdtempFixture('omc-runtime-v2-claude-engaged-dead-');
      mocks.autoStartupEvidence = false;
      process.env.OMC_TEAM_ENGAGED_PANE_RECHECK_MS = '250';
- 
+
      mocks.retryStartupInboxSubmit.mockImplementation(async () => 'pane_busy');
 +    mocks.observeStartupPane.mockImplementation(async () => ({
 +      liveness: 'alive', capture: 'Working (12s • esc to interrupt)', busy: true, selectorHandled: false,
 +    }));
- 
+
      const { startTeamV2 } = await import('../runtime-v2.js');
- 
+
 @@ -2573,7 +2676,31 @@ describe('runtime v2 startup inbox dispatch', () => {
        teamName: 'dispatch-team',
        workerCount: 1,
@@ -1122,7 +1122,7 @@ index 2c33901..5462e29 100644
 +      tasks: [{ subject: 'Dispatch test', description: 'Idle pane without evidence' }],
        cwd,
      });
- 
+
 @@ -2583,11 +2710,134 @@ describe('runtime v2 startup inbox dispatch', () => {
      expect(mocks.killOwnedWorkerPane).toHaveBeenCalledWith(expect.objectContaining({ paneId: '%2' }));
      expect(launchMocks.retireAndCleanupCurrentWorkerLaunchAttempt).toHaveBeenCalledWith(
@@ -1132,7 +1132,7 @@ index 2c33901..5462e29 100644
        expect.any(Function),
      );
    });
- 
+
 +  describe('codex argv startup and durable admission (N1/N2)', () => {
 +    it('delivers the startup trigger as the final argv prompt and admits on current-attempt evidence', async () => {
 +      cwd = await mkdtempFixture('omc-runtime-v2-codex-argv-');
@@ -1266,7 +1266,7 @@ index fec978f..3b75779 100644
 @@ -85,6 +85,100 @@ describe('shutdownTeamV2 detached worktree cleanup', () => {
      rmSync(repoDir, { recursive: true, force: true });
    });
- 
+
 +  it.each(['valid', 'wrong-receipt', 'wrong-attempt', 'missing-current', 'unknown-pane'])(
 +    'reconciles partial startup config only with verified launch evidence: %s', async mode => {
 +      const teamName = 'shutdown-partial-start';
@@ -1367,7 +1367,7 @@ index fec978f..3b75779 100644
 @@ -239,6 +333,59 @@ describe('shutdownTeamV2 detached worktree cleanup', () => {
      expect(inbox).not.toContain(`Write your ack to: .omc/state/team/${teamName}`);
    });
- 
+
 +  it.each(['dead', 'unknown'])('rechecks %s liveness after provider retirement races pane kill', async after => {
 +    const teamName = 'shutdown-live-pane-team';
 +    const teamRoot = join(repoDir, '.omc', 'state', 'team', teamName);
@@ -1527,7 +1527,7 @@ index 71595f7..96743c4 100644
 +++ b/src/team/__tests__/tmux-session.test.ts
 @@ -705,6 +705,14 @@ describe('shouldAttemptAdaptiveRetry', () => {
  });
- 
+
  describe('pane readiness startup banners', () => {
 +  it('uses the latest Codex model banner after retained loading output', () => {
 +    const stale = '│ model: loading /model to change │\n› Ask Codex to do anything\n';
@@ -1605,18 +1605,18 @@ index a3a5a23..aa67430 100644
 +  });
 +});
 diff --git a/src/team/__tests__/worker-bootstrap.test.ts b/src/team/__tests__/worker-bootstrap.test.ts
-index 49bdec9..390a48b 100644
 --- a/src/team/__tests__/worker-bootstrap.test.ts
 +++ b/src/team/__tests__/worker-bootstrap.test.ts
-@@ -148,12 +148,54 @@ describe('worker-bootstrap', () => {
+@@ -148,11 +148,83 @@
        expect(overlay).toContain('Do NOT run team spawning/orchestration commands');
      });
- 
+
 -    it('tells workers to keep executing after ACK or progress replies', () => {
-+    it('requires correlated leader decisions at Codex consultation boundaries', () => {
-       const overlay = generateWorkerOverlay(baseParams);
+-      const overlay = generateWorkerOverlay(baseParams);
 -      expect(overlay).toContain('ACK/progress messages are not a stop signal');
 -      expect(overlay).toContain('next feasible work');
++    it('requires correlated leader decisions at Codex consultation boundaries', () => {
++      const overlay = generateWorkerOverlay(baseParams);
 +      expect(overlay).not.toContain('Keep going after replies');
 +      expect(overlay).not.toContain('next feasible work');
 +      expect(overlay).toContain('no initial consultation is required');
@@ -1625,7 +1625,7 @@ index 49bdec9..390a48b 100644
 +      expect(overlay).toContain('decision_ack');
 +      expect(overlay).toContain('silence is not authorization');
        expect(overlay).not.toContain('Exit** immediately after transitioning');
-     });
++    });
 +    it('keeps consultation nonterminal and preserves the current claim boundary', () => {
 +      const overlay = generateWorkerOverlay(baseParams);
 +      expect(overlay).toContain('awaiting_leader_decision');
@@ -1652,7 +1652,7 @@ index 49bdec9..390a48b 100644
 +      expect(overlay).toContain('step complete');
 +      expect(overlay).toContain('fixed independent acceptance check');
 +      expect(overlay).toContain('named done-artifact');
-+      expect(overlay).toContain('do not start. Consult first');
++      expect(overlay).toContain('infer a useful observable finish');
 +      expect(overlay).toContain('throttle_checkin');
 +      expect(overlay).toContain('It is not optional');
 +      expect(generateWorkerOverlay({ ...baseParams, agentType: 'gemini' })).not.toContain('Two-strike cap');
@@ -1663,9 +1663,38 @@ index 49bdec9..390a48b 100644
 +      expect(overlay).toContain('Keep going after replies');
 +      expect(overlay).not.toContain('Supervised Collaboration');
 +    });
- 
++
++    it('replaces generic SWE role policy only for runtime-owned supervised OMC roles', () => {
++      const old = process.env.OMC_PAIR_ACTIVE;
++      const generic = 'You are not responsible for architecture. Prefer the smallest viable change. Run full verification suite.';
++      try {
++        process.env.OMC_PAIR_ACTIVE = '1';
++        const overlay = generateWorkerOverlay({ ...baseParams, workerRole: 'executor', bootstrapInstructions: generic });
++        expect(overlay).toContain('senior collaborator responsible for the feature');
++        expect(overlay).toContain('competing working alternatives');
++        expect(overlay).not.toContain(generic);
++        expect(overlay).toContain('fixed independent acceptance check');
++        const review = generateWorkerOverlay({ ...baseParams, workerRole: 'code-reviewer', bootstrapInstructions: 'Inspect every SOLID violation and code smell.' });
++        expect(review).toContain('## OMC independent review responsibility');
++        expect(review).toContain('Make no source edits');
++        expect(review).toContain('your verdict covers only the inspected commit');
++        expect(review).not.toContain('Inspect every SOLID violation');
++        expect(review).not.toContain('## OMC implementation responsibility');
++        const ordinary = generateWorkerOverlay({ ...baseParams, bootstrapInstructions: generic });
++        expect(ordinary).toContain(generic);
++        expect(overlay).toContain('Complete or fail only through the durable step protocol');
++        expect(overlay).not.toContain('`omc team api transition-task-status');
++        expect(overlay).not.toContain('make one short diagnostic attempt');
++        delete process.env.OMC_PAIR_ACTIVE;
++        const legacy = generateWorkerOverlay({ ...baseParams, workerRole: 'executor', bootstrapInstructions: generic });
++        expect(legacy).toContain(generic);
++      } finally {
++        if (old === undefined) delete process.env.OMC_PAIR_ACTIVE;
++        else process.env.OMC_PAIR_ACTIVE = old;
++      }
+     });
+
      it('injects agent-type-specific guidance section', () => {
-       const geminiOverlay = generateWorkerOverlay({ ...baseParams, agentType: 'gemini' });
 diff --git a/src/team/api-interop.ts b/src/team/api-interop.ts
 index c1fc98c..9ac9eb9 100644
 --- a/src/team/api-interop.ts
@@ -1691,7 +1720,7 @@ index c1fc98c..9ac9eb9 100644
  } from './team-ops.js';
  import {
 @@ -70,7 +74,8 @@ import type { RecoverDeadWorkerV2Result, TeamTaskDelegationPlan } from './types.
- 
+
  const TEAM_UPDATE_TASK_MUTABLE_FIELDS = new Set(['subject', 'description', 'blocked_by', 'requires_code_change', 'delegation']);
  const TEAM_UPDATE_TASK_REQUEST_FIELDS = new Set(['team_name', 'task_id', 'workingDirectory', ...TEAM_UPDATE_TASK_MUTABLE_FIELDS]);
 -const RECOVER_WORKER_REQUEST_FIELDS = new Set(['team_name', 'worker', 'request_id', 'timeout_ms']);
@@ -1706,12 +1735,12 @@ index c1fc98c..9ac9eb9 100644
    'read-recovery-result',
 +  'renew-task-claim',
  ] as const;
- 
+
  export type TeamApiOperation = typeof TEAM_API_OPERATIONS[number];
 @@ -629,6 +635,23 @@ async function syncMailboxDispatchDelivered(
    ).catch(logDispatchSyncFailure);
  }
- 
+
 +async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
 +  await mkdir(dirname(path), { recursive: true });
 +  const temporary = `${path}.tmp.${process.pid}.${Date.now()}`;
@@ -1809,7 +1838,7 @@ index 0bcff5c..079b3fe 100644
 +  one_team_per_leader_session: false,
    cleanup_requires_all_workers_inactive: true,
  };
- 
+
 diff --git a/src/team/mcp-comm.ts b/src/team/mcp-comm.ts
 index a36de6a..3c4ae62 100644
 --- a/src/team/mcp-comm.ts
@@ -1827,9 +1856,9 @@ index a36de6a..3c4ae62 100644
  import { withProcessIdentityFileLock } from './process-identity-lock.js';
  import { createSwallowedErrorLogger } from '../lib/swallowed-error.js';
 +import { isWorkerStartupAdmissionPending } from './startup-admission.js';
- 
+
  // ── Types ──────────────────────────────────────────────────────────────────
- 
+
 @@ -104,6 +106,8 @@ export interface MailboxNotificationAttemptDependencies {
    markDispatch: (teamName: string, requestId: string, cwd: string) => Promise<TeamDispatchRequest | null>;
    patchPendingReason: (teamName: string, requestId: string, reason: string, cwd: string) => Promise<{ kind: string }>;
@@ -1837,7 +1866,7 @@ index a36de6a..3c4ae62 100644
 +  /** True while the recipient worker's current launch attempt awaits admission. */
 +  startupAdmissionPending: (teamName: string, workerName: string, cwd: string) => boolean;
  }
- 
+
  type MailboxTombstone =
 @@ -191,6 +195,7 @@ function defaultMailboxNotificationDependencies(): MailboxNotificationAttemptDep
      markDispatch: (teamName, requestId, cwd) => markDispatchRequestNotified(teamName, requestId, {}, cwd),
@@ -1846,10 +1875,10 @@ index a36de6a..3c4ae62 100644
 +    startupAdmissionPending: isWorkerStartupAdmissionPending,
    };
  }
- 
+
 @@ -340,6 +345,12 @@ export async function runMailboxNotificationAttempt(
    }
- 
+
    const deps = mergeMailboxNotificationDependencies(overrides);
 +  // One injector during startup: never type into a worker pane whose current
 +  // launch attempt is not admitted. The message stays durable (notified=false)
@@ -1859,11 +1888,11 @@ index a36de6a..3c4ae62 100644
 +  }
    const lockPath = absPath(params.cwd, TeamPaths.mailboxNotificationLock(params.teamName, params.requestId));
    const key = canonicalNotificationLockIdentity(lockPath);
- 
+
 @@ -771,6 +782,41 @@ export async function queueBroadcastMailboxMessage(params: QueueBroadcastParams)
    return outcomes;
  }
- 
+
 +/**
 + * After a worker's launch attempt is admitted, send exactly one nudge for
 + * its pending unnotified mailbox messages (newest pending request). The
@@ -1908,7 +1937,7 @@ index 73d87b2..a27e620 100644
 +++ b/src/team/monitor.ts
 @@ -19,6 +19,8 @@ import type { RoleAssignment } from '../shared/types.js';
  import { WORKER_NAME_SAFE_PATTERN } from './contracts.js';
- 
+
  import { TeamPaths, absPath } from './state-paths.js';
 +import { archiveTeamEvidence } from './team-evidence-archive.js';
 +import { pairCleanupRequired } from '../utils/omc-cli-rendering.js';
@@ -1926,12 +1955,11 @@ index 73d87b2..a27e620 100644
      return true;
    } catch {
 diff --git a/src/team/runtime-v2.ts b/src/team/runtime-v2.ts
-index 1213ac5..66f6517 100644
 --- a/src/team/runtime-v2.ts
 +++ b/src/team/runtime-v2.ts
 @@ -17,9 +17,9 @@
   */
- 
+
  import { tmuxExecAsync } from '../cli/tmux-utils.js';
 -import { join, resolve } from 'path';
 +import { dirname, join, resolve } from 'path';
@@ -1941,7 +1969,7 @@ index 1213ac5..66f6517 100644
  import { performance } from 'perf_hooks';
  import { TeamPaths, absPath, teamStateRoot } from './state-paths.js';
  import { getOmcRoot } from '../lib/worktree-paths.js';
-@@ -89,6 +89,10 @@ import {
+@@ -89,6 +89,10 @@
    getWorkerLiveness,
    captureTeamPane,
    splitTeamWorkerPaneWithEvidence,
@@ -1952,7 +1980,7 @@ index 1213ac5..66f6517 100644
    workerPaneBelongsToProviderTarget,
    type StartupPaneContext,
    type StartupPaneActivity,
-@@ -108,7 +112,7 @@ import {
+@@ -108,7 +112,7 @@
    renderRecoveryContinuationInstruction,
    renderCursorWorkerGuidance,
  } from './worker-bootstrap.js';
@@ -1961,7 +1989,7 @@ index 1213ac5..66f6517 100644
  import {
    cleanupTeamWorktrees,
    inspectTeamWorktreeCleanupSafety,
-@@ -117,7 +121,8 @@ import {
+@@ -117,7 +121,8 @@
    normalizeTeamWorktreeMode,
    type TeamWorktreeMode,
  } from './git-worktree.js';
@@ -1971,7 +1999,7 @@ index 1213ac5..66f6517 100644
  import { createSwallowedErrorLogger } from '../lib/swallowed-error.js';
  import type { CanonicalTeamRole, PluginConfig, RoleAssignment, TeamRoleAssignmentSpec } from '../shared/types.js';
  import { CANONICAL_TEAM_ROLES } from '../shared/types.js';
-@@ -172,8 +177,18 @@ import {
+@@ -172,8 +177,18 @@
    loadWorkerLaunchAttempt,
    retireAndCleanupCurrentWorkerLaunchAttempt,
    withWorkerLaunchAttemptFence,
@@ -1987,19 +2015,19 @@ index 1213ac5..66f6517 100644
 +  type ProviderState,
 +  type StartupAdmissionRecord,
 +} from './startup-admission.js';
- 
+
  export interface RecoverDeadWorkerV2Options {
    workerName: string;
-@@ -532,7 +547,7 @@ export interface ShutdownOptionsV2 {
- 
+@@ -532,7 +547,7 @@
+
  export type ShutdownTeamV2Result =
    | { outcome: 'cleaned' }
 -  | { outcome: 'preserved'; reason: 'config_missing_cleanup_evidence' | 'provider_cleanup_unverified' | 'worker_panes_alive' | 'worker_pane_liveness_unknown' | 'worktrees_preserved'; workers: string[] }
 +  | { outcome: 'preserved'; reason: 'config_missing_cleanup_evidence' | 'provider_cleanup_unverified' | 'worker_panes_alive' | 'worker_pane_liveness_unknown' | 'worktrees_preserved' | 'step_recovery_required'; workers: string[] }
    | { outcome: 'failed'; reason: 'tmux_cleanup_failed' | 'worktree_cleanup_failed' | 'state_cleanup_failed'; detail: string };
- 
+
  interface ShutdownGateCounts {
-@@ -721,7 +736,7 @@ export interface StartTeamV2Config {
+@@ -721,7 +736,7 @@
   * Build the initial task instruction for v2 workers.
   * Workers use `omc team api` CLI commands for all lifecycle transitions.
   */
@@ -2008,7 +2036,7 @@ index 1213ac5..66f6517 100644
    teamName: string,
    workerName: string,
    task: { subject: string; description: string },
-@@ -729,6 +744,21 @@ function buildV2TaskInstruction(
+@@ -729,6 +744,21 @@
    agentType: CliAgentType,
    cliOutputContract?: string,
  ): string {
@@ -2030,7 +2058,7 @@ index 1213ac5..66f6517 100644
    const claimTaskCommand = formatOmcCliInvocation(
      `team api claim-task --input '${JSON.stringify({ team_name: teamName, task_id: taskId, worker: workerName })}' --json`,
      {},
-@@ -793,6 +823,7 @@ interface SpawnV2WorkerOptions {
+@@ -793,6 +823,7 @@
    workerIndex: number;
    agentType: CliAgentType;
    launchDescriptor: WorkerLaunchDescriptor;
@@ -2038,7 +2066,7 @@ index 1213ac5..66f6517 100644
    task: { subject: string; description: string };
    taskId: string;
    cwd: string;
-@@ -884,6 +915,23 @@ async function hasCurrentWorkerStartupEvidence(
+@@ -884,6 +915,23 @@
    baseline: WorkerStartupBaseline,
    launchAttemptId: string,
  ): Promise<boolean> {
@@ -2062,7 +2090,7 @@ index 1213ac5..66f6517 100644
    const [task, status] = await Promise.all([
      readWorkerStartupTask(teamName, taskId, cwd),
      readWorkerStatus(teamName, workerName, cwd),
-@@ -897,7 +945,89 @@ async function hasCurrentWorkerStartupEvidence(
+@@ -897,7 +945,89 @@
      && ['working', 'blocked', 'done', 'failed'].includes(status.state)
      && status.launch_attempt_id === launchAttemptId
      && workerStatusStartupFingerprint(status) !== baseline.statusFingerprint;
@@ -2153,7 +2181,7 @@ index 1213ac5..66f6517 100644
  }
  export interface WorkerStartupEvidencePolicy {
    initialBudgetMs: number;
-@@ -1081,17 +1211,20 @@ async function applyRequiredLayoutBeforeOwnedLaunch(
+@@ -1081,17 +1211,20 @@
   * Writes CLI API inbox (no done.json), waits for ready, sends inbox path.
   */
  async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerResult> {
@@ -2181,7 +2209,7 @@ index 1213ac5..66f6517 100644
    const ownershipResult = proveWorkerPaneOwnership(split, {
      providerTarget: opts.sessionName,
      leaderPaneId: opts.leaderPaneId,
-@@ -1107,10 +1240,13 @@ async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerR
+@@ -1107,10 +1240,13 @@
    })) throw new Error(`worker_pane_membership_unverified:${ownershipResult.ownership.paneId}`);
    const ownership = ownershipResult.ownership;
    const paneId = ownership.paneId;
@@ -2193,22 +2221,23 @@ index 1213ac5..66f6517 100644
 +  // Codex receives its startup trigger as the final argv prompt: one injector,
 +  // no readiness recognition, nothing typed into the pane during startup.
 +  const argvStartupPrompt = opts.agentType === 'codex';
- 
+
    const injectContract = shouldInjectContract(opts.role ?? null, opts.agentType);
    const outputFile = injectContract && opts.role
-@@ -1134,7 +1270,11 @@ async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerR
+@@ -1134,7 +1270,11 @@
      await composeInitialInbox(
        opts.teamName, opts.workerName, instruction, opts.cwd, cliOutputContract,
      );
+-  }
 +  } else if (argvStartupPrompt) {
 +    // The provider reads the inbox named by its argv prompt as soon as it starts.
 +    await writeWorkerInbox(opts.teamName, opts.workerName, instruction, opts.cwd);
-   }
++  }
 +  const triggerBase = generateTriggerMessage(opts.teamName, opts.workerName, instructionStateRoot);
- 
+
    const envVars = {
      ...getModelWorkerEnv(opts.teamName, opts.workerName, opts.agentType),
-@@ -1171,14 +1311,21 @@ async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerR
+@@ -1171,14 +1311,21 @@
      launchBootstrapPath: resolveRuntimeCliPath(),
      launchStateCwd: opts.cwd,
      launchContext: { kind: 'initial' },
@@ -2232,7 +2261,7 @@ index 1213ac5..66f6517 100644
    const cleanupStartedLaunch = async (reason: string): Promise<void> => {
      const cleaned = await retireAndCleanupCurrentWorkerLaunchAttempt(startupContext.attempt, reason, async () => {
        try {
-@@ -1232,6 +1379,10 @@ async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerR
+@@ -1232,6 +1379,10 @@
            ? { ok: true, transport: 'prompt_stdin' as const, reason: 'prompt_mode_worker_confirmed' }
            : { ok: false, transport: 'prompt_stdin' as const, reason: `${opts.agentType}_startup_evidence_missing` };
        }
@@ -2240,10 +2269,10 @@ index 1213ac5..66f6517 100644
 +        // Already delivered as argv; admission below decides from evidence.
 +        return { ok: true, transport: 'prompt_stdin' as const, reason: 'codex_argv_startup_prompt' };
 +      }
- 
+
        const attempted = await deliverStartupInbox(startupContext, triggerMessage, { attemptAlreadyFenced: true });
        if (!attempted.ok) {
-@@ -1257,7 +1408,11 @@ async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerR
+@@ -1257,7 +1408,11 @@
    const dispatchOutcome = fencedDispatch.ok
      ? fencedDispatch.value
      : { ok: false as const, reason: 'worker_launch_attempt_superseded' };
@@ -2256,10 +2285,11 @@ index 1213ac5..66f6517 100644
      await cleanupStartedLaunch('startup_dispatch_failed');
      return {
        paneId,
-@@ -1266,6 +1421,27 @@ async function spawnV2Worker(opts: SpawnV2WorkerOptions): Promise<SpawnV2WorkerR
+@@ -1265,6 +1420,27 @@
+       startupFailureReason: dispatchOutcome.reason,
        launchAttemptId: startupContext.attempt.attempt_id,
      };
-   }
++  }
 +  if (!usePromptMode) {
 +    const admission = await admitWorkerStartupAttempt({
 +      teamName: opts.teamName,
@@ -2280,11 +2310,10 @@ index 1213ac5..66f6517 100644
 +        launchAttemptId: startupContext.attempt.attempt_id,
 +      };
 +    }
-+  }
- 
+   }
+
    return {
-     paneId,
-@@ -1435,10 +1611,21 @@ async function buildRecoveryPaneContext(
+@@ -1435,10 +1611,21 @@
    const promptMode = isPromptModeAgent(agentType);
    const providerEnv = {
      ...getModelWorkerEnv(input.teamName, sagaInput.workerName, agentType),
@@ -2306,7 +2335,7 @@ index 1213ac5..66f6517 100644
    const gate: RecoveryActivationGate = {
      recoveryId: sagaInput.recoveryId, workerName: sagaInput.workerName,
      replacementGeneration: sagaInput.replacementGeneration, paneAttemptId,
-@@ -1446,6 +1633,7 @@ async function buildRecoveryPaneContext(
+@@ -1446,6 +1633,7 @@
      activatePath: absPath(input.cwd, TeamPaths.recoveryActivate(input.teamName, sagaInput.recoveryId, paneAttemptId)),
      runPath: absPath(input.cwd, TeamPaths.recoveryRun(input.teamName, sagaInput.recoveryId, paneAttemptId)),
      providerArgv: [descriptor.binary, ...descriptor.args], cwd: workerCwd, env: providerEnv, timeoutMs: 300_000,
@@ -2314,7 +2343,7 @@ index 1213ac5..66f6517 100644
    };
    let startupContext: StartupPaneContext | undefined;
    if (worker.launch_attempt_id) {
-@@ -2636,16 +2824,21 @@ export async function executeRecoverDeadWorkerV2Owner(
+@@ -2636,16 +2824,21 @@
            if (!candidate.pane_id || candidate.name === sagaInput.workerName) continue;
            if (await getWorkerPaneLiveness(candidate.pane_id) === 'alive') livePaneIds.push(candidate.pane_id);
          }
@@ -2341,7 +2370,7 @@ index 1213ac5..66f6517 100644
          const ownershipResult = proveWorkerPaneOwnership(split, {
            providerTarget: owner.config.tmux_session!,
            leaderPaneId,
-@@ -2675,7 +2868,7 @@ export async function executeRecoverDeadWorkerV2Owner(
+@@ -2675,7 +2868,7 @@
            );
            return { ok: false, error: 'worker_activation_failed' };
          }
@@ -2350,7 +2379,7 @@ index 1213ac5..66f6517 100644
            try {
              await applyRequiredLayoutBeforeOwnedLaunch(
                owner.config.tmux_session!,
-@@ -2722,6 +2915,11 @@ export async function executeRecoverDeadWorkerV2Owner(
+@@ -2722,6 +2915,11 @@
                replacement_generation: sagaInput.replacementGeneration,
                pane_attempt_id: paneAttemptId,
              },
@@ -2362,7 +2391,7 @@ index 1213ac5..66f6517 100644
            });
            const ready = await waitForRecoveryGateRecord(pending.gate.readyPath, {
              recovery_id: sagaInput.recoveryId,
-@@ -2854,6 +3052,7 @@ export async function executeRecoverDeadWorkerV2Owner(
+@@ -2854,6 +3052,7 @@
          }
          const startupContext = pending.startupContext;
          const startupAttemptId = startupContext.attempt.attempt_id;
@@ -2370,7 +2399,7 @@ index 1213ac5..66f6517 100644
          const primaryTaskId = continuations[0]?.taskId;
          const startupBaseline = primaryTaskId
            ? await captureWorkerStartupBaseline(input.teamName, sagaInput.workerName, primaryTaskId, input.cwd)
-@@ -2994,6 +3193,10 @@ export async function executeRecoverDeadWorkerV2Owner(
+@@ -2994,6 +3193,10 @@
              fallbackAllowed: DEFAULT_TEAM_TRANSPORT_POLICY.dispatch_mode === 'hook_preferred_with_fallback',
              inboxCorrelationKey: `recovery:${sagaInput.recoveryId}:${startupContext.attempt.attempt_id}`,
              notify: async (_target, triggerMessage) => {
@@ -2381,7 +2410,7 @@ index 1213ac5..66f6517 100644
                  const attempted = await deliverStartupInbox(startupContext, triggerMessage, { attemptAlreadyFenced: true });
                if (!attempted.ok) {
                  return { ok: false, transport: 'tmux_send_keys' as const, reason: `worker_notify_failed:${attempted.reason}` };
-@@ -3015,6 +3218,19 @@ export async function executeRecoverDeadWorkerV2Owner(
+@@ -3015,6 +3218,19 @@
          });
          if (!effects.ok) throw new Error('worker_activation_failed');
          if (!effects.value.ok) throw new Error(effects.value.error);
@@ -2401,21 +2430,21 @@ index 1213ac5..66f6517 100644
          pendingRecoveryPanes.delete(sagaInput.recoveryId);
        },
        killAttemptPane: async paneAttemptId => {
-@@ -3065,6 +3281,13 @@ async function rollbackUnpersistedNativeWorktreeStartup(teamName: string, cwd: s
+@@ -3064,6 +3280,13 @@
+       ...extra,
      }, null, 2), 'utf-8');
    };
- 
++
 +  // B must retire its durable binding using native task and provider proof.
 +  // Keep even clean worktrees: the ledger checkpoints them before retry.
 +  if (process.env.OMC_PAIR_ACTIVE === '1') {
 +    await writeFailureMarker({ retained_for_step_recovery: true });
 +    return true;
 +  }
-+
+
    if (!safety.hasEvidence) {
      try {
-       await writeFailureMarker();
-@@ -3223,6 +3446,20 @@ export async function startTeamV2(config: StartTeamV2Config): Promise<TeamRuntim
+@@ -3223,6 +3446,20 @@
    const sanitized = sanitizeTeamName(config.teamName);
    const leaderCwd = resolve(config.cwd);
    validateTeamName(sanitized);
@@ -2433,10 +2462,10 @@ index 1213ac5..66f6517 100644
 +      throw new Error(`OMC dispatch budget denied: ${error instanceof Error ? error.message : String(error)}`);
 +    }
 +  }
- 
+
    // Resolve routing snapshot ONCE at team creation. The snapshot is immutable
    // for the team's lifetime (stickiness per plan AC-10): spawn/scaleUp/restart
-@@ -3352,6 +3589,9 @@ export async function startTeamV2(config: StartTeamV2Config): Promise<TeamRuntim
+@@ -3352,6 +3589,9 @@
    // Write task files
    for (let i = 0; i < config.tasks.length; i++) {
      const taskId = String(i + 1);
@@ -2446,7 +2475,7 @@ index 1213ac5..66f6517 100644
      const taskFilePath = absPath(leaderCwd, TeamPaths.taskFile(sanitized, taskId));
      await mkdir(join(taskFilePath, '..'), { recursive: true });
      await writeFile(taskFilePath, JSON.stringify({
-@@ -3361,7 +3601,7 @@ export async function startTeamV2(config: StartTeamV2Config): Promise<TeamRuntim
+@@ -3361,7 +3601,7 @@
        status: 'pending',
        owner: null,
        result: null,
@@ -2455,7 +2484,15 @@ index 1213ac5..66f6517 100644
        ...(config.tasks[i].delegation ? { delegation: config.tasks[i].delegation } : {}),
        created_at: new Date().toISOString(),
      }, null, 2), 'utf-8');
-@@ -3607,6 +3847,16 @@ export async function startTeamV2(config: StartTeamV2Config): Promise<TeamRuntim
+@@ -3424,6 +3664,7 @@
+       await ensureWorkerStateDir(sanitized, wName, leaderCwd);
+       const overlayPath = await writeWorkerOverlay({
+         teamName: sanitized, workerName: wName, agentType: prepared.agentType,
++        workerRole: prepared.role,
+         tasks: config.tasks.map((t, idx) => ({
+           id: String(idx + 1), subject: t.subject, description: t.description,
+         })),
+@@ -3607,6 +3848,16 @@
        workerIndex,
        agentType: prepared.agentType,
        launchDescriptor: prepared.descriptor,
@@ -2472,8 +2509,8 @@ index 1213ac5..66f6517 100644
        task,
        taskId,
        cwd: leaderCwd,
-@@ -3619,11 +3869,10 @@ export async function startTeamV2(config: StartTeamV2Config): Promise<TeamRuntim
- 
+@@ -3619,11 +3870,10 @@
+
      if (workerLaunch.paneId) {
        if (workerLaunch.startupAssigned) workerPaneIds.push(workerLaunch.paneId);
 -      launchedWorkers.push({
@@ -2488,7 +2525,7 @@ index 1213ac5..66f6517 100644
        {
          workerInfo.pane_id = workerLaunch.paneId;
          workerInfo.assigned_tasks = workerLaunch.startupAssigned ? [taskId] : [];
-@@ -4743,11 +4992,26 @@ export async function shutdownTeamV2(
+@@ -4743,11 +4993,26 @@
    const providerCleanupFailures: string[] = [];
    const paneCleanupAlive: string[] = [];
    const paneCleanupUnknown: string[] = [];
@@ -2498,6 +2535,7 @@ index 1213ac5..66f6517 100644
      if (!worker.pane_id) {
 -      providerCleanupFailures.push(worker.name);
 -      continue;
+-    }
 +      // A pre-repair startup may have failed before config acquired the pane.
 +      // Use the fenced current launch record, never guess from pane numbers,
 +      // timestamps, process disappearance or another worker's receipt.
@@ -2513,12 +2551,12 @@ index 1213ac5..66f6517 100644
 +        continue;
 +      }
 +      worker = { ...worker, pane_id: current.pane_id, launch_attempt_id: current.attempt_id };
-     }
++    }
 +    if (!worker.pane_id) { providerCleanupFailures.push(worker.name); continue; }
      // Legacy v2 workers may have pane_id but no launch_attempt_id.
      // Attempt ownership-safe pane cleanup without provider termination.
      if (!worker.launch_attempt_id) {
-@@ -4823,6 +5087,9 @@ export async function shutdownTeamV2(
+@@ -4823,6 +5088,9 @@
          else paneCleanupUnknown.push(worker.name);
          return false;
        } catch {
@@ -2528,9 +2566,9 @@ index 1213ac5..66f6517 100644
          paneCleanupUnknown.push(worker.name);
          return false;
        }
-@@ -4923,6 +5190,18 @@ export async function shutdownTeamV2(
+@@ -4923,6 +5191,18 @@
    await finalizeAutoMerge();
- 
+
    await commitStoppedFence();
 +  try {
 +    if (pairCleanupRequired(sanitized, cwd)) {
@@ -2771,7 +2809,7 @@ index bb41d0c..b3739f0 100644
 @@ -97,6 +97,17 @@ export const TeamPaths = {
    workerLaunchTransportCleanupComplete: (teamName: string, workerName: string, attemptId: string) =>
      `.omc/state/team/${teamName}/workers/${workerName}/launch-attempts/${attemptId}/transport-cleanup-complete.json`,
- 
+
 +  workerLaunchAdmission: (teamName: string, workerName: string, attemptId: string) =>
 +    `.omc/state/team/${teamName}/workers/${workerName}/launch-attempts/${attemptId}/admission.json`,
 +
@@ -2785,14 +2823,14 @@ index bb41d0c..b3739f0 100644
 +
    workerLaunchDecision: (teamName: string, workerName: string, attemptId: string) =>
      `.omc/state/team/${teamName}/workers/${workerName}/launch-attempts/${attemptId}/decision.json`,
- 
+
 diff --git a/src/team/state/tasks.ts b/src/team/state/tasks.ts
 index 3afc09c..8ea673b 100644
 --- a/src/team/state/tasks.ts
 +++ b/src/team/state/tasks.ts
 @@ -133,6 +133,21 @@ function extractDelegationComplianceEvidence(
    }
- 
+
    if (plan.skip_allowed_reason_required === true) {
 +    // A read-only reviewer must preserve its exact JSON verdict for approval.
 +    // Recognize that protocol without appending prose to the structured result.
@@ -2815,7 +2853,7 @@ index 3afc09c..8ea673b 100644
 @@ -287,6 +302,49 @@ export async function releaseTaskClaim(
    return lock.value;
  }
- 
+
 +export const TASK_CLAIM_LEASE_MS = 15 * 60 * 1000;
 +
 +export type RenewTaskClaimResult =
@@ -2936,7 +2974,7 @@ index 20a8c33..fc70564 100644
 +++ b/src/team/team-ops.ts
 @@ -15,6 +15,8 @@ import { appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
  import { dirname, join } from 'node:path';
- 
+
  import { TeamPaths, absPath } from './state-paths.js';
 +import { archiveTeamEvidence } from './team-evidence-archive.js';
 +import { pairCleanupRequired } from '../utils/omc-cli-rendering.js';
@@ -2956,7 +2994,7 @@ index 20a8c33..fc70564 100644
 @@ -299,7 +303,11 @@ export async function teamReadManifest(teamName: string, cwd: string): Promise<T
    return manifest ? normalizeTeamManifest(manifest) : null;
  }
- 
+
 +export { archiveTeamEvidence };
 +
  export async function teamCleanup(teamName: string, cwd: string): Promise<void> {
@@ -2964,11 +3002,11 @@ index 20a8c33..fc70564 100644
 +  await archiveTeamEvidence(teamName, cwd);
    await rm(teamDir(teamName, cwd), { recursive: true, force: true });
  }
- 
+
 @@ -574,6 +582,28 @@ export async function teamReleaseTaskClaim(
    });
  }
- 
+
 +export async function teamRenewTaskClaim(
 +  teamName: string,
 +  taskId: string,
@@ -2999,7 +3037,7 @@ index f13be26..10b6367 100644
 --- a/src/team/tmux-session.ts
 +++ b/src/team/tmux-session.ts
 @@ -9,7 +9,7 @@
- 
+
  import { existsSync } from 'fs';
  import { createHash } from 'crypto';
 -import { execFile } from 'child_process';
@@ -3048,12 +3086,12 @@ index f13be26..10b6367 100644
 +   */
 +  launchPromptFor?: (attempt: WorkerLaunchAttempt) => string;
  }
- 
+
  /** Shells known to support the `-lc 'exec "$@"'` invocation pattern. */
 @@ -1146,6 +1169,114 @@ export async function splitTeamWorkerPaneWithEvidence(
    }
  }
- 
+
 +/** Window option naming the team target that owns an overflow worker window. */
 +export const WORKER_WINDOW_TARGET_OPTION = '@omc_worker_target';
 +const DEFAULT_WORKER_MIN_PANE_ROWS = 24;
@@ -3179,7 +3217,7 @@ index f13be26..10b6367 100644
 @@ -1495,6 +1630,21 @@ export async function spawnWorkerInPane(
    }
  }
- 
+
 +/**
 + * Supervisor environment every worker provider inherits, on initial launch and
 + * on recovery: the pair session markers, the session journal (A1) and
@@ -3241,7 +3279,7 @@ index f13be26..10b6367 100644
 @@ -1942,6 +2106,60 @@ export async function probeStartupPaneActivity(
    return paneHasActiveTask(observation.captured, context.provider) ? 'busy' : 'idle';
  }
- 
+
 +export interface StartupPaneObservation {
 +  liveness: WorkerPaneLiveness;
 +  /** Pane text, or null when it could not be captured. */
@@ -3311,7 +3349,7 @@ index f94e7e4..41bfe92 100644
 +  renewed_at?: string;
 +  renewal_count?: number;
  }
- 
+
  /** Base team task matching OMX shape */
 diff --git a/src/team/verification-receipts.ts b/src/team/verification-receipts.ts
 index 9810e06..7dad97b 100644
@@ -3336,7 +3374,7 @@ index 9810e06..7dad97b 100644
    reviewerWorkerName: identifier,
    reviewTaskId: taskIdSchema,
 @@ -42,6 +45,7 @@ const integrateSchema = scopeSchema.extend({ expectedReceiptDigest: digestSchema
- 
+
  export interface VerificationCheckInput { id: string; argv: string[]; timeoutMs?: number }
  export interface VerifyTaskEvidenceInput {
 +  integrationTarget?: { cwd: string; branch: string; expectedHead: string };
@@ -3369,7 +3407,7 @@ index 9810e06..7dad97b 100644
  export type TaskVerificationReceipt = z.infer<typeof receiptSchema>;
 @@ -171,13 +178,16 @@ function workerIdentity(teamCreatedAt: string, worker: WorkerInfo): TaskVerifica
  }
- 
+
  function binding(cwd: string, teamName: string, taskId: string, workerName?: string, requireWorktree = true): Binding {
 -  const leaderRoot = realpathSync(gitValue(realpathSync(cwd), ['rev-parse', '--show-toplevel']));
 -  const stateRoot = teamStateRoot(leaderRoot, teamName);
@@ -3410,7 +3448,7 @@ index 9810e06..7dad97b 100644
 @@ -241,6 +261,27 @@ function requireClean(cwd: string, managedAgentsSha256: string | null = null, ow
    }
  }
- 
+
 +function targetFor(cwd: string, supplied?: z.infer<typeof integrationTargetSchema>): z.infer<typeof integrationTargetSchema> {
 +  let branch: string;
 +  try { branch = gitValue(cwd, ['symbolic-ref', '--quiet', 'HEAD']); }
@@ -3594,7 +3632,7 @@ index d8bbad9..d4d6969 100644
 +    return null;
 +  }
  }
- 
+
  export type RecoveryActivationGateResult =
 @@ -91,6 +151,13 @@ export async function runWorkerActivationGate(gate: RecoveryActivationGate): Pro
    // This marker proves the pane is gated and can be safely adopted by the owner.
@@ -3620,10 +3658,18 @@ index d8bbad9..d4d6969 100644
      });
      const child = spawn(invocation.command, invocation.args, {
 diff --git a/src/team/worker-bootstrap.ts b/src/team/worker-bootstrap.ts
-index c7d7aab..d16dfe8 100644
 --- a/src/team/worker-bootstrap.ts
 +++ b/src/team/worker-bootstrap.ts
-@@ -102,6 +102,9 @@ export function renderRecoveryContinuationInstruction(instruction: RecoveryConti
+@@ -13,6 +13,8 @@
+   agentType: CliAgentType;
+   tasks: Array<{ id: string; subject: string; description: string; }>;
+   bootstrapInstructions?: string;
++  /** Runtime-owned role; task text cannot select the supervised executor policy. */
++  workerRole?: string;
+   /** Whether the runtime assigned this worker a reviewer-style verdict role. */
+   reviewerRole?: boolean;
+   cwd: string;
+@@ -102,6 +104,9 @@
      'Resume only from this owner-provided safe boundary; do not claim the task again or alter its lifecycle ownership.',
      `Checkpoint payload: \`${JSON.stringify(instruction.resumePayload)}\``,
      `Before a risky boundary and before yielding, publish the next authenticated checkpoint: \`${checkpoint}\`.`,
@@ -3632,25 +3678,52 @@ index c7d7aab..d16dfe8 100644
 +    ] : []),
    ].join('\n');
  }
- 
-@@ -133,7 +136,7 @@ function agentTypeGuidance(agentType: CliAgentType, reviewerRole = false): strin
+
+@@ -133,8 +138,13 @@
        return [
          '### Agent-Type Guidance (codex)',
          `- Prefer short, explicit \`${teamApiCommand} ... --json\` commands and parse outputs before next step.`,
 -        '- If a command fails, report the exact stderr to leader-fixed before retrying.',
-+        '- For an unexpected command failure, make one short diagnostic attempt, then consult the leader before choosing another repair approach. Include concrete stderr with secrets redacted.',
-         `- You MUST run \`${claimTaskCommand}\` before starting work and \`${transitionTaskStatusCommand}\` when done.`,
+-        `- You MUST run \`${claimTaskCommand}\` before starting work and \`${transitionTaskStatusCommand}\` when done.`,
++        ...(process.env.OMC_PAIR_ACTIVE === '1' ? [
++          '- Read raw stderr and correct clear command, input or environment faults within owned scope. Consult for a material contradiction, missing authority, shared-resource conflict, required scope change or experiments yielding no new evidence. Include concrete stderr with secrets redacted.',
++          '- Use the supplied durable step claim/request/ack/complete/fail commands for lifecycle; native task examples do not authorize direct claim or transition calls.',
++        ] : [
++          '- For an unexpected command failure, make one short diagnostic attempt, then consult the leader before choosing another repair approach. Include concrete stderr with secrets redacted.',
++          `- You MUST run \`${claimTaskCommand}\` before starting work and \`${transitionTaskStatusCommand}\` when done.`,
++        ]),
        ].join('\n');
      case 'gemini':
-@@ -208,6 +211,7 @@ export function generateWorkerOverlay(params: WorkerBootstrapParams): string {
+       return [
+@@ -208,7 +218,26 @@
      ? sanitizedTasks.map(t => `- **Task ${t.id}**: ${t.subject}\n  Description: ${t.description}\n  Status: pending`).join('\n')
      : '- No tasks assigned yet. Check your inbox for assignments.';
    const cursorReviewer = agentType === 'cursor' && reviewerRole === true;
+-  const mandatoryWorkflow = cursorReviewer
 +  const supervisedCodex = agentType === 'codex';
-   const mandatoryWorkflow = cursorReviewer
++  const managedCodex = supervisedCodex && process.env.OMC_PAIR_ACTIVE === '1';
++  const ambitiousExecutor = managedCodex && params.workerRole === 'executor';
++  const ambitiousReviewer = managedCodex && ['code-reviewer', 'critic', 'security-reviewer'].includes(params.workerRole ?? '');
++  const roleContext = ambitiousExecutor ? `## OMC implementation responsibility
++You are a senior collaborator responsible for the feature's architecture, diagnosis and implementation within the registered scope. Apply the shared Three Pillars charter above. Develop your own route from raw evidence and challenge the Claude lead or a peer when a stronger approach or concrete counterexample changes the outcome. Bring competing working alternatives to the lead; coordinate ownership through it.
++Choose the strongest useful implementation. Replace internal mechanisms when warranted; scope defines ownership, not a preference for small diffs or existing patterns. Focus verification on a working demonstration and material failure modes. Do not generate a full test suite, coverage target or generic SWE checklist as a substitute for the feature. Preserve fixed checks and report evidence honestly.
++The lead coordinates peers and integration. Stay in this worker's owned session and use the existing claim, consultation and completion protocol.` : ambitiousReviewer ? `## OMC independent review responsibility
++You own independent read-only judgment of the exact registered baseline or implementation commit. Develop your diagnosis from raw evidence. Challenge the Claude lead and builder when a concrete counterexample, consequential failure or stronger architectural route changes the user outcome. In an early baseline review, report alternative designs and a discriminating experiment as hypotheses; your verdict covers only the inspected commit.
++For delivery review, assess the actual feature, relevant boundaries and available evidence. Report material defects with consequence and a reproduction or clearly stated evidence limit. Generic SOLID, style, code-smell, coverage and diagnostics checklists are not the mission; use a check only when it can settle a consequential question. Review is responsible for architectural judgment as well as implementation behavior.
++Make no source edits. Preserve the exact reviewed commit, the structured verdict and the existing step-ready/decision/ack/completion protocol. A review does not authorize future implementation or integration.` : bootstrapInstructions;
++  const mandatoryWorkflow = managedCodex
++    ? [
++      '1. Read the bound work_id with the supplied R step status and inspect the native task for expected_version.',
++      '2. Claim through R step claim. A working phase grants execution; a claimed phase requires a correlated consultation and acknowledgement.',
++      '3. Send the startup ACK and execute the owned assignment. Exchange raw findings and stronger alternatives with the lead.',
++      '4. Submit R step request kind=step_ready when the artifact exists. Conductor runs fixed checks; acknowledge its matching finish decision before R step complete. Use R step fail for an actual failed attempt.',
++      '5. Remain in the interactive session for decisions and follow-up. Do not directly call native claim-task, transition-task-status or release-task-claim.',
++    ].join('\n')
++    : cursorReviewer
      ? [
        'You MUST complete the reviewer steps below. Do NOT skip any step.',
-@@ -233,7 +237,9 @@ export function generateWorkerOverlay(params: WorkerBootstrapParams): string {
+       '',
+@@ -233,7 +262,9 @@
        '4. **Transition** the task status (REQUIRED before exit):',
        `   - On success: \`${completeTaskCommand}\``,
        `   - On failure: \`${failTaskCommand}\``,
@@ -3659,9 +3732,9 @@ index c7d7aab..d16dfe8 100644
 +        ? '5. **Work in approved steps**: routine progress permits continued work only inside the approved step. A consultation or step-ready report requires a matching leader decision before proceeding. Yielding a turn is not exiting the CLI or completing the task.'
 +        : '5. **Keep going after replies**: ACK/progress messages are not a stop signal. Keep executing your assigned or next feasible work until the task is actually complete or failed, then transition and exit.',
      ].join('\n');
- 
+
    return `# Team Worker Protocol
-@@ -253,6 +259,53 @@ ${mandatoryWorkflow}
+@@ -253,6 +284,53 @@
  - While a task is claimed, publish an authenticated checkpoint before a risky operation, before handoff, and before stopping: \`${checkpointTaskCommand}\`.
  - The resume payload must describe a completed safe boundary and the exact next action; never include credentials or future recovery IDs.
  - Checkpoint publication is worker guidance only. Recovery activation is enforced by the runtime wrapper, not by prompt compliance.
@@ -3688,7 +3761,7 @@ index c7d7aab..d16dfe8 100644
 +
 +### Definition of done
 +- Every step has a named done-artifact from the lead (a specific file, assertion, ranked list, reproduction, or measurement). When that artifact exists, send step_ready and pause for the fixed checks; completion requires passing proof and the native transition. No unauthorized polishing, refactoring, or side quests.
-+- If your brief lacks a concrete done-artifact ("investigate", "clean up", "optimize", "diagnose" with no stopping point), do not start. Consult first and ask the lead to name the artifact.
++- If the brief lacks a concrete done-artifact, infer a useful observable finish from the mission and propose it to the lead while collecting relevant raw evidence. Resolve unclear authority or ownership before dependent edits.
 +
 +### External check-ins
 +- An external throttle may send you {"kind":"throttle_checkin",...}. It is not optional. At your next safe boundary reply with kind "progress" (evidence since last report, current hypothesis, attempts used and any explicit limit) or, if the explicit limit is exhausted or the thread is not converging, kind "consult". Then continue only within approved scope. A long-running command you already announced does not need interrupting; say so in the reply.
@@ -3712,18 +3785,51 @@ index c7d7aab..d16dfe8 100644
 +- On recovery/adoption, invalidate prior decisions even for the same task. Report the adopted version and checkpoint to the lead and request a fresh decision before crossing the saved boundary.
 +- "finish" permits the normal completion transition only after your verification evidence is recorded. Then remain available for follow-up. Worker completion is a claim for the lead to verify, not permission to integrate, commit, deploy, or declare the user's overall goal complete.
 +` : ''}
- 
+
  ## Identity
  - **Team**: ${teamName}
-@@ -331,6 +384,8 @@ ${agentTypeGuidance(agentType, reviewerRole)}
- 
+@@ -264,7 +342,11 @@
+ ## Your Tasks
+ ${taskList}
+
+-## Task Lifecycle Reference (CLI API)
++${managedCodex ? `## Task Lifecycle Reference (supervised OMC)
++Use the supplied R step status/claim/request/ack/complete/fail/release commands described above. Native task state is read-only to this worker apart from authenticated checkpoint and communication APIs.
++- Inspect the native task for expected_version: \`${readTaskCommand}\`
++- Complete or fail only through the durable step protocol; its native transition preserves the claim and evidence.
++` : `## Task Lifecycle Reference (CLI API)
+ Use the CLI API for all task lifecycle operations. Do NOT directly edit task files.
+
+ - Inspect task state: \`${readTaskCommand}\`
+@@ -279,6 +361,7 @@
+   - Because worker protocol forbids nested sub-agents, use: \`Subagent skip reason: <why in-session execution was safer/sufficient>\`
+   - Only if the leader explicitly grants an exception to spawn nested help, use: \`Subagent spawn evidence: <count, child task names/thread ids, and integrated findings>\`
+   - Completion is rejected with \`missing_delegation_compliance_evidence\` when required evidence is absent.
++`}
+
+ ## Canonical Team State Root
+ - Resolve the team state root in this order: \`OMC_TEAM_STATE_ROOT\` env -> worker identity \`team_state_root\` -> config/manifest \`team_state_root\` -> ${params.cwd}/.omc/state/team/${teamName}.
+@@ -324,16 +407,18 @@
+ - Do NOT spawn sub-agents. Complete work in this worker session only.
+ - Do NOT create tmux panes/sessions (\`tmux split-window\`, \`tmux new-session\`, etc.).
+ - Do NOT run team spawning/orchestration commands (for example: \`${teamCommand} ...\`, \`omx team ...\`, \`$team\`, \`$autopilot\`, \`$ralph\`).
+-- Worker-allowed control surface is only: \`${teamApiCommand} ... --json\` (and equivalent \`omx team api ... --json\` where configured).
++- ${managedCodex ? 'Use the supplied R step commands for lifecycle and native team api commands for communication, task reads and authenticated checkpoints.' : `Worker-allowed control surface is only: \`${teamApiCommand} ... --json\` (and equivalent \`omx team api ... --json\` where configured).`}
+ - If blocked, write {"state": "blocked", "reason": "..."} to your status file
+
+ ${agentTypeGuidance(agentType, reviewerRole)}
+
  ${cursorReviewer
      ? '## BEFORE YOU YIELD THE REVIEW TURN\nWrite the trusted structured verdict, ACK the leader, and keep waiting for mailbox instructions. Do not call transition-task-status or exit solely because the verdict was written.'
 +  : supervisedCodex
 +    ? '## BEFORE YOU YIELD\nFor consultation or step review, checkpoint and report blocked without a terminal task transition; keep the CLI alive. Only finalize after a matching finish decision and verified evidence. An explicit shutdown is separate from a routine yield.'
      : `## BEFORE YOU EXIT\nYou MUST call \`${formatOmcCliInvocation('team api transition-task-status')}\` to mark your task as "completed" or "failed" before exiting.\nIf you skip this step, the leader cannot track your work and the task will appear stuck.`}
- 
- ${bootstrapInstructions ? `## Role Context\n${bootstrapInstructions}\n` : ''}`;
+
+-${bootstrapInstructions ? `## Role Context\n${bootstrapInstructions}\n` : ''}`;
++${roleContext ? `## Role Context\n${roleContext}\n` : ''}`;
+ }
+
+ /**
 diff --git a/src/team/worker-launch-ack.ts b/src/team/worker-launch-ack.ts
 index ee65793..b3d08d9 100644
 --- a/src/team/worker-launch-ack.ts
@@ -3735,7 +3841,7 @@ index ee65793..b3d08d9 100644
 -import { tmpdir } from 'node:os';
 +import { constants as osConstants, tmpdir } from 'node:os';
  import type { Writable } from 'node:stream';
- 
+
  import { captureOwnedProcessGroup, getProcessStartIdentitySync, isProcessAlive, isProcessIdentityLive, terminateOwnedProcessGroup } from '../platform/process-utils.js';
 @@ -11,6 +11,78 @@ import type { CliAgentType } from './model-contract.js';
  import { absPath, TeamPaths } from './state-paths.js';
@@ -3813,9 +3919,9 @@ index ee65793..b3d08d9 100644
 +  }
 +  return evidence;
 +}
- 
+
  const WORKER_LAUNCH_SCHEMA_VERSION = 1 as const;
- 
+
 @@ -461,6 +533,8 @@ export async function loadCurrentWorkerLaunchAttempt(input: {
    teamName: string;
    workerName: string;
@@ -3887,17 +3993,17 @@ index 74fffa7..d1b1a65 100644
 +++ b/src/utils/omc-cli-rendering.ts
 @@ -1,6 +1,8 @@
  import { spawnSync } from 'child_process';
- 
+
  const OMC_CLI_BINARY = 'omc';
 +const PAIR_CLI = '__OMC_PAIR_RUNTIME__';
 +const PAIR_RUNTIME_PATH = '__OMC_PAIR_RUNTIME_PATH__';
  const OMC_PLUGIN_BRIDGE_PREFIX = 'node "$CLAUDE_PLUGIN_ROOT"/bridge/cli.cjs';
- 
+
  export interface OmcCliRenderOptions {
 @@ -8,6 +10,20 @@ export interface OmcCliRenderOptions {
    omcAvailable?: boolean;
  }
- 
+
 +export function pairCleanupRequired(team: string, cwd: string): boolean {
 +  if (process.env.OMC_PAIR_ACTIVE !== '1') return false;
 +  const result = spawnSync(PAIR_RUNTIME_PATH, [
@@ -3917,7 +4023,7 @@ index 74fffa7..d1b1a65 100644
    const result = spawnSync(lookupCommand, [command], {
 @@ -18,6 +34,7 @@ function commandExists(command: string, env: NodeJS.ProcessEnv): boolean {
  }
- 
+
  export function resolveOmcCliPrefix(options: OmcCliRenderOptions = {}): string {
 +  if (process.env.OMC_PAIR_ACTIVE === '1') return PAIR_CLI;
    const env = options.env ?? process.env;

@@ -14,7 +14,7 @@ Tell the lead the result you want and the constraints that matter. It records th
 - **Cut waste:** the Conductor sends actionable notices into Claude's native prompt queue. The lead no longer writes shell polling loops or waits for terminal keystroke injection.
 - **Macro outcome:** mission context is recomposed into the lead's system prompt and attached to new worker briefs. It survives compaction, hot reload and lead recovery. The same shared execution charter still reaches both lead and workers. Assignments grant execution authority within their registered scope.
 
-There is no aggression slider: the implementation gives models a clear outcome, useful authority, durable context and less coordination work. It cannot establish improved engineering quality by itself.
+Invoking `omc` selects an exceptional feature session. The Claude lead contributes its own diagnosis, seeks early independent challenge from the selected reviewer model and organizes bounded competing prototypes when credible alternatives need comparison. Models should challenge premises with raw evidence, then commit to the route that best serves the user outcome. Verification uses working demonstrations and focused checks; a new test suite or generic engineering checklist needs a concrete contribution to delivery. The runtime carries these instructions; their presence does not prove the models followed them in a particular project run.
 
 ## Implementation and API research
 

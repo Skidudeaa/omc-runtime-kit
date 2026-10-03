@@ -1,6 +1,6 @@
-# OMC: everyday instructions
+# OMC: ambitious feature sessions
 
-OMC puts a Claude lead in charge of a coding task, with Codex workers to build and independently review the result. Its purpose is ambitious engineering grounded in real evidence. The lead should handle coordination so you can concentrate on what you want built.
+Invoke `omc` when you want a serious feature, difficult problem or architectural leap. The Claude lead and Codex workers develop independent reasoning, challenge each other's assumptions and compete with working alternatives when the route matters. The lead turns that collaboration into a delivered result. Raw evidence decides the approach; demonstrations and focused checks establish what works.
 
 OMC is installed on your Mac and DigitalOcean droplet. **You do not need a separate Bash script.** Start it with a terminal command from the project you want to work on.
 

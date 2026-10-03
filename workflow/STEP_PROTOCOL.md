@@ -18,6 +18,8 @@ You pass `work_id` only; revisions, team names, task IDs and workspaces are reso
 
 Use a clean, isolated Git baseline. Commit the fixture and independent acceptance checks before registration, or use an already committed baseline. Implementation work supports **repository-only, mechanically checkable changes**; independent review has its own read-only kind described below, and external effects require a separate workflow. Acceptance files must include the check itself and any local helpers or fixtures that define expected behavior. The check must exercise the requested behavior; a hash cannot establish coverage quality.
 
+Choose a demonstration or focused existing check that observes the feature's outcome. Add tests only for a material failure mode or a question that changes the route. A full suite, coverage target and generic SWE checklist are not registration requirements. Existing protected checks remain intact; this is proportionate evidence, not permission to manufacture a pass. Competing prototypes may use disjoint owned source paths and the same outcome criteria, then converge into one delivered implementation.
+
 Codex trust is checked at registration against the actual baseline; it reads user-config trust and never changes it. An untrusted clone is rejected before any worker starts. A trust decision belongs to the user at that exact repository; do not answer the dialog with tmux or broadly trust temporary directories. For new work, prefer `git worktree add --detach /absolute/baseline HEAD` from an explicitly trusted repository. A separate clone does not inherit its parent or origin trust. On Linux, registration also requires the live session observer carried by `OMC_PAIR_OBSERVER_SESSION`; keep it intact.
 
 ### work add
@@ -130,6 +132,8 @@ Approval covers exactly `reviewedCommit`. Even a test-only follow-up produces an
 ## Independent review is a read-only step
 
 Register a clean linked review baseline checked out at the exact committed implementation. Do not register a fake implementation check or writable scope for a judgment:
+
+For a substantial feature, the lead should also seek early independent challenge of the current mechanism. Register `kind: review` at the current baseline's exact commit and ask for raw findings, stronger alternatives and the next discriminating experiment in `summary`. Give the objective and original evidence before the favored explanation. The verdict concerns the inspected baseline; proposed designs remain hypotheses. Use the findings to improve direction while independent work continues. This early challenge cannot approve a future implementation: delivery still requires review of the actual implemented commit. An obvious local subtask needs no duplicate challenge round.
 
 ```json
 {"work_id":"review-import","kind":"review","workspace":"/absolute/review/worktree","reviewed_commit":"<full commit SHA>","brief":"Independently inspect the exact diff and verification evidence; report concrete findings.","rollback":"Read-only review; preserve findings.","external_effects":[]}
