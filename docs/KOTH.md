@@ -48,7 +48,7 @@ Run `omc` in the target project's folder. The lead first reads `mcp__omc__hill` 
 }
 ```
 
-The numbers are explicit example ceilings; choose them for the actual session. `slots` controls concurrent remote inference and has no CPU-derived default. Codex uses the session’s selected builder model and effort, defaulting to Astra/high for direct CLI starts. `model` and `effort` can explicitly override them. Launches, reported tokens and elapsed time have separate limits. Interrupted usage retains its token reservation; complete usage returns unused reserved tokens.
+The numbers are explicit example ceilings; choose them for the actual session. `slots` controls concurrent remote inference and has no CPU-derived default. Codex uses the session’s selected builder model and effort, defaulting to Astra/high for direct CLI starts. `model` and `effort` can explicitly override them. Launches, reported tokens and elapsed time have separate limits. Interrupted usage retains its token reservation; complete usage returns unused reserved tokens. A provider reaching its reserved slice stops the run as `budget_exhausted`, even if the aggregate ceiling has headroom; that event is not evidence of stability.
 
 Open `/omc` for the champion, epoch, measured values, active entrants and fresh-loss count. Use hill `status` for the journal's fuller evidence. `start` with the same id resumes the saved run without resetting its budget. `stop` signals owned cancellation and cleanup. After the engine is stopped and cleanup completes, `close` releases its reserved scope and creates a champion delivery branch. The returned delivery workspace and commit are the result to inspect.
 

@@ -121,6 +121,21 @@ class HillChecks(unittest.TestCase):
                                       "structured": {"winner": winner, "reason": "smaller concrete mechanism"} if ok else None}
         return ref
 
+    def test_provider_allowance_stops_as_budget_without_stability_loss(self):
+        entry = self.candidate(None, state="running")
+        self.engine.emit("reserve", job_id=entry["id"], runner="codex", tokens=100)
+        self.adapter.results[entry["id"]] = {"done": True, "ok": False, "stop_reason": "token_limit",
+                                            "tokens": 120, "usage_complete": True}
+        self.engine.collect_workers()
+        self.assertEqual(self.engine.s["phase"], "stopping")
+        self.assertEqual(self.engine.s["reason"], "budget")
+        self.assertEqual(self.engine.s["faults"], 0)
+        self.assertEqual(self.engine.s["consecutive_losses"], 0)
+        self.assertEqual(self.engine.s["spent_tokens"], 120)
+        self.assertEqual(self.engine.s["champion"]["commit"], self.seed)
+        self.engine.stop_all()
+        self.assertEqual(self.engine.s["phase"], "budget_exhausted")
+
     def test_later_capture_rejection_waits_for_prior_measurement(self):
         earlier = self.candidate(None)
         later = self.candidate(None)

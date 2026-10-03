@@ -641,7 +641,9 @@ class Engine:
             self.settle(entry["id"], result)
             if not result.get("ok"):
                 self.save_entry(entry, state="retiring", reason="provider fault")
-                if result.get("rate_limited"):
+                if result.get("stop_reason") in {"token_limit", "wall_clock_limit"}:
+                    self.begin_stop("budget")
+                elif result.get("rate_limited"):
                     self.runner.note_rate_limit(self.s["runner"], result)
                     self.emit("fault", source=entry["id"], error="runner rate limited", rate_limited=True)
                 else:
