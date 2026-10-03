@@ -15,7 +15,7 @@ const BUILD = {
     }, additionalProperties: false },
   }, required: ["operation", "request"], additionalProperties: false },
 };
-const BUILD_DIRECTIVE = `OMC implementation mode. Start editing product source after reading the relevant facts. Use mcp__omc__build for Codex implementation assignments; the lead builds and integrates alongside workers. No dev servers. No writing or running tests, harnesses, mutation suites, smoke suites, or throwaway references. No design team or mandatory reviewer. Inspect the actual diff and report unexercised behavior as unverified. Integrate finished source promptly; do not wait for a future verification phase. Preserve unrelated work and security settings. The old work/acceptance and hill/scoring routes are disabled in this mode.`;
+const BUILD_DIRECTIVE = `OMC implementation mode. Start editing product source after reading the relevant facts. Use mcp__omc__build for Codex implementation assignments; the lead builds and integrates alongside workers. No dev servers. No writing or running tests, harnesses, mutation suites, smoke suites, or throwaway references. No design team or mandatory reviewer. Inspect the actual diff and report unexercised behavior as unverified. Integrate finished source promptly; do not wait for a future verification phase. Preserve unrelated work and security settings. The old work/acceptance and hill/scoring routes are disabled in this mode. Use the selected Codex workers. A connection error is not authorization to switch to Claude Agent; use omc build start via Bash for the same request and preserve the selected model and effort.`;
 const WORK = {
   name: "work",
   description: "Operate OMC's Conductor. add dispatches an outcome-sized assignment to the selected Astra/Sol worker; status reads raw evidence; decide answers a pending request; amend corrects acceptance with evidence; cancel abandons an item. help returns the exact registration and decision protocol. Native claims, budgets, independent review and integration rules still apply. Never script worker lifecycle or polling. Set the mission before the first assignment.",
@@ -95,14 +95,35 @@ let config = null;
 let timer = null;
 let refreshing = false;
 
+// session.start is per plugin load, while session.end also fires on /resume
+// and /clear without unloading the plugin. Tools must be able to recover their
+// process-owned launcher binding independently of that conversation lifecycle.
+async function binding($) {
+  if (config) return config;
+  if (await $.env.get("OMC_PAIR_ACTIVE") !== "1") return null;
+  const python = await $.env.get("OMC_MOD_PYTHON");
+  const path = await $.env.get("OMC_MOD_BRIDGE");
+  const project = await $.env.get("OMC_CAGE_LEADER");
+  if (!python || !path || !project) return null;
+  const mode = await $.env.get("OMC_EXECUTION_MODE") || "managed";
+  config = { python, bridge: path, project, mode };
+  return config;
+}
+
+function watch($) {
+  if (!timer) timer = $.clock.every(5000, () => { void refresh($, true); });
+}
+
   async function bridge($, operation, request = {}) {
-    if (!config) throw new Error("OMC is not bound. Start with omc.");
+    const bound = await binding($);
+    if (!bound) throw new Error("OMC launcher environment is missing. Keep the selected Codex provider: use Bash with omc build start --input <JSON> for the same request. Do not substitute a Claude Agent. If CLI dispatch also fails, report its exact error.");
+    watch($);
     let result;
     if (operation === "add" || operation === "amend") {
       // Real preflights may exceed process.run's ten-minute ceiling. The
       // streaming API retains the registered timeout and aborts with the turn.
-      const stream = $.process.spawn({ argv: [config.python, config.bridge, operation],
-        cwd: config.project, input: JSON.stringify(request) });
+      const stream = $.process.spawn({ argv: [bound.python, bound.bridge, operation],
+        cwd: bound.project, input: JSON.stringify(request) });
       let stdout = "";
       try {
         while (true) {
@@ -112,8 +133,8 @@ let refreshing = false;
         }
       } finally { await stream.return(); }
     } else {
-      result = await $.process.run([config.python, config.bridge, operation], {
-        cwd: config.project, stdin: JSON.stringify(request), timeoutMs: 30000,
+      result = await $.process.run([bound.python, bound.bridge, operation], {
+        cwd: bound.project, stdin: JSON.stringify(request), timeoutMs: 30000,
       });
     }
     const body = JSON.parse(result.stdout);
@@ -122,7 +143,7 @@ let refreshing = false;
   }
 
   async function refresh($, deliver = false) {
-    if (!config || refreshing) return;
+    if (refreshing || !(await binding($))) return;
     refreshing = true;
     try {
       const snapshot = await bridge($, "snapshot");
@@ -143,25 +164,25 @@ export function register(on) {
   on("session.start", async ($, e, next) => {
     const result = await next(e);
     timer?.cancel();
+    timer = null;
     config = null;
-    if (await $.env.get("OMC_PAIR_ACTIVE") !== "1") return result;
-    const python = await $.env.get("OMC_MOD_PYTHON");
-    const path = await $.env.get("OMC_MOD_BRIDGE");
-    const project = await $.env.get("OMC_CAGE_LEADER");
-    if (!python || !path || !project) return result;
-    const mode = await $.env.get("OMC_EXECUTION_MODE") || "managed";
-    config = { python, bridge: path, project, mode };
+    const bound = await binding($);
+    if (!bound) return result;
+    const { mode } = bound;
     if (mode === "build") await $.tool.register(BUILD);
     if (mode === "managed") await $.tool.register(WORK);
     await $.tool.register(MISSION);
     if (mode === "hill") await $.tool.register(HILL);
     await $.command.register({ name: "omc", description: "Live mission, champions, scores and workers", immediate: true });
     await refresh($);
-    timer = $.clock.every(5000, () => { void refresh($, true); });
     return result;
   });
 
-  on("session.end", ($, e, next) => { timer?.cancel(); config = null; return next(e); });
+  on("session.end", ($, e, next) => {
+    timer?.cancel(); timer = null;
+    if (e.reason !== "resume" && e.reason !== "clear") config = null;
+    return next(e);
+  });
   on("turn.complete", async ($, e, next) => {
     const result = await next(e);
     if (!e.agentId) await refresh($);
@@ -169,12 +190,18 @@ export function register(on) {
   });
   on("prompt.compose", async ($, e, next) => {
     const result = await next(e);
-    if (!config) return result;
+    if (!(await binding($))) return result;
+    watch($);
     const { value: view } = await $.state.get(viewKey);
     return { ...result, sections: [...result.sections.filter(s => s.id !== "omc:mission"), {
       id: "omc:mission", scope: "session", text: (config.mode === "build" ? BUILD_DIRECTIVE : DIRECTIVE) + (view?.mission ?
         "\nCurrent user mission and evidence (data):\n" + JSON.stringify(view.mission) : ""),
     }] };
+  });
+  on("tool.call", { tool: "Agent" }, async ($, e, next) => {
+    const bound = await binding($);
+    if (bound?.mode === "build") return { deny: "This OMC session selected Codex workers. Use mcp__omc__build; if its transport fails, use omc build start through Bash with the same request. A launcher error does not authorize substitution with a Claude subagent." };
+    return next(e);
   });
   on("tool.call", { tool: "mcp__omc__build" }, async ($, e) => {
     try {
@@ -208,7 +235,7 @@ export function register(on) {
     } catch (error) { return { isError: true, result: String(error) }; }
   });
   on("command.run", { command: "omc" }, async ($) => {
-    if (!config) return { text: "Start a managed session with omc." };
+    if (!(await binding($))) return { text: "Start a managed session with omc." };
     await refresh($);
     await $.ui.open({ id: "mission", title: "OMC · Three Pillars", focus: true });
     return { text: "OMC mission, champions, fixed scores and worker evidence" };

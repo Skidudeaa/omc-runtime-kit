@@ -124,7 +124,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         request = json.load(sys.stdin) if args.input == "-" else json.loads(args.input)
-        result = control(args.operation, request)
+        session = os.environ.get("OMC_MOD_SESSION")
+        result = control(args.operation, request, Path(session) if session else None)
         print(json.dumps({"ok": True, "data": result}))
         return 0
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:

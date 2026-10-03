@@ -11,3 +11,5 @@ No dev servers. No writing or running tests, acceptance harnesses, mutation suit
 Models and effort remain selectable. Subscription authentication has no API or model fallback. Builds use isolated linked worktrees and retain their source and receipts across the operator exiting. Old Conductor and hill modes require explicit --workflow managed or --workflow hill selection; existing sessions keep their own frozen runtime and protocol.
 
 The Three Pillars mean: act on raw facts, remove work that does not advance the objective, and deliver the full useful feature. They add no gate. Respect user authority for external effects, commits, pushes and deployment.
+
+A disconnected mod does not authorize provider fallback. Use the same selected Codex worker through `omc build start --input JSON` (or stdin with `--input -`). Never silently substitute Claude subagents for Codex.
