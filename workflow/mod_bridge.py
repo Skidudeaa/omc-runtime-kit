@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import uuid
 
 import conductor
 import build_worker
@@ -30,6 +31,18 @@ def execute(operation: str, request: dict, root: Path) -> dict:
     if operation == "ack":
         mod_transport.acknowledge(root, request["ids"])
         return {"ok": True}
+    if operation == "advance":
+        if os.environ.get("OMC_EXECUTION_MODE") != "build":
+            raise ValueError("push and challenge require an OMC build session")
+        if request.get("action") not in {"push", "challenge"}:
+            raise ValueError("advance requires push or challenge")
+        text = request.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("advance requires the conversation's implementation request")
+        # Each invocation is a separate user request. The normal notice drain
+        # submits outside command.run and acknowledges only accepted delivery.
+        mod_transport.publish(root, f"command:{request['action']}:{uuid.uuid4().hex}", None, text)
+        return {"ok": True, "queued": True}
     if operation == "snapshot":
         if os.environ.get("OMC_EXECUTION_MODE") == "build":
             builds = build_worker.summaries(root)

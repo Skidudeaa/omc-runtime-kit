@@ -171,7 +171,10 @@ async function advance($, action, target = "") {
   if (bound.mode !== "build") return { text: "Push and challenge belong to OMC build sessions. This session is using " + bound.mode + "." };
   await refresh($);
   const { value: view } = await $.state.get(viewKey);
-  const accepted = await $.prompt.submit({ text: `[OMC ${action}: continue THIS conversation's task]\n`
+  // command.run holds the turn: Claude rejects prompt.submit from this hook.
+  // Persist the request, then let the existing clock callback deliver it after
+  // this command returns. A reload keeps the request until delivery is accepted.
+  await bridge($, "advance", { action, text: `[OMC ${action}: continue THIS conversation's task]\n`
     + "Use the user's objective, constraints, source and decisions already in this conversation. Do not ask them to restate the task or supply a job id you can resolve from the current work.\n"
     + (target ? "User's specific target or job: " + target + "\n" : "Choose the highest-impact remaining opportunity inside the current objective.\n")
     + (action === "push"
@@ -181,7 +184,17 @@ async function advance($, action, target = "") {
     + "\nBound project: " + bound.project
     + "\nCurrent mission (context): " + JSON.stringify(view?.mission || null)
     + "\nCurrent jobs (observations, not proof of quality):\n" + JSON.stringify(view?.builds || []) });
-  return { text: accepted.drop ? "Action was not queued; retry /omc-" + action : "Queued " + action + " for this conversation's current task." };
+  return { text: "Queued " + action + " for this conversation's current task; delivery follows when the conversation is idle." };
+}
+
+async function serveAdvance($, action, target) {
+  try {
+    return await advance($, action, target);
+  } catch (error) {
+    // Answer explicitly so Claude cannot replace the real error with its
+    // misleading registered-command-without-handler fallback.
+    return { text: "OMC " + action + " could not be queued: " + String(error), exitCode: 1 };
+  }
 }
 
 export function register(on) {
@@ -266,13 +279,17 @@ export function register(on) {
     if (!(await binding($))) return { text: "Start a managed session with omc." };
     const args = (e.args || "").trim();
     const action = args.match(/^(push|challenge)(?:\s+([\s\S]*))?$/);
-    if (action) return advance($, action[1], action[2] || "");
+    if (action) return serveAdvance($, action[1], action[2] || "");
     await refresh($);
     await $.ui.open({ id: "mission", title: "OMC · Three Pillars", focus: true });
     return { text: config.mode === "build" ? "OMC source progress and delivery · /omc-push · /omc-challenge" : "OMC mission, champions, fixed scores and worker evidence" };
   });
-  on("command.run", { command: "omc-push" }, ($, e) => advance($, "push", (e.args || "").trim()));
-  on("command.run", { command: "omc-challenge" }, ($, e) => advance($, "challenge", (e.args || "").trim()));
+  on("command.run", { command: "omc-push" }, async ($, e) => {
+    return await serveAdvance($, "push", (e.args || "").trim());
+  });
+  on("command.run", { command: "omc-challenge" }, async ($, e) => {
+    return await serveAdvance($, "challenge", (e.args || "").trim());
+  });
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (!config || e.props.hasSurvey) return next(e);
     const { value: view } = await $.state.get(viewKey);
