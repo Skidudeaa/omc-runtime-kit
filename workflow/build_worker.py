@@ -47,6 +47,8 @@ SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".swift"
 
 
 def command(root: Path, *args: str, env=None, input=None) -> bytes:
+    if env is None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     result = subprocess.run(["git", *args], cwd=root, env=env, input=input,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
     if result.returncode:
@@ -192,7 +194,8 @@ def snapshot(folder: Path, destination: Path) -> dict:
     root = Path(job["workspace"])
     destination.mkdir(parents=True, exist_ok=False)
     index = destination / "index"
-    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_INDEX_FILE"] = str(index)
     try:
         command(root, "read-tree", job["seed"], env=env)
         command(root, "add", "-A", "--", ".", env=env)
@@ -269,27 +272,74 @@ def launch_attempt(folder: Path, job: dict, instruction: str, evidence: list[dic
         raise
 
 
-def start(request: dict, session: Path | None) -> dict:
+def project_directory(value: str) -> Path:
+    owner = Path(value).expanduser().resolve(strict=True)
+    if not owner.is_dir():
+        raise ValueError("Build workspace must be a directory")
+    return owner
+
+
+def seed_repository(owner: Path, folder: Path, requested: str | None) -> tuple[Path, str, str]:
+    """Use an existing committed root, or snapshot a plain folder privately."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    found = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=owner, env=env,
+                           capture_output=True, text=True, timeout=25)
+    if found.returncode and any((p / ".git").exists() for p in (owner, *owner.parents)):
+        raise ValueError(found.stderr.strip() or "Cannot read the project's Git metadata")
+    if found.returncode == 0:
+        if Path(found.stdout.strip()).resolve() != owner:
+            raise ValueError("Use the repository root as workspace and put subdirectories in scope")
+        head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=owner, env=env,
+                              capture_output=True, text=True, timeout=25)
+        if head.returncode == 0 or requested is not None:
+            return owner, git(owner, "rev-parse", "--verify", (requested or "HEAD") + "^{commit}"), "git"
+    elif requested is not None:
+        raise ValueError("A plain folder has no commit to select; omit seed to capture its current files")
+
+    repository = folder / "seed.git"
+    command(folder, "init", "--bare", "--template=", str(repository))
+    # These private exclusions supplement the project's .gitignore. Git's
+    # native ignore engine also honors nested ignore files and global excludes.
+    (repository / "info").mkdir(exist_ok=True)
+    (repository / "info/exclude").write_text(".omc/\n.abide/\n.data/\n.env\n.env.*\n!.env.example\n")
+    args = ("--git-dir=" + str(repository), "--work-tree=" + str(owner))
+    command(owner, *args, "add", "-A", "--", ".")
+    tree = command(owner, *args, "write-tree").decode().strip()
+    # commit-tree records only a private baseline. No hooks, user Git identity,
+    # project .git directory, project index or project commits are involved.
+    seed = command(repository, "-c", "user.name=OMC", "-c", "user.email=omc@localhost", "-c", "commit.gpgsign=false",
+                   "commit-tree", tree, input=b"OMC private folder snapshot\n").decode().strip()
+    command(repository, "update-ref", "refs/heads/seed", seed)
+    return repository, seed, "folder"
+
+
+def start(request: dict, session: Path | None, *, source: dict | None = None) -> dict:
     objective = request.get("objective", "")
     if not isinstance(objective, str) or not objective.strip():
         raise ValueError("Build requires the feature objective")
     scope = scope_of(request)
-    owner = runner._workspace(Path(request["workspace"]))
-    seed = git(owner, "rev-parse", "--verify", request.get("seed", "HEAD") + "^{commit}")
+    owner = project_directory(request["workspace"])
     model, effort = selected(request, {})
     limits = limits_of(request)
     identifier = request.get("id") or uuid.uuid4().hex[:12]
     folder = job_path(identifier)
-    folder.mkdir(parents=True, exist_ok=False)
+    folder.mkdir(parents=True, exist_ok=False, mode=0o700)
+    if source:
+        repository = Path(source.get("repository", source["owner"]))
+        seed, owner_mode = source["seed"], source.get("owner_mode", "git")
+    else:
+        repository, seed, owner_mode = seed_repository(owner, folder, request.get("seed"))
     tree = folder / "tree"
     branch = "codex/omc-build-" + identifier
     evidence = packets(folder, request.get("rivals", []), str(owner))
-    git(owner, "worktree", "add", "-b", branch, str(tree), seed)
+    git(repository, "worktree", "add", "-b", branch, str(tree), seed)
     job = {"id": identifier, "attempt": 1, "objective": objective, "scope": scope, "brief": request.get("brief", ""),
-           "owner": str(owner), "workspace": str(tree), "branch": branch, "seed": seed,
+           "owner": str(owner), "owner_mode": owner_mode, "repository": str(repository),
+           "workspace": str(tree), "branch": branch, "seed": seed,
            "model": model, "effort": effort, "budget": limits, "rivals": evidence,
            "session": str(session) if session else None,
-           "baseline": "Committed seed; existing uncommitted owner changes are preserved and not copied."}
+           "baseline": ("Private snapshot of current non-ignored files; the project was not initialized or committed."
+                        if owner_mode == "folder" else "Committed seed; existing uncommitted owner changes are preserved and not copied.")}
     runner._write(folder / "job.json", job, exclusive=True)
     with locked(folder):
         launch_attempt(folder, job, request.get("target", "Build the strongest connected implementation of the objective."), evidence, limits)
@@ -335,46 +385,66 @@ def push(folder: Path, request: dict) -> dict:
     return view(folder)
 
 
+def matches_snapshot(repository: Path, base: str, owner: Path, name: str) -> bool:
+    """Compare only a delivery path with its baseline, including mode/deletion."""
+    path = owner / name
+    if any((owner / parent).is_symlink() for parent in Path(name).parents):
+        return False
+    entries = command(repository, "ls-tree", "-z", base, "--", name).split(b"\0")
+    entry = next((p for p in entries if p and p.split(b"\t", 1)[1].decode() == name), None)
+    exists = path.exists() or path.is_symlink()
+    if entry is None:
+        return not exists
+    if not exists or (path.is_dir() and not path.is_symlink()):
+        return False
+    mode, _, expected = entry.split(b"\t", 1)[0].split()
+    info = path.lstat()
+    actual_mode = b"120000" if stat.S_ISLNK(info.st_mode) else b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
+    content = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+    actual = command(repository, "hash-object", "--stdin", input=content).strip()
+    return mode == actual_mode and expected == actual
+
+
 def integrate(folder: Path) -> dict:
     job = read(folder / "job.json")
-    owner = runner._workspace(Path(job["owner"]))
-    common = Path(git(owner, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    owner = project_directory(job["owner"])
+    repository = Path(job.get("repository", job["owner"]))
+    is_folder = job.get("owner_mode") == "folder"
+    if is_folder:
+        lock_root = jobs_root().parent / "integration-locks"
+        lock_root.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_root / (hashlib.sha256(str(owner).encode()).hexdigest() + ".lock")
+    else:
+        common = Path(git(repository, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        lock_path = common / "omc-build-integration.lock"
     # Different jobs can finish together. Serialize only applying source to
     # this repository; inference and observation remain independent.
-    with locked(folder), (common / "omc-build-integration.lock").open("a+") as delivery_lock:
+    with locked(folder), lock_path.open("a+") as delivery_lock:
         fcntl.flock(delivery_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         job = read(folder / "job.json")
         require_stopped(folder, job)
-        owner = runner._workspace(Path(job["owner"]))
         evidence = snapshot(folder, folder / "evidence" / ("delivery-" + uuid.uuid4().hex[:8]))
         previous = read(folder / "integration.json", {})
         base = previous.get("tree", job["seed"])
         tree = evidence["tree"]
-        patch = command(owner, "diff", "--no-ext-diff", "--no-textconv", "--binary", base, tree, "--")
-        changed = [p.decode() for p in command(owner, "diff", "--name-only", "-z", base, tree, "--").split(b"\0") if p]
+        patch = command(repository, "diff", "--no-ext-diff", "--no-textconv", "--binary", base, tree, "--")
+        changed = [p.decode() for p in command(repository, "diff", "--name-only", "-z", base, tree, "--").split(b"\0") if p]
         if any(p.startswith((".claude/", ".codex/", ".git/")) or Path(p).name == "AGENTS.md" for p in changed):
             raise ValueError("Integration includes instruction/security files; inspect and integrate those explicitly")
         # Refuse to overwrite dirty owner paths except our own prior delivery,
         # whose exact bytes must still match the recorded tree.
-        dirty = set(paths(owner, "HEAD")) & set(changed)
+        dirty = set(changed) if is_folder else set(paths(owner, "HEAD")) & set(changed)
         for name in dirty:
-            entries = command(owner, "ls-tree", "-z", base, "--", name).split(b"\0")
-            entry = next((p for p in entries if p and p.split(b"\t", 1)[1].decode() == name), None)
-            path = owner / name
-            if not previous or entry is None or not (path.exists() or path.is_symlink()):
+            if not (is_folder or previous) or not matches_snapshot(repository, base, owner, name):
                 raise ValueError("Owner has overlapping changes: " + name + "; integrate this diff manually")
-            mode, _, expected = entry.split(b"\t", 1)[0].split()
-            info = path.lstat()
-            actual_mode = b"120000" if stat.S_ISLNK(info.st_mode) else b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
-            content = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
-            actual = command(owner, "hash-object", "--stdin", input=content).strip()
-            if mode != actual_mode or expected != actual:
-                raise ValueError("Owner changed a previously delivered path: " + name + "; integrate manually")
         if patch:
-            command(owner, "apply", "--check", "--binary", "-", input=patch)
-            command(owner, "apply", "--binary", "-", input=patch)
+            # Pin folder delivery to its private Git store even if someone has
+            # since initialized the owner's directory as a repository.
+            context = ("--git-dir=" + str(repository), "--work-tree=" + str(owner)) if is_folder else ()
+            command(owner, *context, "apply", "--check", "--binary", "-", input=patch)
+            command(owner, *context, "apply", "--binary", "-", input=patch)
         receipt = {"tree": tree, "base": base, "attempt": job.get("attempt", 1), "applied_at": time.time(),
-                   "owner": str(owner), "owner_head": git(owner, "rev-parse", "HEAD"), "paths": changed,
+                   "owner": str(owner), "owner_head": None if is_folder else git(owner, "rev-parse", "HEAD"), "paths": changed,
                    "source_signature": observation(folder, job, {})["signature"],
                    "note": "Applied to owner worktree; not committed, deployed or behaviorally verified"}
         runner._write(folder / "integration.json", receipt)
@@ -395,7 +465,7 @@ def control(operation: str, request: dict, session: Path | None = None) -> dict 
                       "scope": request.get("scope") or source["scope"],
                       "brief": source.get("brief", "") + "\n" + request.get("brief", ""),
                       "model": request.get("model") or source["model"], "effort": request.get("effort") or source["effort"],
-                      "rivals": rivals, "target": request.get("target") or "Read the rival patch. Implement a stronger core mechanism or remove its largest consequential limitation."}, session)
+                      "rivals": rivals, "target": request.get("target") or "Read the rival patch. Implement a stronger core mechanism or remove its largest consequential limitation."}, session, source=source)
     folder = job_path(request["id"])
     if operation == "push":
         return push(folder, request)

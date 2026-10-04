@@ -21,7 +21,13 @@ CLI access: `omc build start --input '<JSON>'`, `omc build status`, and
 `omc build stop --input '{"id":"…"}'`. Start requires `workspace`, `objective`
 and `scope`; optional `brief`, `seed`, `model`, `effort`, `max_tokens` and
 `max_seconds` customize the job. The committed seed defaults to HEAD; unrelated
-uncommitted owner changes stay untouched. Defaults per job: selected model and
+uncommitted owner changes stay untouched. Plain directories and repositories
+without commits also work: omit `seed`, and OMC captures current non-ignored
+files into a private Git store under the job directory. It respects `.gitignore`
+and keeps the project directory, Git index and history unchanged. No project
+`git init` or baseline commit is required. Folder rivals reuse the original
+snapshot; integration refuses to overwrite paths changed since that snapshot.
+Defaults per job: selected model and
 effort (Astra medium otherwise), 30 minutes and 2 million raw tokens. Jobs retain
 source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
