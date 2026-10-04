@@ -108,6 +108,7 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
         return shared_scope(scope, cache[path])
 
     panes = []
+    process_owners: dict[int, bool] = {}
     for pane in snapshot.panes:
         record = STATE / "sessions" / (pane.session + ".json")
         if record.exists():
@@ -122,14 +123,21 @@ def scoped_snapshot(snapshot: release.RuntimeSnapshot, scope: tuple[str, str]) -
             owned = belongs(pane.cwd)
         if owned:
             panes.append(pane)
-    owned_pids = {pane.pid for pane in panes}
+        if not pane.dead:
+            # Preserve foreign ownership too. An observer may run from the
+            # shared runtime directory; its cwd cannot override its session.
+            if pane.pid in process_owners and process_owners[pane.pid] != owned:
+                raise ValueError(f"Conflicting session ownership for runtime pid {pane.pid}")
+            process_owners[pane.pid] = owned
     while True:
-        children = {p.pid for p in snapshot.processes if p.parent_pid in owned_pids}
-        if children <= owned_pids:
+        children = {p.pid: process_owners[p.parent_pid] for p in snapshot.processes
+                    if p.pid not in process_owners and p.parent_pid in process_owners}
+        if not children:
             break
-        owned_pids.update(children)
+        process_owners.update(children)
+    owned_pids = {pid for pid, owned in process_owners.items() if owned}
     for process in snapshot.processes:
-        if process.pid in owned_pids or process.pid == os.getpid():
+        if process.pid in process_owners or process.pid == os.getpid():
             continue
         if not release.omc_owned_process(process):
             continue
