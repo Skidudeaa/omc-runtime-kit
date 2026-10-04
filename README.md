@@ -33,13 +33,19 @@ source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
 ### Push an implementation further
 
-Inside Claude Code, **`/omc push`** asks the lead to inspect the current source,
+Inside an OMC-launched Claude Code session, **`/omc-push`** asks the lead to inspect the current source,
 identify the largest concrete gap within your objective, and continue its
-implementation. You can name a job and target: `/omc push navigation connect
-the new route to the main screen`. **`/omc challenge navigation`** asks for an
+implementation. You can name a job and target: `/omc-push navigation connect
+the new route to the main screen`. **`/omc-challenge navigation`** asks for an
 independent implementation with that job's actual diff as rival evidence.
-These commands queue work for the lead; the lead selects a specific target and
-calls the implementation tool. They do not silently change models or effort.
+Both are complete command names in autocomplete. `/omc` remains the status
+panel; `/omc push` and `/omc challenge` remain compatible argument forms.
+These commands queue work in the same conversation with its project, mission,
+current jobs and existing decisions. No restated brief or job id is required.
+If the lead built the current feature directly, push continues that work in
+place; challenge asks the lead to give the rival the current diff and source.
+They do not silently change models or effort. Running sessions retain their
+loaded command definitions; fresh OMC sessions get newly installed commands.
 
 The same controls are available directly in the CLI:
 

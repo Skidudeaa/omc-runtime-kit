@@ -165,6 +165,25 @@ function watch($) {
     } finally { refreshing = false; }
   }
 
+async function advance($, action, target = "") {
+  const bound = await binding($);
+  if (!bound) return { text: "This conversation has no OMC binding. These controls require a session launched with omc." };
+  if (bound.mode !== "build") return { text: "Push and challenge belong to OMC build sessions. This session is using " + bound.mode + "." };
+  await refresh($);
+  const { value: view } = await $.state.get(viewKey);
+  const accepted = await $.prompt.submit({ text: `[OMC ${action}: continue THIS conversation's task]\n`
+    + "Use the user's objective, constraints, source and decisions already in this conversation. Do not ask them to restate the task or supply a job id you can resolve from the current work.\n"
+    + (target ? "User's specific target or job: " + target + "\n" : "Choose the highest-impact remaining opportunity inside the current objective.\n")
+    + (action === "push"
+      ? "Inspect the actual implementation. If it belongs to a completed OMC job, use build diff then build push with a concrete target, in the same worktree and within its remaining allowance. If the lead built it directly, continue implementing in the current project yourself; no worker job is required. Respect any active writer's ownership. Integrate useful changes as you go."
+      : "Challenge the current implementation's most consequential limitation. For an existing OMC job, use build challenge so the rival receives its captured diff. If the lead built it directly, use build start with the current objective and owned paths, supplying the actual current diff and source locations in the brief. Include relevant uncommitted work as evidence. The rival must implement a stronger mechanism; the lead continues building and integrating alongside it.")
+    + "\nPreserve the selected Codex model and effort. No dev servers or tests. Honor existing budgets. If a bound tool is unavailable, use the same operation through omc build via Bash; do not substitute a Claude subagent."
+    + "\nBound project: " + bound.project
+    + "\nCurrent mission (context): " + JSON.stringify(view?.mission || null)
+    + "\nCurrent jobs (observations, not proof of quality):\n" + JSON.stringify(view?.builds || []) });
+  return { text: accepted.drop ? "Action was not queued; retry /omc-" + action : "Queued " + action + " for this conversation's current task." };
+}
+
 export function register(on) {
   on("session.start", async ($, e, next) => {
     const result = await next(e);
@@ -178,7 +197,11 @@ export function register(on) {
     if (mode === "managed") await $.tool.register(WORK);
     await $.tool.register(MISSION);
     if (mode === "hill") await $.tool.register(HILL);
-    await $.command.register({ name: "omc", description: "Source progress and delivery; /omc push [id] [target] or /omc challenge [id] [target]", immediate: true });
+    await $.command.register({ name: "omc", description: "Source progress and delivery", argumentHint: "[push|challenge] [target]", immediate: true });
+    if (mode === "build") {
+      await $.command.register({ name: "omc-push", description: "Push this conversation's implementation further", argumentHint: "[target or job id]", immediate: true });
+      await $.command.register({ name: "omc-challenge", description: "Challenge this implementation with a Codex rival", argumentHint: "[target or job id]", immediate: true });
+    }
     await refresh($);
     return result;
   });
@@ -241,21 +264,15 @@ export function register(on) {
   });
   on("command.run", { command: "omc" }, async ($, e) => {
     if (!(await binding($))) return { text: "Start a managed session with omc." };
-    await refresh($);
     const args = (e.args || "").trim();
-    if (config.mode === "build" && /^(push|challenge)(\s|$)/.test(args)) {
-      const action = args.split(/\s/, 1)[0];
-      const { value: view } = await $.state.get(viewKey);
-      const accepted = await $.prompt.submit({ text: `[OMC user command: ${args}]\n`
-        + (action === "push"
-          ? "Inspect the current implementation and actual build diff. Choose the largest concrete remaining limitation within the user mission, then implement it through build push with a specific target. Continue the same worktree and selected model/effort; honor remaining allowance. If it is still running, let the current writer finish, or stop it before continuing. Keep integrating useful source."
-          : "Use build challenge for the specified job or the central current implementation. The challenger must read the captured rival patch and implement a stronger mechanism. Preserve the selected worker model and effort, honor the user budget, and keep building alongside it.")
-        + "\nCurrent jobs (observations, not proof of quality):\n" + JSON.stringify(view?.builds || []) });
-      return { text: accepted.drop ? "Command was not queued; retry /omc " + action : "Queued implementation " + action + " against the current source." };
-    }
+    const action = args.match(/^(push|challenge)(?:\s+([\s\S]*))?$/);
+    if (action) return advance($, action[1], action[2] || "");
+    await refresh($);
     await $.ui.open({ id: "mission", title: "OMC · Three Pillars", focus: true });
-    return { text: config.mode === "build" ? "OMC source progress and delivery · /omc push [id] [target] · /omc challenge [id] [target]" : "OMC mission, champions, fixed scores and worker evidence" };
+    return { text: config.mode === "build" ? "OMC source progress and delivery · /omc-push · /omc-challenge" : "OMC mission, champions, fixed scores and worker evidence" };
   });
+  on("command.run", { command: "omc-push" }, ($, e) => advance($, "push", (e.args || "").trim()));
+  on("command.run", { command: "omc-challenge" }, ($, e) => advance($, "challenge", (e.args || "").trim()));
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (!config || e.props.hasSurvey) return next(e);
     const { value: view } = await $.state.get(viewKey);

@@ -1,8 +1,10 @@
 # Direct implementation is the default
 
 The build tool exposes `start`, `push`, `challenge`, `diff`, `integrate`, `status`
-and `stop`. `/omc push [id] [target]` queues an implementation continuation for
-the lead; `/omc challenge [id] [target]` queues a rival implementation. Captured
+and `stop`. `/omc-push [target or id]` queues an implementation continuation in
+the current conversation; `/omc-challenge [target or id]` queues a rival
+implementation. Both appear as complete commands in autocomplete. The argument
+forms `/omc push` and `/omc challenge` call the same handlers. Captured
 patches accompany rivals automatically. Push retains source, model/effort and
 remaining job allowance; each attempt has separate completion notices. The HUD
 shows source activity and delivery. The lead reads actual patches and integrates
