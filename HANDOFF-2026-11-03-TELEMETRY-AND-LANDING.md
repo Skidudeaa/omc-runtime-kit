@@ -87,6 +87,16 @@ Source: 46 Mac and 25 droplet build jobs (`~/.local/share/omc-build/jobs/*`), 78
   - `layout.json`.
 
   Backups: `/root/scratch/20261103-omc-move-backup/`.
+- **Relocation follow-up (2026-11-03):** `~/.config/claude-omc/runtime-lock.json` still pinned
+  the launcher's old fallback path, causing `omc` to fail its shared runtime integrity check.
+  Substituting `/root/jan25/omc/workflow/launcher.py` back into the installed launcher reproduced
+  the locked hash `ad6d9986…` exactly, confirming the path-only change.
+  Updated only `integrity.omc_entry_sha256` to the installed launcher's SHA-256:
+  `1d1e32adb6ee1a5fd89b60293eb3623ab915e0f4f9af9346d5cd4176c9b20280`.
+  Backup: `~/.config/claude-omc/runtime-lock.json.bak-20261103-entry-relocation`.
+  Verified with `env -u ANTHROPIC_API_KEY /root/.local/bin/omc-check --json`: `ok: true`,
+  no failures. An actual `omc` session launch was not tested. Future checkout moves must also
+  reconcile the installed launcher's integrity pin; do not blindly accept a changed hash.
 - Archived out of the music server: `/root/archive/jan25-omc-artifacts-20261103/`
   (`omc-runtime-proof-aiax8078/`, `dot-omc/`). A Claude session with the oh-my-claudecode plugin
   working in `/root/jan25` recreates `.omc/` there; it's gitignored.
