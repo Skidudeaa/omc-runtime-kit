@@ -35,6 +35,7 @@ SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
 KOTH_MODULES = ("koth.py", "koth_journal.py", "koth_git.py", "koth_scorer.py", "koth_runner.py", "koth_constraints.py")
+BUILD_MODULES = ("mod_bridge.py", "mod_transport.py", "build_worker.py", "build_observation.py", "build_storage.py", "antigravity.py", "doctrine.py")
 PINNED = [
     "src/team/governance.ts", "dist/team/governance.js", "src/cli/team.ts", "dist/cli/team.js",
     "src/cli/commands/team.ts", "dist/cli/commands/team.js", "src/cli/__tests__/multi-team-admission.test.ts",
@@ -53,7 +54,7 @@ PINNED = [
     "src/team/runtime-v2.ts", "dist/team/runtime-v2.js", "src/team/__tests__/pair-startup.test.ts",
     "src/team/tmux-session.ts", "src/lib/worktree-paths.ts", "src/team/__tests__/tmux-session.test.ts", "dist/team/tmux-session.js",
     "dist/team/state-paths.js", "dist/lib/worktree-paths.js", "dist/utils/config-dir.js", "dist/utils/encode-project-path.js",
-    "mod_bridge.py", "mod_transport.py", "build_worker.py",
+    *BUILD_MODULES,
     *KOTH_MODULES,
     "mods/omc/.claude-plugin/plugin.json", "mods/omc/hooks/hooks.json", "mods/omc/hooks/omc.mjs", "mods/omc/types/index.d.ts",
 ]
@@ -74,6 +75,11 @@ VITEST = [
 
 def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def compiled_input_identity() -> dict[str, str]:
+    """Inputs embedded in the native worker source and compiled bundles."""
+    return {name: sha(HERE / name) for name in ("runtime.patch", "OPERATING_CHARTER.md")}
 
 
 def run(args: list[str], cwd: Path) -> None:
@@ -225,13 +231,14 @@ def refresh_from_active(args) -> int:
     """Package Python/mod/prompt changes without rebuilding unchanged legacy JS.
 
     This performs no behavioral execution. Its manifest records that limit.
-    Changes to the legacy TypeScript patch require the full build path.
+    Changes to native compiled inputs require the full build path.
     """
     import launcher
     old = json.loads((STATE / "candidate.json").read_text())
     launcher.verify_candidate(old, check_baseline=True)
-    if old["patch_sha256"] != sha(HERE / "runtime.patch"):
-        raise ValueError("Legacy runtime patch changed; cannot reuse its compiled binaries")
+    if old.get("compiled_inputs") != compiled_input_identity():
+        raise ValueError("Native compiled-input proof is missing or changed; cannot reuse its compiled binaries. "
+                         "Run python3 workflow/build_candidate.py --stage-only for a full rebuild.")
     identity = source_identity(KIT)
     stage = storage.base(HOME) / "runtimes" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
     candidate = stage / "candidate"
@@ -245,7 +252,7 @@ def refresh_from_active(args) -> int:
             data = path.read_bytes()
             if str(original).encode() in data:
                 path.write_bytes(data.replace(str(original).encode(), str(candidate).encode()))
-    for name in ("mod_bridge.py", "mod_transport.py", "build_worker.py", *KOTH_MODULES,
+    for name in (*BUILD_MODULES, *KOTH_MODULES,
                  "conductor.py", "throttle.py", "typesafe_direction.py", "typesafe_service.py",
                  "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py",
                  "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py",
@@ -323,7 +330,7 @@ def build(args) -> int:
     shutil.copyfile(KIT / "runtime/python_runtime.py", candidate / "python_runtime.py")
     for name in ("coordinator.txt", "conductor.py", "throttle.py", "typesafe_direction.py", "typesafe_service.py", "dispatch_budget.py", "pair_runtime.py", "host_runtime.py", "process_observer.py", "workspace_preflight.py", "tripwire.py", "cage.py", "codex_cage.py", "subscription_guard.py", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md"):
         shutil.copyfile(HERE / name, candidate / name)
-    for name in ("mod_bridge.py", "mod_transport.py", "build_worker.py", *KOTH_MODULES):
+    for name in (*BUILD_MODULES, *KOTH_MODULES):
         shutil.copyfile(HERE / name, candidate / name)
     if freeze_source(KIT, candidate / "kit") != initial_source:
         raise ValueError("OMC source changed while freezing it; candidate was not activated")
@@ -348,6 +355,7 @@ def build(args) -> int:
         "source_archive_sha256": sha(SOURCE_ARCHIVE),
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "patch_sha256": sha(HERE / "runtime.patch"),
+        "compiled_inputs": compiled_input_identity(),
         "source_files": initial_source,
     }
     if source_identity(KIT) != initial_source:

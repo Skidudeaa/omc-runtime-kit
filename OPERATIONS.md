@@ -68,6 +68,8 @@ See [storage layout and retention](STORAGE.md) for the full map and archive insp
 
 Standalone Claude Code and Codex sessions can run in the same repository as OMC. The launch gate checks OMC-owned sessions, workers, and unresolved startup state. It does not treat every agent in the checkout as an OMC owner. Re-running `omc` reattaches to that project's existing OMC session.
 
+If startup reports that the tmux server did not respond, check `tmux list-sessions` from a separate terminal. A timeout there is a tmux server problem, not a missing OMC candidate. Do not kill the server or delete its socket: that can lose live sessions. Detach an interactive session with `Ctrl-b d`. OMC attachments open an independent terminal input descriptor, and runtime inspection uses null input, so shell file-flag resets cannot change the attachment's nonblocking input. The [October 12 recovery record](docs/OMC-TMUX-RECOVERY-2026-10-12.md) documents the observed failure and validation.
+
 ## Spending controls
 
 `omc --budget` reports raw worker traffic, cached input, model responses, and remaining team/worker launches. Raw traffic includes cached input and guardian responses; it does not measure the account's weighted weekly allowance. Token totals are **advisory**. The historical 5M session and 20M host thresholds appear in `advisory_reasons`, but never stop work or prevent a new project from launching. `token_policy` reports `advisory-v2`; `hard_limit_reached` remains false and `stop_reasons` remains empty for raw traffic.
@@ -124,3 +126,9 @@ Recovery commands (`omc team ...` and `omc step ...`) use the frozen supervised 
 Install activates the shared runtime and both command names transactionally. Rebuild the candidate only when its source/protocol changes and no supervised session is active. Runtime caches, pinned binaries, rollback transactions and old evaluation evidence retain their existing private paths under `~/.local/share/`; those are installation data, not additional source checkouts.
 
 See [HANDOFF.md](HANDOFF.md) for the active transaction and proof limits. No new superiority claim follows from making supervised work the default.
+
+The [October 12 disk recovery record](docs/OMC-DISK-RECOVERY-2026-10-12.md)
+documents DigitalOcean's build-worktree growth, restored headroom, cold cache
+relocation, and separate-volume allocation for new build jobs. Preserved build
+and cache data on `/root/scratch` is excluded from scratch expiry. Existing
+sessions retain their frozen runtime; new sessions receive the storage change.

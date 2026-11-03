@@ -5,12 +5,12 @@ and `stop`. `/omc-push [target or id]` queues an implementation continuation in
 the current conversation; `/omc-challenge [target or id]` queues a rival
 implementation. Both appear as complete commands in autocomplete. The argument
 forms `/omc push` and `/omc challenge` call the same handlers. Captured
-patches accompany rivals automatically. Push retains source, model/effort and
+patches accompany rivals automatically. Push retains source, provider/model/effort and
 remaining job allowance; each attempt has separate completion notices. The HUD
 shows source activity and delivery. The lead reads actual patches and integrates
 useful source while workers continue. See the root README for the CLI contract.
 
-New `omc` sessions use `mcp__omc__build` to launch the configured Codex worker
+New `omc` sessions use `mcp__omc__build` to launch the configured Codex or Antigravity Argon worker
 in an isolated worktree. No dev servers or tests are written or run. No
 acceptance registration or required independent review precedes implementation
 or integration. The lead builds and integrates alongside workers. Existing

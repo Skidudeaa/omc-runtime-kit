@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import fcntl
 import json
 import os
 import subprocess
@@ -17,6 +18,62 @@ import build_candidate
 
 
 class LauncherTests(unittest.TestCase):
+    def test_attachment_isolates_terminal_flags_and_closes_its_descriptor(self):
+        import pty
+        master, shell = pty.openpty()
+        attached = []
+        try:
+            def attach(args, **kwargs):
+                terminal = kwargs["stdin"]
+                attached.append(terminal)
+                self.assertEqual(os.ttyname(terminal), os.ttyname(shell))
+                os.set_blocking(terminal, False)
+                self.assertTrue(os.get_blocking(shell))
+                # A shell/job reset must not turn the server's read blocking.
+                os.set_blocking(shell, True)
+                self.assertFalse(os.get_blocking(terminal))
+                return subprocess.CompletedProcess(args, 7)
+            with mock.patch.object(launcher.os, "isatty", return_value=True), \
+                 mock.patch.object(launcher.os, "ttyname", return_value=os.ttyname(shell)), \
+                 mock.patch.object(launcher.subprocess, "run", side_effect=attach):
+                self.assertEqual(launcher.attach_session("test", {}), 7)
+            with self.assertRaises(OSError):
+                fcntl.fcntl(attached[0], fcntl.F_GETFL)
+        finally:
+            os.close(shell)
+            os.close(master)
+
+    def test_attachment_closes_private_terminal_on_failure(self):
+        import pty
+        master, shell = pty.openpty()
+        try:
+            with mock.patch.object(launcher.os, "isatty", return_value=True), \
+                 mock.patch.object(launcher.os, "ttyname", return_value=os.ttyname(shell)), \
+                 mock.patch.object(launcher.subprocess, "run", side_effect=OSError("attach failed")) as run:
+                with self.assertRaisesRegex(OSError, "attach failed"):
+                    launcher.attach_session("test", {})
+            with self.assertRaises(OSError):
+                fcntl.fcntl(run.call_args.kwargs["stdin"], fcntl.F_GETFL)
+        finally:
+            os.close(shell)
+            os.close(master)
+
+    def test_observe_cli_uses_frozen_build_transport_without_model_preflight(self):
+        argv = ["observe", "--input", "-"]
+        manifest = {"root": "/frozen/candidate"}
+        with mock.patch.object(launcher.sys, "argv", ["omc", "build", *argv]), \
+             mock.patch.object(launcher.release, "object_at", return_value=manifest), \
+             mock.patch.object(launcher, "verify_candidate") as verify, \
+             mock.patch.object(launcher.os, "execv") as execute, \
+             mock.patch.object(launcher, "inspect_worker_model") as preflight, \
+             mock.patch.object(launcher, "launch_b") as launch:
+            self.assertEqual(launcher.main(), 0)
+        verify.assert_called_once_with(manifest, check_baseline=False)
+        execute.assert_called_once_with(launcher.sys.executable,
+            [launcher.sys.executable, "/frozen/candidate/build_worker.py", *argv])
+        preflight.assert_not_called()
+        launch.assert_not_called()
+
     def test_budget_status_ignores_newer_status_cache(self):
         import contextlib
         import io
@@ -71,7 +128,7 @@ class LauncherTests(unittest.TestCase):
                  mock.patch.object(build_candidate, 'source_identity', return_value={}), \
                  mock.patch.object(build_candidate, 'live_b_sessions', return_value=[]):
                 with self.assertRaisesRegex(SystemExit, 'plugin not found'):
-                    build_candidate.build(SimpleNamespace(stage_only=stage_only, activate_staged=None, rebuild=True))
+                    build_candidate.build(SimpleNamespace(stage_only=stage_only, activate_staged=None, rebuild=True, refresh_from_active=False))
                 canonical.assert_called_once_with(build_candidate.HOME,
                     Path('/canonical/source') if stage_only else Path('/review/worktree'), register=not stage_only)
 
@@ -84,9 +141,123 @@ class LauncherTests(unittest.TestCase):
                  mock.patch.object(build_candidate.storage, 'canonical_source'), \
                  mock.patch.object(launcher, 'verify_candidate') as verify, \
                  mock.patch.object(build_candidate.shutil, 'copytree') as copy:
-                self.assertEqual(build_candidate.build(SimpleNamespace(stage_only=False, activate_staged=None, rebuild=False)), 0)
+                self.assertEqual(build_candidate.build(SimpleNamespace(stage_only=False, activate_staged=None, rebuild=False, refresh_from_active=False)), 0)
                 verify.assert_called_once_with({'root': '/verified/runtime'}, require_current_source=True)
                 copy.assert_not_called()
+
+    def test_compiled_input_identity_covers_patch_and_exact_charter_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = {'runtime.patch': b'patched native source\n',
+                      'OPERATING_CHARTER.md': b'RAW facts; replace the architecture.\r\n'}
+            for name, value in inputs.items():
+                (root / name).write_bytes(value)
+            with mock.patch.object(build_candidate, 'HERE', root):
+                self.assertEqual(build_candidate.compiled_input_identity(),
+                                 {name: hashlib.sha256(value).hexdigest() for name, value in inputs.items()})
+
+    def test_full_build_records_compiled_inputs_and_pins_doctrine(self):
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            kit, plugin = home / 'kit', home / 'plugin'
+            here = kit / 'workflow'
+            here.mkdir(parents=True)
+            for source in build_candidate.HERE.iterdir():
+                if source.is_file() and source.suffix in {'.py', '.txt', '.md', '.patch'}:
+                    (here / source.name).write_text('fixture source: ' + source.name)
+            (here / 'doctrine.py').write_text('DOCTRINE = "RAW facts"\n')
+            (here / 'runtime.patch').write_text('native patch input\n')
+            (here / 'OPERATING_CHARTER.md').write_text('RAW facts; disposable theories.\n')
+            for relative in ('kit.py', 'config/pinned-runtime.json', 'config/coordinator.md',
+                             'runtime/observer_session.py', 'runtime/python_runtime.py',
+                             'mods/omc/plugin.json', 'vendor/omc-source-5.4.0.tar.gz'):
+                path = kit / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixture source')
+            plugin_files = {
+                'skill-bodies/team/SKILL.md': '---\nname: team\n---\nTeam body',
+                'skill-bodies/autopilot/SKILL.md': '---\nname: autopilot\n---\nAutopilot body',
+                'bin/omc-pair-runtime': '#!/bin/sh\nexec __OMC_PAIR_PYTHON__ "$@"\n',
+                'src/utils/omc-cli-rendering.ts': "const cli = '__OMC_PAIR_RUNTIME__';\nconst path = '__OMC_PAIR_RUNTIME_PATH__';",
+                'src/team/worker-bootstrap.ts': "const charter = '__OMC_EXECUTION_CHARTER__';",
+            }
+            for relative, text in plugin_files.items():
+                path = plugin / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            with mock.patch.object(build_candidate, 'HOME', home), \
+                 mock.patch.object(build_candidate, 'KIT', kit), \
+                 mock.patch.object(build_candidate, 'HERE', here), \
+                 mock.patch.object(build_candidate, 'STATE', home / 'state'), \
+                 mock.patch.object(build_candidate, 'PLUGIN', plugin), \
+                 mock.patch.object(build_candidate, 'SOURCE_ARCHIVE', kit / 'vendor/omc-source-5.4.0.tar.gz'), \
+                 mock.patch.object(build_candidate, 'BASELINE_PINNED', []), \
+                 mock.patch.object(build_candidate, 'PINNED', ['coordinator.txt', 'OPERATING_CHARTER.md', 'doctrine.py']), \
+                 mock.patch.object(build_candidate, 'linked_repository', return_value=None), \
+                 mock.patch.object(build_candidate.storage, 'canonical_source'), \
+                 mock.patch.object(build_candidate, 'restore_kit_source'), \
+                 mock.patch.object(build_candidate, 'runtime_python', return_value='/usr/bin/python3'), \
+                 mock.patch.object(build_candidate, 'run'), \
+                 mock.patch.object(build_candidate, 'activate_candidate') as activate, redirect_stdout(io.StringIO()):
+                self.assertEqual(build_candidate.build(SimpleNamespace(
+                    stage_only=True, activate_staged=None, rebuild=True, refresh_from_active=False)), 0)
+                manifests = list(build_candidate.storage.base(home).glob('runtimes/*/candidate.json'))
+                self.assertEqual(len(manifests), 1)
+                manifest = json.loads(manifests[0].read_text())
+                expected = {name: hashlib.sha256((here / name).read_bytes()).hexdigest()
+                            for name in ('runtime.patch', 'OPERATING_CHARTER.md')}
+                self.assertEqual(manifest['compiled_inputs'], expected)
+                candidate = Path(manifest['root'])
+                self.assertEqual(manifest['files']['doctrine.py'], hashlib.sha256((here / 'doctrine.py').read_bytes()).hexdigest())
+                self.assertEqual((candidate / 'doctrine.py').read_bytes(), (here / 'doctrine.py').read_bytes())
+                literal = (candidate / 'src/team/worker-bootstrap.ts').read_text().removeprefix('const charter = ').removesuffix(';')
+                self.assertEqual(json.loads(literal), (here / 'OPERATING_CHARTER.md').read_text())
+                activate.assert_not_called()
+
+    def test_refresh_refuses_missing_or_changed_compiled_inputs_before_packaging(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'runtime.patch').write_text('current native patch\n')
+            (root / 'OPERATING_CHARTER.md').write_text('current execution charter\n')
+            with mock.patch.object(build_candidate, 'HERE', root), \
+                 mock.patch.object(build_candidate, 'STATE', root), \
+                 mock.patch.object(launcher, 'verify_candidate'), \
+                 mock.patch.object(build_candidate, 'source_identity') as source, \
+                 mock.patch.object(build_candidate.shutil, 'copytree') as copy, \
+                 mock.patch.object(build_candidate, 'publish_next') as publish:
+                expected = build_candidate.compiled_input_identity()
+                cases = [None, {**expected, 'OPERATING_CHARTER.md': 'previous-charter'},
+                         {**expected, 'runtime.patch': 'previous-patch'}]
+                for proof in cases:
+                    with self.subTest(proof=proof):
+                        manifest = {'root': '/previous/runtime', 'patch_sha256': expected['runtime.patch']}
+                        if proof is not None:
+                            manifest['compiled_inputs'] = proof
+                        (root / 'candidate.json').write_text(json.dumps(manifest))
+                        with self.assertRaisesRegex(ValueError, 'build_candidate.py --stage-only'):
+                            build_candidate.refresh_from_active(SimpleNamespace(publish_next=True))
+                source.assert_not_called()
+                copy.assert_not_called()
+                publish.assert_not_called()
+
+    def test_refresh_accepts_matching_compiled_inputs_past_guard(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proof = {'runtime.patch': 'patch-hash', 'OPERATING_CHARTER.md': 'charter-hash'}
+            (root / 'candidate.json').write_text(json.dumps({'root': '/previous/runtime', 'compiled_inputs': proof}))
+            with mock.patch.object(build_candidate, 'STATE', root), \
+                 mock.patch.object(launcher, 'verify_candidate') as verify, \
+                 mock.patch.object(build_candidate, 'compiled_input_identity', return_value=proof), \
+                 mock.patch.object(build_candidate, 'source_identity', side_effect=RuntimeError('packaging reached')) as source:
+                with self.assertRaisesRegex(RuntimeError, 'packaging reached'):
+                    build_candidate.refresh_from_active(SimpleNamespace(publish_next=False))
+                verify.assert_called_once_with({'root': '/previous/runtime', 'compiled_inputs': proof}, check_baseline=True)
+                source.assert_called_once_with(build_candidate.KIT)
 
     def test_managed_runtime_process_blocks_activation_without_a_tmux_pane(self):
         snapshot = launcher.release.RuntimeSnapshot((launcher.release.Process(7654321, 1,
@@ -147,10 +318,10 @@ class LauncherTests(unittest.TestCase):
                 start.assert_not_called()
 
     def test_review_model_and_deep_policy_reach_launch(self):
-        with mock.patch.object(launcher.sys, "argv", ["omc", "--review-model", "astra", "--worker-policy", "deep-first", "--worker-model", "sol", "build"]), \
+        with mock.patch.object(launcher.sys, "argv", ["omc", "--review-model", "astra", "--worker-policy", "deep-first", "--worker-model", "sol", "build feature"]), \
              mock.patch.object(launcher, "launch_b", return_value=0) as start:
             self.assertEqual(launcher.main(), 0)
-            start.assert_called_once_with(["build"], "deep-first", worker_model_override="gpt-6.1-sol", review_model_override="gpt-6-astra")
+            start.assert_called_once_with(["build feature"], "deep-first", worker_model_override="gpt-6.1-sol", review_model_override="gpt-6-astra")
 
     def test_review_only_sol_check_refuses_missing_model_without_launch(self):
         facts = {"lock_values": {"config": {"lead_model": "claude-fable-5-1[1m]"}, "paths": {"codex_worker": "/pinned/codex"}}}
@@ -289,16 +460,16 @@ class LauncherTests(unittest.TestCase):
                      mock.patch.object(launcher.release, "inspect_runtime", side_effect=snapshot), \
                      mock.patch.object(launcher.profiles, "require_chatgpt_login"), \
                      mock.patch.object(launcher.profiles, "require_model_available"), \
-                     mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": "", "ANTHROPIC_API_KEY": "fixture-only", "OPENAI_API_KEY": "fixture-only"}):
+                     mock.patch.dict(launcher.os.environ, {"CLAUDECODE": "", "OMC_TEAM_WORKER": "", "OMC_PAIR_ACTIVE": "", "OMC_EXECUTION_MODE": "managed", "ANTHROPIC_API_KEY": "fixture-only", "OPENAI_API_KEY": "fixture-only"}):
                     self.assertEqual(launcher.launch_b(["fixture one"]), 0)
                     first = attached[-1]
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
-                    self.assertEqual(record["effective_effort"], "medium")
+                    self.assertEqual(record["effective_effort"], "high")
                     self.assertEqual(record["lead_model"], "opus[1m]")
                     environment = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first, "#{pane_start_command}"], capture_output=True, text=True, check=True).stdout
                     launch_file = root / 'state/sessions' / (first + '.sh')
                     self.assertIn(str(launch_file), environment)
-                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-pair", launch_file.read_text())
+                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-routine", launch_file.read_text())
                     self.assertIn('cage.py', launch_file.read_text())
                     argv = shlex.split(launch_file.read_text().partition("\n")[2])
                     self.assertEqual(argv[argv.index("--model") + 1], "opus[1m]")
@@ -383,7 +554,8 @@ class LauncherTests(unittest.TestCase):
             source.parent.mkdir(parents=True)
             source.write_text("const PAIR_CLI = '__OMC_PAIR_RUNTIME__';\nconst PAIR_RUNTIME_PATH = '__OMC_PAIR_RUNTIME_PATH__';")
             (candidate / "coordinator.txt").write_text("CURRENT EFFORT POLICY")
-            (candidate / "OPERATING_CHARTER.md").write_text("SHARED EXECUTION CHARTER")
+            charter = 'SHARED EXECUTION CHARTER\nUse RAW "facts"; discard theories.\nPreserve literal \\paths.\n'
+            (candidate / "OPERATING_CHARTER.md").write_text(charter)
             worker = candidate / "src/team/worker-bootstrap.ts"
             worker.parent.mkdir(parents=True)
             worker.write_text("const charter = '__OMC_EXECUTION_CHARTER__';")
@@ -401,11 +573,12 @@ class LauncherTests(unittest.TestCase):
             self.assertNotIn('/Cellar/', wrapper.read_text())
             self.assertIn(str(candidate / "bin/omc-pair-runtime"), source.read_text())
             self.assertNotIn("__OMC_PAIR_RUNTIME__", source.read_text())
+            self.assertEqual(json.loads(worker.read_text().removeprefix('const charter = ').removesuffix(';')), charter)
+            self.assertEqual((candidate / 'coordinator.txt').read_text(), charter + '\nCURRENT EFFORT POLICY')
             for name in ("team", "autopilot"):
                 text = (candidate / "skill-bodies" / name / "SKILL.md").read_text()
                 self.assertIn("CURRENT EFFORT POLICY", text)
-                self.assertIn("SHARED EXECUTION CHARTER", text)
-                self.assertIn("SHARED EXECUTION CHARTER", worker.read_text())
+                self.assertIn(charter, text)
                 self.assertTrue(text.endswith("ORIGINAL BODY"))
 
     def test_trial_requires_verified_effective_profiles(self):

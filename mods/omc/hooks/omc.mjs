@@ -3,24 +3,29 @@
 const viewKey = { plugin: "omc", key: "view" };
 const BUILD = {
   name: "build",
-  description: "Build and carry product source into the project. start accepts a Git root or a plain folder and launches selected Codex in its own worktree. Plain folders and repositories without commits get a private snapshot of non-ignored files under OMC storage; never initialize or commit the user's project to dispatch a worker. Existing committed repositories use the requested seed or HEAD, preserving uncommitted owner changes without copying them. push continues a stopped/completed job in the SAME worktree with a concrete target and remaining allowance; challenge launches an independent implementation with a captured rival diff; diff returns a source packet; integrate applies finished source while refusing overlapping owner edits; status shows source activity and delivery; stop retains work. Read patches before integrating. No dev servers, suites or required reviewers. Defaults: selected model/effort (Astra medium otherwise), 1800 seconds and 2 million raw tokens TOTAL across pushes. Explicit budget overrides on push replace the total ceiling. Challenge has its own allowance.",
+  description: "Build and carry product source into the project. start accepts a Git root or a plain folder and launches the selected Codex or Antigravity Argon worker in its own worktree. Plain folders and repositories without commits get a private snapshot of non-ignored files under OMC storage; never initialize or commit the user's project to dispatch a worker. Existing committed repositories use the requested seed or HEAD, preserving uncommitted owner changes without copying them. push continues a stopped/completed job in the SAME worktree with a concrete target and remaining allowance; challenge launches an independent implementation with a captured rival diff; diff returns a source packet; integrate applies finished source while refusing overlapping owner edits; status shows source activity, observations and delivery; stop retains work. observe runs a bounded argv recipe in a stopped job's workspace (id), or the lead's workspace, and captures source identity and a receipt. Provide outcome, argv and optional timeout_seconds (1..300, default 60). The recipe writes OMC_OBSERVATION_RESULT JSON: {finding: supported|contradicted|inconclusive, observed: nonblank description, runtime?: {target, build_id?, source_tree?}, artifacts?: [paths relative to OMC_OBSERVATION_DIR]}. Exit zero alone is inconclusive. Read the receipt's source/runtime limits before claiming behavior. Run focused checks or the product when they resolve consequential uncertainty; no mandatory check or reviewer. Read patches before integrating. Defaults: selected model/effort (Astra/Argon high and Sol medium otherwise), 1800 seconds and 2 million raw tokens TOTAL across pushes. Explicit budget overrides on push replace the total ceiling. Challenge has its own allowance.",
   inputSchema: { type: "object", properties: {
-    operation: { type: "string", enum: ["start", "push", "challenge", "diff", "integrate", "status", "stop"] },
+    operation: { type: "string", enum: ["start", "push", "challenge", "diff", "integrate", "status", "stop", "observe"] },
     request: { type: "object", properties: {
       id: { type: "string" }, new_id: { type: "string", description: "Optional new job id for challenge; id names its rival." },
       workspace: { type: "string", description: "Git repository root or plain project directory." },
       seed: { type: "string", description: "Optional existing repository commit. Omit for plain folders or repositories without commits." },
-      objective: { type: "string" }, brief: { type: "string" },
-      target: { type: "string", description: "Required for push: concrete limitation or missing product connection to implement." },
+      objective: { type: "string" }, brief: { type: "string", description: "Relevant interfaces, known failures and original evidence pointers. For push, identify the source/observation exposing the target gap." },
+      outcomes: { type: "array", items: { type: "string", minLength: 1 }, description: "Optional concrete situation/result examples within the objective. Retained across push and challenge when omitted; [] clears examples. Context, not an exhaustive acceptance contract or prerequisite." },
+      outcome: { type: "string", minLength: 1, pattern: "\\S", description: "Required for observe: the concrete situation and expected result, fixed before running the recipe." },
+      argv: { type: "array", minItems: 1, items: { type: "string", minLength: 1 }, description: "Required for observe: executable and arguments, passed without shell interpolation. Supply id for a stopped job OR workspace for lead-authored source. The recipe writes its result to OMC_OBSERVATION_RESULT and artifacts under OMC_OBSERVATION_DIR." },
+      timeout_seconds: { type: "integer", minimum: 1, maximum: 300, default: 60, description: "Observation ceiling in seconds, bounded by the job's remaining allowance when observing a job." },
+      target: { type: "string", description: "Required for push: consequential change to the central mechanism, system bottleneck or inherited architecture needed by the original objective. Unverified behavior alone is not a defect." },
       rivals: { type: "array", maxItems: 4, items: { type: "string" }, description: "Build ids in the same project; their actual source patches are captured automatically." },
       scope: { type: "array", items: { type: "string" }, minItems: 1 },
-      model: { type: "string" }, effort: { type: "string", enum: ["medium", "high", "xhigh"] },
+      provider: { type: "string", enum: ["codex", "antigravity"], description: "Optional; inferred from an explicit model, otherwise retained on push/challenge. Argon uses Google account auth with credit overages disabled." },
+      model: { type: "string", description: "astra, sol, argon, or an exact supported model slug; Argon availability is checked in agy models." }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
       max_tokens: { type: "integer", minimum: 1 }, max_seconds: { type: "integer", minimum: 1 },
     }, additionalProperties: false },
   }, required: ["operation", "request"], additionalProperties: false },
 };
-const BUILD_DIRECTIVE = `OMC implementation mode. Start editing product source after reading the relevant facts. Use mcp__omc__build for Codex implementation assignments; the lead builds and integrates alongside workers. No dev servers. No writing or running tests, harnesses, mutation suites, smoke suites, or throwaway references. No design team or mandatory reviewer. Inspect the actual diff and report unexercised behavior as unverified. Integrate finished source promptly; do not wait for a future verification phase. Preserve unrelated work and security settings. The old work/acceptance and hill/scoring routes are disabled in this mode. Use the selected Codex workers. A connection error is not authorization to switch to Claude Agent; use omc build start via Bash for the same request and preserve the selected model and effort.`;
-const ADVANCE_DIRECTIVE = `Choose the highest-impact change inside the user's objective and build a connected result. Build start accepts plain folders; omit seed and let it create a private snapshot. Never git init or commit the user's project merely to satisfy worker dispatch. On each completion, use build diff and read its patch. Use build integrate for useful finished source. If a concrete limitation still keeps the requested outcome out of reach, use build push on the same job with that implementation target; useful gains remain in its worktree and its allowance does not reset. Use build challenge when a rival could materially improve the central mechanism: the engine supplies the actual rival patch. Keep building and integrating while it works. A filename count is only source activity, never a quality score or proof of wiring. A worker's summary is a claim; inspect the source. Complete the user's objective without inventing endless extra work. Do not launch more workers merely to produce plans. Never expand explicit user budgets automatically.`;
+const BUILD_DIRECTIVE = `OMC implementation mode. Start editing product source after reading the relevant facts. Use mcp__omc__build for implementation assignments with the selected provider; the lead builds and integrates alongside workers. Run a focused check or launch the product when it can resolve consequential uncertainty about the user's outcome. Use existing tools or a bounded build observe recipe; preserve the expected and actual behavior, source/runtime identity and evidence. No mandatory check, design team or reviewer. Inspect the actual diff and report unexercised behavior as unverified. Integrate finished source promptly; do not wait for an exhaustive verification phase. Preserve unrelated work and security settings. The old work/acceptance and hill/scoring routes are disabled in this mode. Use the selected build provider, model and effort. Argon is opt-in through model=argon or provider=antigravity; keep it on push/challenge unless explicitly changed. A connection error is not authorization to switch to Claude Agent; use omc build start via Bash for the same request and preserve the selected model and effort.`;
+const ADVANCE_DIRECTIVE = `Attack the system bottleneck inside the user's objective and build the strongest connected result. Replace the central mechanism or inherited architecture when raw evidence warrants it; a working local patch does not establish that the broader machine is right. While reading the project, supply a few concrete situation/result examples in optional outcomes, and existing interfaces, known failures and evidence pointers in brief; do not delay implementation for a complete list. Outcomes persist across push and challenge. Build start accepts plain folders; omit seed and let it create a private snapshot. Never git init or commit the user's project merely to satisfy worker dispatch. On completion, use build diff, read its patch and trace the outcomes through current source and entry points. Exercise consequential uncertainty with existing tools or build observe when its result could change the next action or prevent a false completion claim. Fix the expected outcome before running; read the actual result and captured source/runtime limits. An old screenshot or a different deployment cannot establish behavior of new source. Carry a consequential contradiction into the next push with its receipt; do not repeat an unchanged observation without a changed implementation or meaningful new question. Briefly distinguish implemented outcomes, observed behavior, concrete gaps and unverified behavior with source or observation pointers. Recheck worker claims and prior gaps; source inspection is not behavioral proof. Use build integrate for useful finished source. Push the consequential structural change the original objective needs, naming its user consequence in target and its raw evidence in brief. A small diff has no inherent merit. An unverified outcome alone is not a defect or a reason to rewrite. Useful gains remain in the same worktree and its allowance does not reset. Use build challenge when a rival could materially improve the central mechanism: the engine supplies the actual rival patch. Keep building and integrating while it works. Filename counts measure activity, not quality. Finish when the original objective is delivered, reporting uncertainty; never invent extra work. No mandatory ledger file, scoring phase or planning team. Never expand explicit user budgets automatically.`;
 const WORK = {
   name: "work",
   description: "Operate OMC's Conductor. add dispatches an outcome-sized assignment to the selected Astra/Sol worker; status reads raw evidence; decide answers a pending request; amend corrects acceptance with evidence; cancel abandons an item. help returns the exact registration and decision protocol. Native claims, budgets, independent review and integration rules still apply. Never script worker lifecycle or polling. Set the mission before the first assignment.",
@@ -124,9 +129,9 @@ function watch($) {
     if (!bound) throw new Error("OMC launcher environment is missing. Keep the selected Codex provider: use Bash with omc build start --input <JSON> for the same request. Do not substitute a Claude Agent. If CLI dispatch also fails, report its exact error.");
     watch($);
     let result;
-    if (operation === "add" || operation === "amend") {
-      // Real preflights may exceed process.run's ten-minute ceiling. The
-      // streaming API retains the registered timeout and aborts with the turn.
+    if (operation === "add" || operation === "amend" || (operation === "build" && request.operation === "observe")) {
+      // Preflights and observations retain their backend time ceilings instead
+      // of process.run's 30-second bridge timeout. Abort releases the stream.
       const stream = $.process.spawn({ argv: [bound.python, bound.bridge, operation],
         cwd: bound.project, input: JSON.stringify(request) });
       let stdout = "";
@@ -152,9 +157,11 @@ function watch($) {
     refreshing = true;
     try {
       const snapshot = await bridge($, "snapshot");
-      await $.state.set(viewKey, { ok: true, mission: snapshot.mission, rows: snapshot.rows, hills: snapshot.hills || [], builds: snapshot.builds || [] });
+      await $.state.set(viewKey, { ok: true, charter: snapshot.charter, mission: snapshot.mission, rows: snapshot.rows, hills: snapshot.hills || [], builds: snapshot.builds || [], observations: snapshot.observations || [] });
       if (deliver && snapshot.notices.length) {
-        const text = "[OMC — completed work and runtime observations]\n" + snapshot.notices.map(n =>
+        // Apply the frozen doctrine once per delivered batch, including queued
+        // push/challenge commands. Individual notice bodies remain replayable data.
+        const text = snapshot.charter + "\n[OMC — completed work and runtime observations]\n" + snapshot.notices.map(n =>
           `[notice ${n.id}] ${n.text}`).join("\n\n");
         const accepted = await $.prompt.submit({ text });
         if (!accepted.drop) await bridge($, "ack", { ids: snapshot.notices.map(n => n.id) });
@@ -176,14 +183,15 @@ async function advance($, action, target = "") {
   // this command returns. A reload keeps the request until delivery is accepted.
   await bridge($, "advance", { action, text: `[OMC ${action}: continue THIS conversation's task]\n`
     + "Use the user's objective, constraints, source and decisions already in this conversation. Do not ask them to restate the task or supply a job id you can resolve from the current work.\n"
-    + (target ? "User's specific target or job: " + target + "\n" : "Choose the highest-impact remaining opportunity inside the current objective.\n")
+    + (target ? "User's specific target or job: " + target + "\n" : "Attack the central mechanism, system bottleneck or inherited architecture limiting the original objective. Replace the approach when raw reality warrants it. Finish when the objective is delivered and report unverified behavior.\n")
     + (action === "push"
-      ? "Inspect the actual implementation. If it belongs to a completed OMC job, use build diff then build push with a concrete target, in the same worktree and within its remaining allowance. If the lead built it directly, continue implementing in the current project yourself; no worker job is required. Respect any active writer's ownership. Integrate useful changes as you go."
-      : "Challenge the current implementation's most consequential limitation. For an existing OMC job, use build challenge so the rival receives its captured diff. If the lead built it directly, use build start with the current objective and owned paths, supplying the actual current diff and source locations in the brief. Include relevant uncommitted work as evidence. The rival must implement a stronger mechanism; the lead continues building and integrating alongside it.")
-    + "\nPreserve the selected Codex model and effort. No dev servers or tests. Honor existing budgets. If a bound tool is unavailable, use the same operation through omc build via Bash; do not substitute a Claude subagent."
+      ? "Trace the outcome examples through current source and entry points. Recheck worker claims and old gaps. Distinguish implemented, concretely missing and unverified outcomes with source or existing observation pointers; unverified alone is not a defect. If the implementation belongs to a completed OMC job, use build diff then build push with the central mechanism, system bottleneck or inherited architecture to change, its user consequence in target and raw evidence in brief, in the same worktree and remaining allowance. Preserve useful results while replacing working layers that constrain the objective. If the lead built it directly, apply the same reasoning and continue in the current project yourself; no worker job is required. Respect active writer ownership. Integrate useful changes as you go."
+      : "Challenge the current implementation's central mechanism and inherited architecture against raw reality and the original objective. For an existing OMC job, use build challenge so the rival receives its captured diff. If the lead built it directly, use build start with the current objective and owned paths, supplying the actual current diff and source locations in the brief. Include relevant uncommitted work as evidence. The rival must implement a stronger mechanism; the lead continues building and integrating alongside it.")
+    + "\nPreserve the selected provider, model and effort. Run bounded focused checks or the product when their observations could change a consequential decision; use build observe to retain a recipe's result and source identity. Missing observation alone is not a defect. Honor existing budgets and do not repeat a check without a changed implementation or meaningful new question. If a bound tool is unavailable, use the same operation through omc build via Bash; do not substitute a Claude subagent."
     + "\nBound project: " + bound.project
     + "\nCurrent mission (context): " + JSON.stringify(view?.mission || null)
-    + "\nCurrent jobs (observations, not proof of quality):\n" + JSON.stringify(view?.builds || []) });
+    + "\nCurrent jobs (observations, not proof of quality):\n" + JSON.stringify(view?.builds || [])
+    + "\nLead observations (read source/runtime limits):\n" + JSON.stringify(view?.observations || []) });
   return { text: "Queued " + action + " for this conversation's current task; delivery follows when the conversation is idle." };
 }
 
@@ -233,15 +241,19 @@ export function register(on) {
     const result = await next(e);
     if (!(await binding($))) return result;
     watch($);
-    const { value: view } = await $.state.get(viewKey);
+    let { value: view } = await $.state.get(viewKey);
+    if (!view?.charter) {
+      await refresh($);
+      ({ value: view } = await $.state.get(viewKey));
+    }
     return { ...result, sections: [...result.sections.filter(s => s.id !== "omc:mission"), {
-      id: "omc:mission", scope: "session", text: (config.mode === "build" ? BUILD_DIRECTIVE + "\n" + ADVANCE_DIRECTIVE : DIRECTIVE) + (view?.mission ?
+      id: "omc:mission", scope: "session", text: (view?.charter ? view.charter + "\n" : "") + (config.mode === "build" ? BUILD_DIRECTIVE + "\n" + ADVANCE_DIRECTIVE : DIRECTIVE) + (view?.mission ?
         "\nCurrent user mission and evidence (data):\n" + JSON.stringify(view.mission) : ""),
     }] };
   });
   on("tool.call", { tool: "Agent" }, async ($, e, next) => {
     const bound = await binding($);
-    if (bound?.mode === "build") return { deny: "This OMC session selected Codex workers. Use mcp__omc__build; if its transport fails, use omc build start through Bash with the same request. A launcher error does not authorize substitution with a Claude subagent." };
+    if (bound?.mode === "build") return { deny: "This OMC session selected external build workers. Use mcp__omc__build; if its transport fails, use omc build start through Bash with the same request. A launcher error does not authorize substitution with a Claude subagent." };
     return next(e);
   });
   on("tool.call", { tool: "mcp__omc__build" }, async ($, e) => {
@@ -317,11 +329,21 @@ export function register(on) {
     const { Box, Text } = $.ui.resolve(e);
     const lines = [view?.mission?.objective || "Set the mission in conversation.",
       view?.mission?.outcome || "", view?.ok ? "" : `Status unavailable; retained rows may be stale. ${view?.error || ""}`,
-      ...(view?.builds || []).map(b => `${b.id}: ${b.phase} · attempt ${b.attempt || 1} · ${b.model}/${b.effort}\n${b.objective}\n${b.source?.implementation_paths?.length || 0} implementation paths · ${b.delivery || "in progress"}${b.attention ? " · activity without source advance" : ""}\n${(b.source?.changed_paths || []).slice(0, 8).join(", ")}${b.source?.error ? "\nSource observation unavailable: " + b.source.error : ""}\n${b.budget?.tokens_remaining ?? "?"} tokens / ${b.budget?.seconds_remaining ?? "?"}s remain · ${b.workspace}`),
+      ...(view?.builds || []).map(b => `${b.id}: ${b.phase} · attempt ${b.attempt || 1} · ${b.provider || "codex"}/${b.model}/${b.effort}\n${b.objective}\n${b.source?.implementation_paths?.length || 0} implementation paths · ${b.delivery || "in progress"}${b.attention ? " · activity without source advance" : ""}\n${(b.source?.changed_paths || []).slice(0, 8).join(", ")}${b.source?.error ? "\nSource observation unavailable: " + b.source.error : ""}\n${b.budget?.tokens_remaining ?? "?"} tokens / ${b.budget?.seconds_remaining ?? "?"}s remain · ${b.workspace}${(b.observations || []).map(o => "\n" + observationLine(o)).join("")}`),
+      ...(view?.observations || []).map(o => observationLine(o)),
       ...(view?.hills || []).map(h => hillLine(h)),
       ...(view?.rows || []).map(r => `${r.work_id}: ${r.phase}\n${r.worker} · ${r.continuity} · lease ${r.lease} · ${r.pending}`)];
     return Box({ flexDirection: "column", paddingX: 1, children: lines.filter(Boolean).map(text => Text({ children: text })) });
   });
+}
+
+function observationLine(observation) {
+  const runtime = observation.runtime || {};
+  const source = observation.source || {};
+  const identity = runtime.binding === "reported" ? "runtime source match reported" : runtime.binding === "mismatch" ? "runtime source mismatch" : "runtime source unknown";
+  const drift = observation.source_unchanged === false ? " · source changed during observation" : "";
+  const status = observation.status && observation.status !== "complete" ? " · " + observation.status : "";
+  return `Observation ${observation.finding || "inconclusive"}${status}: ${observation.outcome}\n${observation.observed || "No result yet"}\nCaptured source ${(source.tree || "unknown").slice(0, 12)} · ${identity}${drift}${runtime.target ? " · " + runtime.target : ""}${runtime.build_id ? " · build " + runtime.build_id : ""}\n${observation.receipt}${observation.error ? "\n" + observation.error : ""}`;
 }
 
 function hillLine(hill) {

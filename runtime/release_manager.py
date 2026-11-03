@@ -238,7 +238,18 @@ def inspect_runtime() -> RuntimeSnapshot:
     template = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_start_command}"
     for socket in sorted(sockets, key=lambda item: item or ""):
         args = [tmux, *(["-S", socket] if socket else []), "list-panes", "-a", "-F", template]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=10)
+        try:
+            # Even read-only tmux clients reset stdin's file flags on exit.
+            # Do not give inspection a descriptor shared with an attachment.
+            result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired as error:
+            target = socket or os.environ.get("TMUX", "").split(",", 1)[0] or "default socket"
+            raise ReleaseError(
+                f"tmux server did not respond within 10 seconds ({target}). "
+                "OMC cannot inspect live sessions; launch or maintenance was stopped. "
+                "Check tmux from a separate terminal. No sessions were stopped; "
+                "do not kill the server to clear this error."
+            ) from error
         if result.returncode:
             if re.search(r"no server running|(?:error connecting to|failed to connect to).*No such file", result.stderr, re.I):
                 continue

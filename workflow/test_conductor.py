@@ -962,10 +962,15 @@ class WorkVerbs(Base):
 class LeadInstructions(unittest.TestCase):
     def test_lead_documents_use_the_five_verbs_without_lifecycle_mechanics(self):
         here = Path(conductor.__file__).resolve().parent
+        # Managed leads receive STEP_PROTOCOL.md by path (launcher, explicit
+        # managed/hill mode); coordinator.txt is the default direct-build doctrine
+        # and must route Conductor work there instead of teaching it.
+        protocol = (here / "STEP_PROTOCOL.md").read_text()
+        for verb in ("add", "status", "decide", "amend", "cancel"):
+            self.assertIn(verb, protocol)
+        self.assertIn("--workflow managed", (here / "coordinator.txt").read_text())
         for name in ("coordinator.txt", "STEP_PROTOCOL.md"):
             text = (here / name).read_text()
-            for verb in ("add", "status", "decide", "amend", "cancel"):
-                self.assertIn(verb, text)
             for stale in ("Claims expire after 15 minutes", "lead calls `step bind`", "launch native teams asynchronously",
                           "Checkpoints and heartbeats do not renew", "stop the old team through native shutdown"):
                 self.assertNotIn(stale, text, name)

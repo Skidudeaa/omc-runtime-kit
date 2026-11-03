@@ -26,6 +26,7 @@ import time
 import threading
 from typing import Any
 import uuid
+import antigravity
 
 try:
     import worker_profiles as profiles
@@ -45,6 +46,7 @@ CHALLENGER_SCHEMA = {"type": "object", "properties": {"mechanism": {"type": "str
 REFEREE_SCHEMA = {"type": "object", "properties": {"winner": {"type": "string", "enum": ["candidate", "champion"]},
                   "reason": {"type": "string"}}, "required": ["winner", "reason"], "additionalProperties": False}
 RATE_LIMIT = re.compile(r"rate[ _-]?limit|usage limit|too many requests|\b429\b", re.I)
+RECONNECT = re.compile(r"Reconnecting\.\.\. \d+/\d+\b")
 
 
 def _write(path: Path, value: Any, *, exclusive: bool = False) -> None:
@@ -157,6 +159,7 @@ def _stop_members(group: int, *, exclude: int | None = None) -> bool:
 
 def runner_environment(env: dict[str, str]) -> dict[str, str]:
     clean = profiles.subscription_environment(env)
+    clean = antigravity.environment(clean)
     # The standalone hill has no Conductor lease. Inheriting the operator's
     # identity would send its user hooks to an unrelated pair ledger.
     for key in list(clean):
@@ -167,6 +170,8 @@ def runner_environment(env: dict[str, str]) -> dict[str, str]:
 
 
 def _binary(runner: str) -> str:
+    if runner == "antigravity":
+        return antigravity.binary()
     if runner == "codex":
         lock = Path.home() / ".config/claude-omc/runtime-lock.json"
         if lock.exists():
@@ -199,7 +204,10 @@ def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bo
     found = profiles.inventory(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")), workspace)
     settings = {
         "forced_login_method": "chatgpt", "model_provider": "openai", "model_reasoning_effort": effort,
-        "service_tier": "default", "features": {"fast_mode": False},
+        # Global memories inject other projects' sessions into an isolated
+        # worker and its writes to ~/.codex/memories fail in the sandbox; ChatGPT
+        # app connectors are remote MCP endpoints a build never needs.
+        "service_tier": "default", "features": {"fast_mode": False, "memories": False, "apps": False},
         "approval_policy": "on-request", "approvals_reviewer": "auto_review",
         "skills": {"include_instructions": False, "bundled": {"enabled": False}},
         "sandbox_workspace_write": {"writable_roots": []},
@@ -241,10 +249,14 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
            token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool, effort: str) -> dict:
     if type(token_allowance) is not int or token_allowance <= 0 or type(timeout_seconds) is not int or timeout_seconds <= 0:
         raise ValueError("Runner token allowance and timeout must be positive integers")
-    if effort not in {"medium", "high", "xhigh"}:
+    if effort not in ({"low", "medium", "high", "xhigh"} if runner == "antigravity" else {"medium", "high", "xhigh"}):
         raise ValueError("Runner effort must be medium, high or xhigh")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("Runner prompt must be nonempty")
+    # Cover every build attempt, hill challenger and read-only referee before
+    # its immutable prompt is hashed, written and dispatched to the provider.
+    from doctrine import compose
+    prompt = compose(prompt)
     workspace = _workspace(workspace)
     job = job_dir.expanduser().resolve()
     if job == workspace or job.is_relative_to(workspace):
@@ -270,6 +282,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     if runner == "codex":
         profiles.validate_subscription_provider(Path(env.get("CODEX_HOME", Path.home() / ".codex")), workspace)
         profiles.require_chatgpt_login(real, env)
+    elif runner == "antigravity":
+        antigravity.preflight(real, model, env, workspace)
     else:
         status = subprocess.run([real, "auth", "status"], env=env, capture_output=True, text=True, timeout=25)
         try:
@@ -294,7 +308,10 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
             raise ValueError("Partially admitted runner schema differs")
     else:
         _write(job / "schema.json", schema, exclusive=True)
-    argv = _claude_argv(real, job) if referee else _codex_argv(real, workspace, job, model, read_only, effort)
+    argv = (antigravity.argv(real, job, model, effort, timeout_seconds, read_only) if runner == "antigravity"
+            else _claude_argv(real, job) if referee else _codex_argv(real, workspace, job, model, read_only, effort))
+    if runner == "antigravity":
+        _write(job / "input.jsonl", {"event": "user", "message": {"content": prompt}})
     launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model, "effort": effort,
               "workspace": str(workspace), "argv": argv, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "token_allowance": token_allowance, "timeout_seconds": timeout_seconds,
@@ -325,8 +342,8 @@ def _start(job_dir: Path, **kwargs) -> dict:
 
 def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = "gpt-6-astra",
           token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "medium") -> dict:
-    if runner != "codex":
-        raise ValueError("Only --runner codex is implemented for challengers")
+    if runner not in {"codex", "antigravity"}:
+        raise ValueError("Build runner must be codex or antigravity")
     return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,
                   token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False, effort=effort)
 
@@ -344,8 +361,25 @@ def _usage(usage: dict, *, claude: bool = False) -> dict[str, int]:
     cached = count("cache_read_input_tokens") if claude else count("cached_input_tokens")
     inputs = count("input_tokens") + (cached + count("cache_creation_input_tokens") if claude else 0)
     outputs = count("output_tokens")
-    return {"input_tokens": inputs, "output_tokens": outputs, "cached_input_tokens": cached,
-            "tokens": max(inputs + outputs, count("total_tokens"))}
+    return charged({"input_tokens": inputs, "output_tokens": outputs, "cached_input_tokens": cached,
+                    "processed_tokens": max(inputs + outputs, count("total_tokens"))})
+
+
+def charged(usage: dict) -> dict:
+    """Set allowance-charged `tokens` to processed tokens minus cache re-reads.
+
+    Agent loops resend their whole context every turn; across 53 recorded build
+    attempts 95% of input was cache reads, and every token_limit stop happened at
+    4-12% of the cap in fresh work. `processed_tokens` keeps the raw total.
+    """
+    return {**usage, "tokens": max(0, usage["processed_tokens"] - usage.get("cached_input_tokens", 0))}
+
+
+def charged_tokens(record: dict) -> int:
+    """Allowance charge of a stored progress/result receipt, including pre-split receipts."""
+    if "processed_tokens" in record or "input_tokens" not in record:
+        return record.get("tokens", 0)
+    return max(0, record.get("tokens", 0) - record.get("cached_input_tokens", 0))
 
 
 class Events:
@@ -357,6 +391,7 @@ class Events:
         self.cumulative: dict = {}
         self.models: set[str] = set()
         self.errors: list[str] = []
+        self.retries: list[str] = []
         self.result = ""
         self.structured = None
         self.thread_id = None
@@ -365,6 +400,9 @@ class Events:
         self.events = 0
         self.usage_observed = False
         self.usage_complete = False
+        self.terminal_status = None
+        self.thinking_tokens = 0
+        self.completed_steps: set[tuple] = set()
         self.activity = {"messages": 0, "commands": 0, "file_changes": 0}
 
     def error(self, message: str) -> None:
@@ -380,6 +418,9 @@ class Events:
 
     def feed(self, event: dict) -> None:
         self.events += 1
+        if self.runner == "antigravity":
+            self._antigravity(event)
+            return
         kind = event.get("type")
         for node in (event, event.get("payload", {}), event.get("message", {}), event.get("item", {})):
             if isinstance(node, dict) and isinstance(node.get("model"), str):
@@ -399,6 +440,10 @@ class Events:
         elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
             self.turns.append(_usage(event["usage"]))
             self.usage_observed = self.usage_complete = True
+        elif kind == "error" and RECONNECT.match(str(event.get("message", ""))):
+            # Codex's own transport retry. A retry that never recovers ends in
+            # turn.failed or a non-retry error, which still records the failure.
+            self.retries.append(str(event["message"])[:300])
         elif kind in ("error", "turn.failed"):
             error = event.get("error", event)
             self.error(str(error.get("message", error)) if isinstance(error, dict) else str(error))
@@ -429,8 +474,43 @@ class Events:
             if isinstance(retry, (int, float)) and retry > 0:
                 self.retry_after_seconds = max(self.retry_after_seconds, retry)
 
+    def _antigravity(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "init":
+            self.thread_id = event.get("conversation_id")
+            model = event.get("init", {}).get("model")
+            if isinstance(model, str):
+                self.models.add(model)
+        elif kind == "step_update":
+            step = event.get("step_update", {})
+            key = (step.get("conversation_id"), step.get("step_index"))
+            if step.get("state") == "DONE" and key not in self.completed_steps:
+                self.completed_steps.add(key)
+                counter = {"agent_response": "messages", "run_command": "commands",
+                           "write_to_file": "file_changes", "replace_file_content": "file_changes",
+                           "multi_replace_file_content": "file_changes"}.get(step.get("step_type"))
+                if counter:
+                    self.activity[counter] += 1
+                if isinstance(step.get("usage"), dict):
+                    self.responses[str(key)] = antigravity.usage(step["usage"])
+                    self.usage_observed = True
+        elif kind == "result":
+            result = event.get("result", {})
+            self.thread_id = result.get("conversation_id") or self.thread_id
+            self.terminal_status = result.get("status")
+            self.result = result.get("response", "")
+            self.structured = result.get("structured_output")
+            if isinstance(result.get("usage"), dict):
+                self.cumulative = antigravity.usage(result["usage"])
+                self.thinking_tokens = self.cumulative["thinking_tokens"]
+                self.usage_observed = True
+                self.usage_complete = all(type(result["usage"].get(key)) is int and result["usage"][key] >= 0
+                                          for key in ("input_tokens", "output_tokens", "total_tokens"))
+            if self.terminal_status != "SUCCESS":
+                self.error(str(result.get("error") or self.terminal_status or "Missing terminal status"))
+
     def snapshot(self) -> dict:
-        keys = ("tokens", "input_tokens", "output_tokens", "cached_input_tokens")
+        keys = ("tokens", "processed_tokens", "input_tokens", "output_tokens", "cached_input_tokens")
         # CLI versions expose either response records, cumulative totals or the
         # exec turn total. These are overlapping views, never additive streams.
         count = {key: max(sum(r.get(key, 0) for r in self.responses.values()),
@@ -444,9 +524,11 @@ class Events:
         return {**count, "usage_source": f"{self.runner} JSON events", "observed_models": sorted(self.models),
                 "structured": structured, "result": self.result, "thread_id": self.thread_id,
                 "rate_limited": self.rate_limited, "retry_after_seconds": self.retry_after_seconds,
+                "transport_retries": len(self.retries),
                 "error": ("Provider rate limit" if self.rate_limited else "Provider reported a failure") if self.errors else "",
                 "events": self.events, "activity": dict(self.activity),
-                "usage_observed": self.usage_observed, "usage_complete": self.usage_complete}
+                "usage_observed": self.usage_observed, "usage_complete": self.usage_complete,
+                "terminal_status": self.terminal_status, "thinking_tokens": self.thinking_tokens}
 
 
 def _recover_events(job: Path, provider: str) -> Events:
@@ -511,7 +593,13 @@ def _supervise_owned(job: Path) -> int:
         prompt = (job / "prompt.txt").read_bytes()
         if hashlib.sha256(prompt).hexdigest() != launch["prompt_sha256"]:
             raise ValueError("Runner prompt changed after admission")
-        with (job / "prompt.txt").open("rb") as incoming:
+        incoming_path = job / ("input.jsonl" if launch["runner"] == "antigravity" else "prompt.txt")
+        if launch["runner"] == "antigravity":
+            antigravity.check_settings(Path.home())
+            incoming_value = json.loads(incoming_path.read_text())
+            if incoming_value != {"event": "user", "message": {"content": prompt.decode()}}:
+                raise ValueError("Antigravity input changed after admission")
+        with incoming_path.open("rb") as incoming:
             child = subprocess.Popen(launch["argv"], cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
                                      stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         _write(job / "provider.json", {"pid": child.pid, "started": process_identity(child.pid),
@@ -527,6 +615,9 @@ def _supervise_owned(job: Path) -> int:
             while True:
                 if cancel_requested or (job / "cancel.json").exists():
                     reason = "cancelled"
+                elif launch["runner"] == "antigravity" and any(model != launch["model"] for model in events.models):
+                    events.error("Antigravity reported a model different from the pinned selection")
+                    reason = "model_mismatch"
                 elif time.monotonic() - begun >= launch["timeout_seconds"]:
                     reason = "wall_clock_limit"
                 elif events.snapshot()["tokens"] >= launch["token_allowance"]:
@@ -594,6 +685,9 @@ def _supervise_owned(job: Path) -> int:
         safe = _stop_members(mine["group"], exclude=mine["pid"]) and safe
         if child is not None and child.poll() is not None:
             exit_code = child.wait()
+    if launch["runner"] == "antigravity" and any(model != launch["model"] for model in events.models):
+        events.error("Antigravity reported a model different from the pinned selection")
+        reason = reason or "model_mismatch"
     snapshot = events.snapshot()
     structured = snapshot["structured"]
     shape_ok = isinstance(structured, dict)
@@ -601,12 +695,17 @@ def _supervise_owned(job: Path) -> int:
         shape_ok = set(structured) == {"winner", "reason"} and structured.get("winner") in {"candidate", "champion"} and isinstance(structured.get("reason"), str) and bool(structured["reason"].strip())
     elif shape_ok:
         shape_ok = set(structured) == {"mechanism", "summary"} and all(isinstance(structured.get(key), str) and structured[key].strip() for key in ("mechanism", "summary"))
-    ok = exit_code == 0 and not reason and not snapshot["error"] and shape_ok
+    terminal_ok = launch["runner"] != "antigravity" or snapshot["terminal_status"] == "SUCCESS"
+    ok = exit_code == 0 and not reason and not snapshot["error"] and shape_ok and terminal_ok
     result = {"version": VERSION, "job_id": launch["job_id"], "runner": launch["runner"],
               "done": True, "ok": ok and safe, "writers_stopped": safe, "exit_code": exit_code,
               "stop_reason": reason, "elapsed_seconds": time.monotonic() - begun, "completed_at": time.time(),
               "token_allowance": launch["token_allowance"],
               "token_overshoot": max(0, snapshot["tokens"] - launch["token_allowance"]), **snapshot}
+    if reason and result["error"]:
+        # The runner's own stop decision explains the exit; a provider message
+        # seen earlier in the stream is kept as evidence, not as the cause.
+        result["provider_error"], result["error"] = result["error"], reason
     if not ok and not result["error"]:
         result["error"] = reason or f"Provider exited {exit_code} without a structured result"
     _write(job / "result.json", result, exclusive=True)
@@ -673,7 +772,7 @@ def _rate_root() -> Path:
 
 @contextmanager
 def _rate_journal(runner: str):
-    if runner not in {"codex", "claude"}:
+    if runner not in {"codex", "claude", "antigravity"}:
         raise ValueError("Unknown runner")
     root = _rate_root()
     root.mkdir(parents=True, exist_ok=True)

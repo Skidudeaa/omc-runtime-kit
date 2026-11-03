@@ -14,3 +14,6 @@ dist/
 .agents/
 skills-lock.json
 mods/*/.claude-plugin/types/
+
+# Browser-automation scratch output; never source.
+.playwright-mcp/

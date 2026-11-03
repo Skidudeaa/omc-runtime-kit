@@ -1,5 +1,7 @@
 # Current OMC handoff
 
+Latest trial, October 6, 2026: [outcome-guided build continuation](HANDOFF-2026-10-06-OUTCOME-CONTINUATION.md) is selected for new Mac and DigitalOcean sessions. All 48 runtime source files match across hosts. Existing sessions keep their frozen runtime. Syntax and package integrity were checked; behavioral execution was not run. The deployment statements below are historical.
+
 Start here: [everyday instructions](README.md), [next adaptations](HANDOFF-NEXT-ADAPTATIONS.md), and [current Mac/DigitalOcean deployment](HANDOFF-2026-09-29-THREE-PILLARS.md). The Three Pillars runtime and subscription guards are active on both hosts; DigitalOcean activation completed September 30, 2026. The selected everyday command is Fable lead, Astra high implementation, Sol xhigh review. Entries below retain historical state and are not current deployment instructions.
 
 Latest: [Night/Governor in Redline, residual-lab fixes, worktree cleanup, OMC worktree leak](HANDOFF-2026-09-28-NIGHT-REDLINE-CLEANUP.md). Redline gains the Night scheduler and Governor limit (installed on the droplet, probe passed). 76 leaked OMC worktrees removed from somaNotes with `refs/omc-preserved/20260928/*` recovery. **Next: fix the leak** — OMC's own `.omc/state` files make every run worktree look dirty, so shutdown preserves them all. Launcher liveness fix `a4a3d34` is committed but not deployed.

@@ -1646,7 +1646,16 @@ def main() -> int:
                           codex_home / "sessions", log=log, budget_file=args.budget_file)
     log({"event": "start", "session": args.session, "journal": str(journal.root), "pid": os.getpid(),
          "lead_session_id": args.lead_session_id})
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    def terminated(*_):
+        # Normal exit kills a lead-less, work-less session; a signal used to skip
+        # that, leaving dead remain-on-exit worker panes holding the session open.
+        orphan = lead.session_exists() and not lead.alive() and not conductor.live_work()
+        log({"event": "exit", "reason": "sigterm_orphan_session" if orphan else "sigterm"})
+        if orphan:
+            lead.kill_session()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, terminated)
     while True:
         try:
             conductor.tick()

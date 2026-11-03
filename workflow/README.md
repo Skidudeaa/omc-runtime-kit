@@ -1,13 +1,41 @@
 # Direct implementation is the default
 
 New `omc` sessions use `mcp__omc__build` to launch the configured Codex worker
-in an isolated worktree. No dev servers or tests are written or run. No
+in an isolated worktree. Focused checks and scoped product interactions can
+resolve consequential uncertainty within existing permissions and allowance. No
 acceptance registration or required independent review precedes implementation
 or integration. The lead builds and integrates alongside workers. Existing
 sessions remain on their frozen runtime.
 
+`omc build observe --input JSON` runs a bounded project recipe against a stopped
+job (`id`) or lead-owned source (`workspace`). Supply `outcome`, an explicit
+`argv` string array, and optional `timeout_seconds` (1..300, default 60). The job's
+remaining allowance also bounds its observation. Recipes run in the source
+workspace and write their structured result to `OMC_OBSERVATION_RESULT`, using
+`OMC_OBSERVATION_DIR` for scoped artifacts. `OMC_OBSERVATION_SOURCE_TREE` supplies
+the captured starting tree identity. The result requires `finding`
+(`supported`, `contradicted`, `inconclusive`) and `observed`; optional `runtime`
+contains `target`, optional `build_id`/`source_tree`, and optional `artifacts`
+contains paths relative to the observation directory. Exit zero alone is
+inconclusive. Captured source identity and a recipe's reported runtime identity
+are distinct; a reported match does not independently prove a deployed build.
+Source changes during collection, or a failed source recapture, downgrade the
+finding to inconclusive and preserve the recipe's reported finding.
+See the [request and result example](../README.md#exercise-one-consequential-outcome).
+
+Use actual contradictions and evidence in the next same-worktree push. Unknown
+behavior alone is not a defect. No universal verification phase, repeated check
+without a new reason, required reviewer or automatic model comparison is added.
+
 The Conductor and hill documentation below describes explicitly selected
 `--workflow managed` and `--workflow hill` modes, not the default.
+
+Build jobs can use a separate mounted volume through
+`~/.config/claude-omc/build-storage.json`. The allocator preserves their existing
+public paths and refuses allocation if the configured mount is unavailable or
+nearly full. DigitalOcean uses `/root/scratch`; hosts without configuration keep
+their existing storage behavior. Existing sessions retain their frozen allocator.
+See the [disk recovery and storage record](../docs/OMC-DISK-RECOVERY-2026-10-12.md).
 
 ## Historical workflow reference
 
@@ -38,9 +66,11 @@ The shared [execution charter](OPERATING_CHARTER.md) is injected into the instal
 
 ## Dependency
 Uses the shared runtime in the parent directory (`../runtime/release_manager.py`). No second checkout is required. `OMC_KIT` remains an advanced override.
-Both variants use the shared Codex worker wrapper. Legacy defaults to `omc-worker/medium`; supervised implementation defaults to `omc-pair/medium`. Select `--worker-policy high-first` for `omc-routine/high`, or `deep-first` for `omc-deep/xhigh`. Independent review uses `omc-review/xhigh`; high and xhigh implementation need no exception reason. `--worker-model astra|sol` selects builders; `--review-model astra|sol` independently selects critic and reviewer roles. Omitted review selection follows the builder. Startup verifies every managed profile. Workers receive no automatic skills catalog or plugin MCPs; include a relevant skill path only when needed. `omc --check` verifies candidate integrity and shared runtime isolation without inference. Existing sessions retain the context loaded at startup.
+Both variants use the shared Codex worker wrapper. Legacy defaults to `omc-worker/medium`; supervised Astra implementation defaults to `omc-routine/high`, while Sol defaults to `omc-pair/medium`. Select `--worker-policy medium-first` for `omc-pair/medium`, `high-first` for `omc-routine/high`, or `deep-first` for `omc-deep/xhigh`. Independent review uses `omc-review/xhigh`; high and xhigh implementation need no exception reason. `--worker-model astra|sol` selects builders; `--review-model astra|sol` independently selects critic and reviewer roles. Omitted review selection follows the builder. Startup verifies every managed profile. Workers receive no automatic skills catalog or plugin MCPs; include a relevant skill path only when needed. `omc --check` verifies candidate integrity and shared runtime isolation without inference. Existing sessions retain the context loaded at startup.
 
 ## Files
+- `build_storage.py` — configured-volume job allocation and explicit verified relocation of stopped legacy jobs.
+- `build_observation.py` — bounded project recipes, captured source, structured observations and scoped artifacts.
 - `typesafe_direction.py` — optional background TypeSafe observations; see [configuration and evidence limits](TYPESAFE.md). It adds no lifecycle gate or acknowledgement requirement.
 - `launcher.py` — supervised `omc` and explicit `omc --legacy` fallback. Reattaches to a live B session.
 - `build_candidate.py` — rebuilds B from the installed plugin, the kit's reviewed source archive, and `runtime.patch` and pins hashes.

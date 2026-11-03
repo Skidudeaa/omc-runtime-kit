@@ -1,9 +1,14 @@
 import { describe, expect, mock, test } from "claude-code/testing";
 
-function world(on: any, options: { active?: boolean; failSubmit?: boolean } = {}) {
+// The Python bridge integration test supplies the real canonical file. Here the
+// opaque bytes prove the native host carries its snapshot verbatim.
+const charter = "Frozen operating doctrine — RAW facts, disposable theories.\nArchitectural ambition survives reload.\n";
+
+function world(on: any, options: { active?: boolean; failSubmit?: boolean; mode?: "managed" | "build" | "hill"; streamFailure?: string } = {}) {
   const clock = mock.clock(on);
   mock.env(on, options.active === false ? {} : {
     OMC_PAIR_ACTIVE: "1", OMC_MOD_PYTHON: "/python", OMC_MOD_BRIDGE: "/runtime/mod_bridge.py", OMC_CAGE_LEADER: "/project",
+    OMC_EXECUTION_MODE: options.mode || "managed",
   });
   const calls: any[] = [];
   const prompts: string[] = [];
@@ -12,9 +17,12 @@ function world(on: any, options: { active?: boolean; failSubmit?: boolean } = {}
   let mission: any = null;
   let notices: any[] = [];
   let hills: any[] = [];
+  let builds: any[] = [];
+  let observations: any[] = [];
+  const streams = { started: 0, closed: 0 };
   let failBridge = false;
   on("session.start", ($: any, e: any) => ({ cwd: e.cwd }));
-  on("session.end", () => ({}));
+  on("session.end", ($: any, e: any) => ({ sessionId: e.sessionId }));
   on("turn.complete", () => ({ text: "ok" }));
   on("tool.register", ($: any, e: any) => { registered.push(e.name); schemas[e.name] = e.inputSchema; return { value: { tool: `mcp__omc__${e.name}` } }; });
   on("command.register", ($: any, e: any) => ({ value: { command: e.name } }));
@@ -24,28 +32,153 @@ function world(on: any, options: { active?: boolean; failSubmit?: boolean } = {}
     prompts.push(e.text); return { text: e.text };
   });
   on("process.run", ($: any, e: any) => {
-    calls.push(e);
+    calls.push({ ...e, transport: "run" });
     if (failBridge) return { value: { exitCode: 1, stdout: '{"ok":false,"error":"bridge offline"}', stderr: "" } };
     const op = e.argv[2];
     const request = JSON.parse(e.init.stdin);
     let body: any = { ok: true, data: request };
     if (op === "mission") mission = request;
-    if (op === "snapshot") body = { ok: true, mission, notices, hills, rows: [{ work_id: "build", phase: "working", pending: "-", worker: "alive", continuity: "initial", lease: "14m" }] };
+    if (op === "snapshot") body = { ok: true, charter, mission, notices, hills, builds, observations, rows: [{ work_id: "build", phase: "working", pending: "-", worker: "alive", continuity: "initial", lease: "14m" }] };
+    if (op === "advance") notices.push({ id: "advance-" + notices.length, text: request.text });
     if (op === "ack") notices = notices.filter(n => !request.ids.includes(n.id));
     return { value: { exitCode: 0, stdout: JSON.stringify(body), stderr: "" } };
   });
   on("process.spawn", async function* ($: any, e: any) {
-    calls.push({ argv: e.argv, init: { stdin: e.input } });
-    yield { stream: "stdout", text: JSON.stringify({ ok: true, data: JSON.parse(e.input) }) };
-    return { value: { code: 0, signal: null } };
+    calls.push({ argv: e.argv, init: { stdin: e.input }, transport: "spawn" });
+    streams.started++;
+    try {
+      yield { stream: "stderr", text: "Running bounded recipe\n" };
+      if (options.streamFailure) {
+        yield { stream: "stdout", text: JSON.stringify({ ok: false, error: options.streamFailure }) };
+        return { value: { code: 1, signal: null } };
+      }
+      const text = JSON.stringify({ ok: true, data: JSON.parse(e.input) });
+      yield { stream: "stdout", text: text.slice(0, 12) };
+      yield { stream: "stdout", text: text.slice(12) };
+      return { value: { code: 0, signal: null } };
+    } finally { streams.closed++; }
   });
   on("ui.render", ($: any, e: any) => $.ui.resolve(e).Box({ children: [] }));
-  return { clock, calls, prompts, registered, schemas, notice: () => { notices = [{ id: "abc", text: "work build: acceptance PASSED" }]; },
+  return { clock, calls, prompts, registered, schemas, streams, notice: () => { notices = [{ id: "abc", text: "work build: acceptance PASSED" }]; },
     hills: (snapshot: any[]) => { hills = snapshot; },
+    builds: (snapshot: any[]) => { builds = snapshot; },
+    observations: (snapshot: any[]) => { observations = snapshot; },
     offline: () => { failBridge = true; } };
 }
 
 describe("omc", () => {
+  test("the frozen charter reaches composed and queued advances once across resume", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    const compose = () => $.prompt.compose({ model: "claude-fable-5-1", promptModel: "claude-fable-5-1", surfaces: ["terminal"], tools: [], outputStyle: null, traits: [] });
+    let instructions = (await compose()).sections.find(s => s.id === "omc:mission").text;
+    expect(instructions.startsWith(charter + "\n")).toBe(true);
+    expect(instructions.split(charter).length - 1).toBe(1);
+    await $.command.run({ command: "omc-push", args: "Replace repeated scans" });
+    await $.command.run({ command: "omc-challenge", args: "" });
+    expect(w.prompts).toEqual([]);
+    const advances = w.calls.filter(c => c.argv[2] === "advance");
+    expect(advances.length).toBe(2);
+    expect(JSON.parse(advances[0].init.stdin).text).toContain("system bottleneck or inherited architecture");
+    await $.session.end({ reason: "resume", sessionId: "prior-session" } as any);
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    instructions = (await compose()).sections.find(s => s.id === "omc:mission").text;
+    expect(instructions.startsWith(charter + "\n")).toBe(true);
+    expect(instructions.split(charter).length - 1).toBe(1);
+    await w.clock.advance(5000);
+    await w.clock.settle();
+    expect(w.prompts.length).toBe(1);
+    expect(w.prompts[0].startsWith(charter + "\n")).toBe(true);
+    expect(w.prompts[0].split(charter).length - 1).toBe(1);
+    expect(w.prompts[0]).toContain("[OMC push: continue THIS conversation");
+    expect(w.prompts[0]).toContain("[OMC challenge: continue THIS conversation");
+    w.offline();
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    expect((await compose()).sections.find(s => s.id === "omc:mission").text.startsWith(charter + "\n")).toBe(true);
+  });
+
+  test("Argon provider and model survive the native build transport", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    expect(w.schemas.build.properties.request.properties.provider.enum).toContain("antigravity");
+    const request = { id: "navigation", provider: "antigravity", model: "argon", effort: "high", target: "Connect navigation" };
+    const reply = await $.tool.call({ tool: "mcp__omc__build", operation: "challenge", request } as any);
+    expect(JSON.parse(reply.result as string).data).toEqual({ operation: "challenge", request });
+  });
+  test("build observations preserve recipe arguments and stream beyond the short bridge timeout", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    expect(w.registered).toEqual(["build", "mission"]);
+    expect(w.schemas.build.properties.operation.enum).toContain("observe");
+    const fields = w.schemas.build.properties.request.properties;
+    expect(fields.outcome.pattern).toBe("\\S");
+    expect(fields.argv.minItems).toBe(1);
+    expect(fields.timeout_seconds.minimum).toBe(1);
+    expect(fields.timeout_seconds.maximum).toBe(300);
+    expect(fields.timeout_seconds.default).toBe(60);
+    const job = { id: "navigation", outcome: "Selecting a search result opens its associated passage",
+      argv: ["python3", "observe.py", "$(touch /bad)", "quoted\nargument"], timeout_seconds: 90 };
+    const reply = await $.tool.call({ tool: "mcp__omc__build", operation: "observe", request: job } as any);
+    expect(JSON.parse(reply.result as string).data).toEqual({ operation: "observe", request: job });
+    const lead = { workspace: "/project", outcome: "The lead's implementation opens the associated passage", argv: ["python3", "observe.py"] };
+    await $.tool.call({ tool: "mcp__omc__build", operation: "observe", request: lead } as any);
+    const calls = w.calls.filter(c => c.argv[2] === "build");
+    expect(calls.map(c => c.transport)).toEqual(["spawn", "spawn"]);
+    expect(calls[0].argv).toEqual(["/python", "/runtime/mod_bridge.py", "build"]);
+    expect(JSON.parse(calls[0].init.stdin)).toEqual({ operation: "observe", request: job });
+    expect(JSON.parse(calls[1].init.stdin)).toEqual({ operation: "observe", request: lead });
+    expect(w.streams.closed).toBe(2);
+    await $.tool.call({ tool: "mcp__omc__build", operation: "status", request: { id: "navigation" } } as any);
+    expect(w.calls.filter(c => c.argv[2] === "build").at(-1).transport).toBe("run");
+    const composed = await $.prompt.compose({ model: "claude-fable-5-1", promptModel: "claude-fable-5-1", surfaces: ["terminal"], tools: [], outputStyle: null, traits: [] });
+    const instructions = composed.sections.find(s => s.id === "omc:mission").text;
+    expect(instructions).toContain("Run a focused check or launch the product");
+    expect(instructions).toContain("An unverified outcome alone is not a defect");
+    expect(instructions).toContain("do not repeat an unchanged observation");
+    expect(instructions).not.toContain("No dev servers");
+    expect(instructions).not.toContain("No writing or running tests");
+  });
+
+  test("a failed observation closes its stream and returns the backend error", async ($, on) => {
+    const w = world(on, { mode: "build", streamFailure: "observation interrupted" });
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    const reply = await $.tool.call({ tool: "mcp__omc__build", operation: "observe", request: {
+      workspace: "/project", outcome: "Selecting a result opens a passage", argv: ["python3", "observe.py"], timeout_seconds: 90,
+    } } as any);
+    expect(reply.isError).toBe(true);
+    expect(reply.result).toContain("observation interrupted");
+    expect(w.streams).toEqual({ started: 1, closed: 1 });
+    expect(w.calls.filter(c => c.argv[2] === "snapshot").length).toBe(1);
+  });
+
+  test("the existing pane retains job and lead observation identity limits after reload", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    const observation = { id: "obs-1", outcome: "Selecting a search result opens its passage", finding: "contradicted",
+      observed: "The generic page opened", receipt: "/session/builds/navigation/observations/obs-1/receipt.json",
+      source: { tree: "0123456789abcdef", workspace: "/worktree" },
+      runtime: { target: "http://localhost:3000", build_id: "old-build", binding: "mismatch" },
+      source_unchanged: true, status: "complete", elapsed_seconds: 0.2 };
+    w.builds([{ id: "navigation", phase: "complete", model: "gpt-6-astra", effort: "medium", workspace: "/worktree", objective: "Open the right passage", observations: [observation] }]);
+    w.observations([{ ...observation, id: "obs-2", finding: "supported", observed: "The passage opened",
+      receipt: "/session/observations/obs-2/receipt.json", source_unchanged: false,
+      runtime: { target: "http://localhost:4000", binding: "reported", source_tree: "0123456789abcdef" } }]);
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    const pane = await $.ui.mount({ plugin: "omc", surface: "terminal", component: "Pane", requestId: "mission",
+      props: { title: "OMC", isFocused: true, bodyColumns: 100, placement: "inline", scroll: { offset: 0 }, view: {} } } as any);
+    expect(await pane.find({ type: "Text", text: /Observation contradicted.*Selecting a search result opens its passage/ })).toBeDefined();
+    expect(await pane.find({ type: "Text", text: /Captured source 0123456789ab · runtime source mismatch/ })).toBeDefined();
+    expect(await pane.find({ type: "Text", text: /\/session\/builds\/navigation\/observations\/obs-1\/receipt.json/ })).toBeDefined();
+    expect(await pane.find({ type: "Text", text: /runtime source match reported · source changed during observation/ })).toBeDefined();
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    expect(await pane.find({ type: "Text", text: /\/session\/observations\/obs-2\/receipt.json/ })).toBeDefined();
+    w.observations([{ ...observation, finding: "inconclusive", runtime: { binding: "unknown" }, status: "interrupted", error: "Recipe timed out" }]);
+    await $.tool.call({ tool: "mcp__omc__build", operation: "status", request: {} } as any);
+    expect(await pane.find({ type: "Text", text: /Observation inconclusive · interrupted/ })).toBeDefined();
+    expect(await pane.find({ type: "Text", text: /runtime source unknown/ })).toBeDefined();
+    expect(await pane.find({ type: "Text", text: /Recipe timed out/ })).toBeDefined();
+    await pane.unmount();
+  });
+
   test("the lead receives the falsifier contract and forwards a complete registration", async ($, on) => {
     const w = world(on);
     await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
@@ -72,7 +205,7 @@ describe("omc", () => {
   test("native tools preserve argv boundaries and mission through session reload", async ($, on) => {
     const w = world(on);
     await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
-    expect(w.registered).toEqual(["work", "mission", "hill"]);
+    expect(w.registered).toEqual(["work", "mission"]);
     await $.tool.call({ tool: "mcp__omc__mission", objective: "Replace the importer", outcome: "No duplicates", evidence: "fixture.json", constraints: "Preserve stored data" } as any);
     const reply = await $.tool.call({ tool: "mcp__omc__work", operation: "add", request: { brief: "$(touch /bad)\n'quoted'", objective: "Build" } } as any);
     expect(typeof reply.result).toBe("string");
@@ -90,7 +223,7 @@ describe("omc", () => {
   });
 
   test("the thin hill control shim forwards bounded starts and redraws daemon evidence after reload", async ($, on) => {
-    const w = world(on);
+    const w = world(on, { mode: "hill" });
     await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
     const fields = w.schemas.hill.properties.request.properties;
     expect(fields.metrics.items.required).toEqual(["name", "direction"]);

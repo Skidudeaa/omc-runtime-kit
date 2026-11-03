@@ -20,6 +20,25 @@ sys.modules[SPEC.name] = release
 SPEC.loader.exec_module(release)
 
 
+class RuntimeInspectionTests(unittest.TestCase):
+    def test_tmux_timeout_refuses_inspection_without_touching_sessions(self):
+        ps = subprocess.CompletedProcess([], 0, stdout="123 1 tmux: server\n", stderr="")
+        for socket in (None, "/tmp/omc-test.sock"):
+            with self.subTest(socket=socket), \
+                 patch.dict(os.environ, {"TMUX": socket + ",123,0" if socket else ""}), \
+                 patch.object(release.shutil, "which", return_value="/usr/bin/tmux"), \
+                 patch.object(release.Path, "exists", return_value=False), \
+                 patch.object(release.subprocess, "run", side_effect=[
+                     ps, subprocess.TimeoutExpired(["tmux", "list-panes"], 10)]) as run:
+                with self.assertRaisesRegex(release.ReleaseError, "tmux server did not respond") as failed:
+                    release.inspect_runtime()
+                self.assertIn(socket or "default socket", str(failed.exception))
+                self.assertIn("No sessions were stopped", str(failed.exception))
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(run.call_args.args[0][1], "list-panes")
+
+
 class ReleaseManagerTests(unittest.TestCase):
     def test_checker_failure_preserves_only_allowlisted_diagnostics(self) -> None:
         from unittest import mock

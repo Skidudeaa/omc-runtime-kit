@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 import koth_runner as runner
+import doctrine
 
 
 def cli_settings(argv):
@@ -42,8 +43,8 @@ class EventTests(unittest.TestCase):
         events.feed({"type": "turn.completed", "usage": {
             "input_tokens": 230, "output_tokens": 30, "cached_input_tokens": 120}})
         value = events.snapshot()
-        self.assertEqual((value["tokens"], value["input_tokens"], value["output_tokens"], value["cached_input_tokens"]),
-                         (260, 230, 30, 120))
+        self.assertEqual((value["tokens"], value["processed_tokens"], value["input_tokens"], value["output_tokens"],
+                          value["cached_input_tokens"]), (140, 260, 230, 30, 120))
 
     def test_claude_cached_tokens_are_part_of_input(self):
         events = runner.Events("claude")
@@ -52,9 +53,49 @@ class EventTests(unittest.TestCase):
         events.feed({"type": "result", "subtype": "success", "structured_output": {"winner": "champion", "reason": "same"},
                      "usage": {"input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 5}})
         value = events.snapshot()
-        self.assertEqual(value["tokens"], 135)
+        self.assertEqual(value["processed_tokens"], 135)
+        self.assertEqual(value["tokens"], 35)  # cache writes are charged; cache reads are not
         self.assertEqual(value["cached_input_tokens"], 100)
         self.assertEqual(value["structured"]["winner"], "champion")
+
+    def test_cache_rereads_do_not_exhaust_the_allowance(self):
+        # Shape of build 1fe295caff51: killed at token_limit under the old
+        # accounting with 97.5% of its input served from cache.
+        events = runner.Events("codex")
+        events.feed({"type": "turn.completed", "usage": {
+            "input_tokens": 3525567, "cached_input_tokens": 3435776, "output_tokens": 21464}})
+        value = events.snapshot()
+        self.assertEqual(value["processed_tokens"], 3547031)
+        self.assertEqual(value["tokens"], 111255)
+        self.assertLess(value["tokens"], 2_000_000)
+
+    def test_legacy_receipts_are_charged_without_cache_rereads(self):
+        legacy = {"tokens": 3547031, "input_tokens": 3525567, "cached_input_tokens": 3435776, "output_tokens": 21464}
+        self.assertEqual(runner.charged_tokens(legacy), 111255)
+        self.assertEqual(runner.charged_tokens({"tokens": 70, "processed_tokens": 110, "cached_input_tokens": 40}), 70)
+        self.assertEqual(runner.charged_tokens({"tokens": 0, "usage_complete": True}), 0)
+
+    def test_recovered_transport_retries_are_not_provider_failures(self):
+        # Shape of build 66e997f4cd09: exit 0 with a complete result, previously
+        # recorded as "Provider reported a failure".
+        events = runner.Events("codex")
+        for attempt in (2, 3, 4):
+            events.feed({"type": "error", "message": f"Reconnecting... {attempt}/5 (request timed out)"})
+        events.feed({"type": "item.completed", "item": {"type": "agent_message",
+                     "text": json.dumps({"mechanism": "m", "summary": "s"})}})
+        events.feed({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 1}})
+        value = events.snapshot()
+        self.assertEqual(value["error"], "")
+        self.assertEqual(value["transport_retries"], 3)
+
+    def test_unrecovered_transport_failure_is_still_a_failure(self):
+        events = runner.Events("codex")
+        events.feed({"type": "error", "message": "Reconnecting... 5/5 (503 Service Unavailable)"})
+        events.feed({"type": "turn.failed", "error": {"message": "Selected model is at capacity."}})
+        self.assertEqual(events.snapshot()["error"], "Provider reported a failure")
+        events = runner.Events("codex")
+        events.feed({"type": "error", "message": "stream disconnected before completion"})
+        self.assertEqual(events.snapshot()["error"], "Provider reported a failure")
 
     def test_rate_limit_event_preserves_retry_after(self):
         events = runner.Events("codex")
@@ -99,7 +140,7 @@ class EventTests(unittest.TestCase):
             self.assertEqual(settings["mcp_servers"], {"local": {"enabled": False}, "serena": {"enabled": False}})
             self.assertEqual(settings["plugins"], {"navigation@community": {"mcp_servers": {
                 "map": {"enabled": False}, "project": {"enabled": False}}}})
-            self.assertEqual(settings["features"], {"fast_mode": False})
+            self.assertEqual(settings["features"], {"fast_mode": False, "memories": False, "apps": False})
             self.assertIn("workspace-write", argv)
             self.assertFalse(any("ignore-rules" in value or "allowedTools" in value for value in argv))
             self.assertEqual({path: path.read_bytes() for path in files}, before)
@@ -118,6 +159,8 @@ if sys.argv[1:3] == ['login','status']:
     print('Logged in using ChatGPT')
     raise SystemExit(0)
 prompt = sys.stdin.read()
+pathlib.Path('received-prompt.txt').write_text(prompt)
+prompt = prompt.rsplit('\\n', 1)[-1]
 pathlib.Path('launch-count').open('a').write('launch\\n')
 print(json.dumps({'type':'thread.started','thread_id':'fixture'}), flush=True)
 print(json.dumps({'type':'turn.started','model':'gpt-6-astra'}), flush=True)
@@ -125,6 +168,10 @@ if prompt == 'hold':
     subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
     time.sleep(120)
 if prompt == 'token-stop':
+    print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
+    time.sleep(120)
+if prompt == 'error-then-token-stop':
+    print(json.dumps({'type':'error','message':'stream disconnected before completion'}), flush=True)
     print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
     time.sleep(120)
 result = {'mechanism':'fixture','summary':'owned edit'}
@@ -189,10 +236,12 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         self.assertEqual(first["job_id"], second["job_id"])
         result = self.wait(job)
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["tokens"], 110)
+        self.assertEqual(result["tokens"], 70)
         self.assertEqual(result["observed_models"], ["gpt-6-astra"])
         self.assertEqual((self.work / "launch-count").read_text().splitlines(), ["launch"])
         self.assertEqual(result["structured"]["mechanism"], "fixture")
+        self.assertEqual((self.work / "received-prompt.txt").read_text(), doctrine.compose("go"))
+        self.assertEqual((job / "prompt.txt").read_text(), doctrine.compose("go"))
         with self.assertRaisesRegex(ValueError, "different launch inputs"):
             runner.start(job, runner="codex", workspace=self.work, prompt="different", token_allowance=1000, timeout_seconds=10)
 
@@ -212,8 +261,18 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         job, _ = self.launch("token-stop", allowance=50)
         value = self.wait(job)
         self.assertEqual(value["stop_reason"], "token_limit")
-        self.assertEqual(value["tokens"], 110)
-        self.assertEqual(value["token_overshoot"], 60)
+        self.assertEqual(value["tokens"], 70)
+        self.assertEqual(value["processed_tokens"], 110)
+        self.assertEqual(value["token_overshoot"], 20)
+        self.assertFalse(value["ok"])
+
+    def test_runner_stop_reason_outranks_an_earlier_provider_error(self):
+        # Shape of build 6da331840643: crossed its allowance after a provider
+        # error event and was labelled "Provider reported a failure".
+        job, _ = self.launch("error-then-token-stop", allowance=50)
+        value = self.wait(job)
+        self.assertEqual((value["stop_reason"], value["error"]), ("token_limit", "token_limit"))
+        self.assertEqual(value["provider_error"], "Provider reported a failure")
         self.assertFalse(value["ok"])
 
     def test_wall_clock_limit_terminates_provider(self):

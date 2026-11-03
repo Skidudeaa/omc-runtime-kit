@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import uuid
+import antigravity
 import dispatch_budget
 from candidate_source import source_identity
 from host_runtime import executable, legacy_entry, lead_permissions, process_cwd, prefer_managed_commands
@@ -265,9 +266,9 @@ def live_pair_sessions(snapshot: release.RuntimeSnapshot) -> list[str]:
 
 
 def worker_model_selection(value: str) -> str:
-    model = {"astra": profiles.MODEL, "sol": "gpt-6.1-sol"}.get(value, value)
-    if model not in profiles.MODELS:
-        raise ValueError("--worker-model requires astra or sol (or their full model IDs)")
+    model = {"astra": profiles.MODEL, "sol": "gpt-6.1-sol", "argon": antigravity.MODEL}.get(value, value)
+    if model not in profiles.MODELS and not antigravity.is_argon(model):
+        raise ValueError("--worker-model requires astra, sol or argon (or their full model IDs)")
     return model
 
 
@@ -275,28 +276,41 @@ WORKER_POLICIES = {"medium-first": "omc-pair", "high-first": "omc-routine", "dee
 REVIEW_ROLES = {"critic", "code-reviewer", "security-reviewer"}
 
 
+def default_worker_policy(model: str) -> str:
+    return "high-first" if model == profiles.MODEL or antigravity.is_argon(model) else "medium-first"
+
+
 def worker_routing(model: str, facts: dict, review_model: str | None = None) -> dict[str, str]:
     """Use native role overrides so persisted worker descriptors match the actual CLI model."""
     worker_model_selection(model)
-    review_model = worker_model_selection(review_model or model)
+    native_model = profiles.MODEL if antigravity.is_argon(model) else model
+    review_model = worker_model_selection(review_model or native_model)
+    if antigravity.is_argon(review_model):
+        raise ValueError("Argon is available for direct builds, not managed reviewer roles")
     roles = facts["lock_values"]["config"]["roles"]
-    overrides = {role: {"provider": "codex", "model": review_model if role in REVIEW_ROLES else model}
+    overrides = {role: {"provider": "codex", "model": review_model if role in REVIEW_ROLES else native_model}
                  for role in roles if role != "orchestrator"}
     return {"OMC_TEAM_ROLE_OVERRIDES": json.dumps(overrides, separators=(",", ":")),
-            "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL": model, "OMC_CODEX_DEFAULT_MODEL": model}
+            "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL": native_model, "OMC_CODEX_DEFAULT_MODEL": native_model,
+            "OMC_BUILD_PROVIDER": "antigravity" if antigravity.is_argon(model) else "codex", "OMC_BUILD_MODEL": model}
 
 
 def inspect_worker_model(model: str, facts: dict, env: dict[str, str]) -> None:
     """A new optional model needs a catalog entry in this exact managed client."""
+    if antigravity.is_argon(model):
+        if env.get("OMC_EXECUTION_MODE", "build") != "build":
+            raise ValueError("Argon workers require --workflow build; managed and hill remain Codex workflows")
+        antigravity.preflight(antigravity.binary(), model, profiles.subscription_environment(env), Path.cwd())
+        return
     if model != profiles.MODEL:
         real = facts["lock_values"]["paths"]["codex_worker"]
         profiles.require_chatgpt_login(real, profiles.subscription_environment(env))
         profiles.require_model_available(real, env, model)
 
 
-def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_override: str | None = None,
+def launch_b(args: list[str], worker_policy: str | None = None, lead_model_override: str | None = None,
              worker_model_override: str | None = None, review_model_override: str | None = None) -> int:
-    if worker_policy not in WORKER_POLICIES:
+    if worker_policy is not None and worker_policy not in WORKER_POLICIES:
         raise ValueError("Worker policy must be medium-first, high-first, or deep-first")
     # B supports a new interactive session and optional initial text, not arbitrary
     # Claude flags that could alter the experiment or resume the A work item.
@@ -314,7 +328,7 @@ def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_ov
         existing = live_pair_sessions(snapshot)
         if existing:
             # A B session is already running: rejoin it rather than starting a second one.
-            if args or worker_policy != "medium-first" or lead_model_override or worker_model_override or review_model_override:
+            if args or worker_policy is not None or lead_model_override or worker_model_override or review_model_override:
                 raise ValueError(f"B session {existing[0]} is already running; attach without a task or model selection to continue it.")
             if len(existing) > 1:
                 raise ValueError("Multiple B sessions exist: " + ", ".join(existing) + ". Attach to one with tmux attach -t <name>.")
@@ -323,11 +337,27 @@ def launch_b(args: list[str], worker_policy: str = "medium-first", lead_model_ov
         else:
             name = start_b(args, snapshot, scope, child_env, worker_policy, lead_model_override, worker_model_override, review_model_override)
     # Attachment must not hold the launch lock: another terminal may reattach.
-    return subprocess.run(["tmux", "attach-session", "-t", name], env=child_env).returncode
+    return attach_session(name, child_env)
+
+
+def attach_session(name: str, env: dict[str, str]) -> int:
+    """Keep tmux's nonblocking input independent of the invoking shell."""
+    args = ["tmux", "attach-session", "-t", name]
+    if not os.isatty(0):
+        return subprocess.run(args, env=env).returncode
+    # tmux passes stdin's open file description to its server. Inheriting the
+    # shell's descriptor lets a suspended job or another tmux client clear
+    # O_NONBLOCK and freeze the entire server in readv. dup() also shares it;
+    # opening the same terminal gives the attachment independent file flags.
+    terminal = os.open(os.ttyname(0), os.O_RDWR | os.O_NOCTTY)
+    try:
+        return subprocess.run(args, stdin=terminal, env=env).returncode
+    finally:
+        os.close(terminal)
 
 
 def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str, str], child_env: dict[str, str],
-            worker_policy: str = "medium-first", lead_model_override: str | None = None,
+            worker_policy: str | None = None, lead_model_override: str | None = None,
             worker_model_override: str | None = None, review_model_override: str | None = None) -> str:
     """Create a project-owned B session while its launch resources are locked."""
     blockers = blockers_for_b(snapshot)
@@ -341,18 +371,21 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     lead_model = runtime_facts["lock_values"]["config"]["lead_model"]
     worker_model = worker_model_selection(worker_model_override or profiles.MODEL)
     inspect_worker_model(worker_model, runtime_facts, child_env)
-    review_model = worker_model_selection(review_model_override or worker_model)
+    review_model = worker_model_selection(review_model_override or (profiles.MODEL if antigravity.is_argon(worker_model) else worker_model))
+    if antigravity.is_argon(review_model):
+        raise ValueError("Argon is available for direct builds, not managed reviewer roles")
     if review_model != worker_model:
         inspect_worker_model(review_model, runtime_facts, child_env)
     routing_env = worker_routing(worker_model, runtime_facts, review_model)
+    worker_policy = worker_policy or default_worker_policy(worker_model)
     worker_profile = WORKER_POLICIES[worker_policy]
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
     workflow = child_env.get("OMC_EXECUTION_MODE", "build")
     effort = profiles.PROFILES[worker_profile]
-    instructions += f"\nSelected workflow: {workflow}. Codex model: {worker_model}; effort: {effort}.\n"
+    instructions += f"\nSelected workflow: {workflow}. Build provider: {routing_env['OMC_BUILD_PROVIDER']}; model: {worker_model}; effort: {effort}.\n"
     if workflow == "build":
-        instructions += "Use mcp__omc__build start/push/challenge/diff/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. No dev servers or tests.\n"
+        instructions += "Use mcp__omc__build start/push/challenge/diff/observe/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. Run bounded focused checks or product interactions when they resolve consequential uncertainty, retain their evidence, and honor existing permissions and allowance. No universal verification or required review. Unverified behavior alone is not a defect.\n"
     else:
         instructions += (f"Explicit {workflow} mode: its protocol supersedes the default direct-build routing. "
                          f"Runtime: {root / 'bin/omc-pair-runtime'}; protocol: {root / 'STEP_PROTOCOL.md'}. "
@@ -487,13 +520,13 @@ def main() -> int:
     args = sys.argv[1:]
     try:
         if args == ["--help"] or args == ["-h"]:
-            print("omc [task text] — direct feature implementation; no dev servers or tests.\n"
+            print("omc [task text] — direct feature implementation with bounded outcome observation.\n"
                   "omc --workflow build|hill|managed [task] — build is the default; other modes require explicit selection.\n"
-                  "omc build start|push|challenge|diff|integrate|status|stop --input JSON — Codex implementation and continuation; use --input - for stdin.\n"
+                  "omc build start|push|challenge|diff|observe|integrate|status|stop --input JSON — implementation, observation and continuation; use --input - for stdin.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
-                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium (default), high, or xhigh implementation.\n"
+                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium, high, or xhigh implementation (default: Astra high; Sol medium).\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
-                  "omc --worker-model astra|sol [task] — choose subscription-backed Codex workers for one new session.\n"
+                  "omc --worker-model astra|sol|argon [task] — choose workers for one new session; Argon requires build mode and agy account access.\n"
                   "omc --review-model astra|sol [task] — independently select critic and reviewer roles (defaults to worker model).\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
@@ -527,6 +560,8 @@ def main() -> int:
                 worker_model_override = worker_model_selection(value)
             elif option == "--review-model":
                 review_model_override = worker_model_selection(value)
+                if antigravity.is_argon(review_model_override):
+                    raise ValueError("Argon is available for direct builds, not managed reviewer roles")
             else:
                 if value not in WORKER_POLICIES:
                     raise ValueError("--worker-policy requires medium-first, high-first, or deep-first")
@@ -550,13 +585,13 @@ def main() -> int:
             facts = inspect_shared_runtime(lead_model_override) if lead_model_override else inspect_shared_runtime()
             worker_model = worker_model_override or profiles.MODEL
             inspect_worker_model(worker_model, facts, dict(os.environ))
-            review_model = review_model_override or worker_model
+            review_model = review_model_override or (profiles.MODEL if antigravity.is_argon(worker_model) else worker_model)
             if review_model != worker_model:
                 inspect_worker_model(review_model, facts, dict(os.environ))
             print("Supervised OMC runtime and shared worker profiles verified. "
                   + "Claude lead: " + facts["lock_values"]["config"]["lead_model"]
-                  + "; Codex builders: " + worker_model + "; Codex reviewers: " + review_model
-                  + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or "medium-first"]])
+                  + "; build model: " + worker_model + "; Codex reviewers: " + review_model
+                  + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or default_worker_policy(worker_model)]])
             return 0
         if args[:1] == ["build"]:
             manifest = release.object_at(MANIFEST)

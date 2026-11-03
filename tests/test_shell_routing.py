@@ -28,7 +28,10 @@ class ShellRoutingTests(unittest.TestCase):
             self.assertTrue(all(not entry['changed'] for entry in shell_routing.install(home)))
             for option in ('-c', '-ic', '-lc'):
                 env = {**os.environ, 'HOME': directory, 'ZDOTDIR': directory, 'PATH': '/usr/bin:/bin', 'OMC_TEAM_WORKER': 'fixture/worker-1'}
-                found = subprocess.check_output(['zsh', option, 'command -v omc; print -r -- $path[1]; print -r -- $USER_SETTING'], env=env, text=True)
+                # -i shells inheriting the runner's terminal are stopped by SIGTTIN/SIGTTOU
+                # whenever the runner is not the foreground job, hanging the suite.
+                found = subprocess.check_output(['zsh', option, 'command -v omc; print -r -- $path[1]; print -r -- $USER_SETTING'],
+                                                env=env, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
                 self.assertEqual(found.splitlines(), [str(entry), str(home / '.local/omc-worker-bin'), 'preserved'])
 
     def test_ambiguous_markers_fail_without_rewriting(self):
@@ -60,5 +63,6 @@ class BashSubscriptionRoutingTests(unittest.TestCase):
                 script += name + ' "argument with spaces"; [ $? = 17 ] || exit 1; '
             script += '[ "$ANTHROPIC_API_KEY" = fixture-only ]'
             result = subprocess.run(['bash', '--noprofile', '--norc', '-ic', script],
-                                    env={**os.environ, 'HOME': directory}, capture_output=True, text=True)
+                                    env={**os.environ, 'HOME': directory}, capture_output=True, text=True,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -31,6 +31,62 @@ class CompanionTests(unittest.TestCase):
                 returncode=0, stdout='throttle\t0\njev\t0\nlead\t0\n')):
             self.assertTrue(throttle.lead_alive('session'))
 
+    def runaway_fixture(self, temp, panes):
+        """A session the service can attach to; `panes` is what list-panes reports."""
+        home = Path(temp)
+        (home / '.config/omc').mkdir(parents=True)
+        project = (home / 'project').resolve()
+        (home / '.config/omc/typesafe-direction.json').write_text(json.dumps({'mode': 'shadow', 'projects': [str(project)]}))
+        spawned = []
+
+        def tmux(argv, **_):
+            if argv[1] == 'list-sessions':
+                return SimpleNamespace(returncode=0, stdout='omc-pair-x\n')
+            if argv[1] == 'list-windows':
+                return SimpleNamespace(returncode=0, stdout='omc-worker-1\n')
+            if argv[1] == 'list-panes':
+                return SimpleNamespace(returncode=0, stdout=panes())
+            if argv[1] == 'new-window':
+                spawned.append(argv)
+                return SimpleNamespace(returncode=0, stdout='')
+            raise AssertionError(argv)
+        self.enterContext(mock.patch.object(service.Path, 'home', return_value=home))
+        self.enterContext(mock.patch.object(service.subprocess, 'run', side_effect=tmux))
+        self.enterContext(mock.patch.object(throttle.subprocess, 'run', side_effect=tmux))
+        self.enterContext(mock.patch.object(service, 'attachments', return_value=[
+            ('omc-pair-x', project, home / 'bin/omc-pair-runtime')]))
+        return home / 'state', spawned
+
+    def test_session_held_open_by_dead_worker_panes_is_never_attached(self):
+        # The 2026-10-03 runaway: lead and conductor gone, a remain-on-exit
+        # worker pane kept the session alive, the service attached every tick.
+        with tempfile.TemporaryDirectory() as temp:
+            state, spawned = self.runaway_fixture(temp, lambda: 'omc-worker-1\t1\n')
+            history = {}
+            for second in range(0, 3600, 10):
+                self.assertEqual(service.tick(state, history, now=1000 + second), [])
+            self.assertEqual(spawned, [])
+
+    def test_observer_that_dies_immediately_backs_off_exponentially(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, spawned = self.runaway_fixture(temp, lambda: 'lead\t0\n')
+            history, events = {}, []
+            for second in range(0, 600, 10):
+                events += service.tick(state, history, now=1000 + second)
+            kinds = [e['event'] for e in events]
+            self.assertEqual(kinds[:2], ['attached', 'suppressed'])
+            self.assertLessEqual(len(spawned), 4)  # attach at 0s, then only after 60s, 120s, 240s waits
+            self.assertEqual([e['retry_in_seconds'] for e in events if e['event'] == 'suppressed'][:3], [60, 120, 240])
+
+    def test_observer_that_survived_reattaches_without_penalty(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state, spawned = self.runaway_fixture(temp, lambda: 'lead\t0\n')
+            history = {}
+            self.assertEqual(service.tick(state, history, now=1000)[0]['event'], 'attached')
+            # Lived 10 minutes, then exited normally: no suppression.
+            self.assertEqual(service.tick(state, history, now=1600)[0]['event'], 'attached')
+            self.assertEqual(len(spawned), 2)
+
     def test_observer_only_entry_does_not_start_supervision(self):
         with tempfile.TemporaryDirectory() as temp, \
              mock.patch.object(throttle, 'observe') as observer, \

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,8 +35,104 @@ class ModBridgeTests(unittest.TestCase):
                  mock.patch.object(mod_bridge.conductor, "work_rows", return_value=[]), \
                  mock.patch.object(mod_bridge.koth, "summaries", return_value=hills) as summaries:
                 result = mod_bridge.execute("snapshot", {}, root)
-            self.assertEqual(result, {"ok": True, "mission": None, "rows": [], "notices": [], "hills": hills})
+            self.assertEqual(result, {"ok": True, "charter": mod_bridge.doctrine.charter(), "mission": None,
+                                      "rows": [], "notices": [], "hills": hills})
             summaries.assert_called_once_with(root)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required to exercise the actual mod hooks")
+    def test_canonical_doctrine_reaches_composed_and_queued_prompts_after_reload(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {"OMC_EXECUTION_MODE": "build"}), \
+             mock.patch.object(mod_bridge.build_worker, "summaries", return_value=[]), \
+             mock.patch.object(mod_bridge.build_observation, "summaries", return_value=[]):
+            root = Path(directory)
+            snapshot = mod_bridge.execute("snapshot", {}, root)
+            canonical = Path(mod_bridge.__file__).with_name("OPERATING_CHARTER.md").read_text()
+            self.assertEqual(snapshot["charter"], canonical)
+            # Load the actual hook module with an offline host. The Python bridge
+            # above supplies canonical bytes; no model or provider is invoked.
+            script = r'''
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const input = JSON.parse(readFileSync(0, 'utf8'));
+const hooks = [], state = new Map(), prompts = [], notices = [];
+let tick, offline = false;
+const env = { OMC_PAIR_ACTIVE: '1', OMC_MOD_PYTHON: '/python',
+  OMC_MOD_BRIDGE: '/runtime/mod_bridge.py', OMC_CAGE_LEADER: '/project', OMC_EXECUTION_MODE: 'build' };
+const $ = {
+  env: { get: async key => env[key] },
+  clock: { every: (delay, callback) => { tick = callback; return { cancel() {} }; } },
+  state: { get: async key => ({ value: state.get(key.key) }), set: async (key, value) => state.set(key.key, value) },
+  tool: { register: async () => ({}) }, command: { register: async () => ({}) },
+  prompt: { submit: async ({text}) => { prompts.push(text); return {}; } },
+  process: { run: async (argv, options) => {
+    if (offline) return {exitCode: 1, stdout: JSON.stringify({ok: false, error: 'offline'})};
+    const request = JSON.parse(options.stdin), operation = argv[2];
+    let body = {ok: true};
+    if (operation === 'snapshot') body = {...input.snapshot, notices: [...notices]};
+    if (operation === 'advance') notices.push({id: String(notices.length + 1), text: request.text});
+    if (operation === 'ack') notices.splice(0, notices.length);
+    return {exitCode: 0, stdout: JSON.stringify(body)};
+  } },
+};
+const {register} = await import(pathToFileURL(input.hook));
+register((event, filter, handler) => hooks.push({event,
+  filter: typeof filter === 'function' ? {} : filter,
+  handler: typeof filter === 'function' ? filter : handler}));
+async function call(event, value = {}) {
+  const hook = hooks.find(h => h.event === event && Object.entries(h.filter).every(([k, v]) => value[k] === v));
+  assert.ok(hook, event);
+  return hook.handler($, value, async () => event === 'prompt.compose'
+    ? {sections: [{id: 'intro', scope: 'shared', text: 'Core instructions'}]} : {});
+}
+function assertDoctrine(text) {
+  assert.ok(text.startsWith(input.snapshot.charter + '\n'));
+  assert.equal(text.split(input.snapshot.charter).length - 1, 1);
+}
+assertDoctrine((await call('prompt.compose')).sections.find(s => s.id === 'omc:mission').text);
+await call('session.start');
+assertDoctrine((await call('prompt.compose')).sections.find(s => s.id === 'omc:mission').text);
+await call('command.run', {command: 'omc-push', args: 'Replace the repeated scans'});
+await call('command.run', {command: 'omc-challenge', args: ''});
+assert.equal(prompts.length, 0);
+assert.equal(notices.length, 2);
+assert.ok(notices.every(n => !n.text.includes(input.snapshot.charter)));
+await call('session.end', {reason: 'resume'});
+await call('session.start');
+assertDoctrine((await call('prompt.compose')).sections.find(s => s.id === 'omc:mission').text);
+tick();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(prompts.length, 1);
+assertDoctrine(prompts[0]);
+assert.ok(prompts[0].includes('[OMC push: continue THIS conversation'));
+assert.ok(prompts[0].includes('[OMC challenge: continue THIS conversation'));
+assert.ok(prompts[0].includes('system bottleneck or inherited architecture'));
+assert.equal(notices.length, 0);
+offline = true;
+await call('session.end', {reason: 'resume'});
+await call('session.start');
+assertDoctrine((await call('prompt.compose')).sections.find(s => s.id === 'omc:mission').text);
+console.log('canonical doctrine preserved in composed and queued prompts across reload and bridge failure');
+'''
+            result = subprocess.run([shutil.which("node"), "--input-type=module", "-e", script],
+                                    input=json.dumps({"snapshot": snapshot,
+                                        "hook": str(Path(mod_bridge.__file__).resolve().parents[1] / "mods/omc/hooks/omc.mjs")}),
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ready_notice_preserves_structural_ambition_and_observation_limits(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {"OMC_EXECUTION_MODE": "build"}), \
+             mock.patch.object(mod_bridge.build_worker, "summaries", return_value=[
+                 {"id": "build", "attempt": 1, "phase": "ready"}]), \
+             mock.patch.object(mod_bridge.build_observation, "summaries", return_value=[]):
+            snapshot = mod_bridge.execute("snapshot", {}, Path(directory))
+            text = snapshot["notices"][0]["text"]
+            self.assertIn("central mechanism, system bottleneck or inherited architecture", text)
+            self.assertIn("Inspect the observation's captured source, runtime binding and limits", text)
+            self.assertIn("An unverified outcome alone is not a defect", text)
+            self.assertNotIn("largest evidenced gap", text)
 
     def test_delivery_survives_restart_and_is_not_acked_on_publish(self):
         with tempfile.TemporaryDirectory() as directory:
