@@ -47,6 +47,14 @@ REFEREE_SCHEMA = {"type": "object", "properties": {"winner": {"type": "string", 
                   "reason": {"type": "string"}}, "required": ["winner", "reason"], "additionalProperties": False}
 RATE_LIMIT = re.compile(r"rate[ _-]?limit|usage limit|too many requests|\b429\b", re.I)
 RECONNECT = re.compile(r"Reconnecting\.\.\. \d+/\d+\b")
+# A provider-side failure worth one more try: capacity, outages, dropped streams.
+TRANSIENT = re.compile(r"at capacity|overloaded|temporarily unavailable|service unavailable|\b50[234]\b"
+                       r"|stream disconnected|connection (?:reset|closed|refused)|request timed out", re.I)
+# Retrying cannot fix these; they need the owner (login) or time (quota).
+NOT_TRANSIENT = re.compile(r"\blog ?in\b|\bauth(?:entication|orization)?\b|unauthori[sz]ed|forbidden|\b40[13]\b"
+                           r"|usage limit|rate[ _-]?limit|quota", re.I)
+RETRY_BACKOFF_SECONDS = 30
+USAGE_KEYS = ("tokens", "processed_tokens", "input_tokens", "output_tokens", "cached_input_tokens")
 
 
 def _write(path: Path, value: Any, *, exclusive: bool = False) -> None:
@@ -235,6 +243,26 @@ def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bo
     return [*argv, "-"]
 
 
+def _codex_resume_argv(argv: list[str], thread_id: str) -> list[str]:
+    """Continue `thread_id` with the exact settings of a frozen `_codex_argv` launch.
+
+    `codex exec resume` has no --sandbox/--cd/--color, so the sandbox travels as
+    `sandbox_mode` config and the caller runs it with the worktree as cwd. Every
+    -c override (subscription login, effort, isolation features, connector
+    shut-offs) is carried over unchanged. Raises ValueError on a non-codex argv.
+    """
+    if argv[1:2] != ["exec"] or argv[-1] != "-" or not thread_id:
+        raise ValueError("Only a codex exec launch with a recorded thread can be resumed")
+    options = {flag: argv[argv.index(flag) + 1] for flag in ("--model", "--sandbox", "--output-schema", "--output-last-message")}
+    overrides = [argv[i + 1] for i, token in enumerate(argv) if token == "-c"]
+    resumed = [argv[0], "exec", "resume", "--json", "--model", options["--model"],
+               "--output-schema", options["--output-schema"], "--output-last-message", options["--output-last-message"],
+               "-c", "sandbox_mode=" + json.dumps(options["--sandbox"])]
+    for assignment in overrides:
+        resumed += ["-c", assignment]
+    return [*resumed, thread_id, "-"]
+
+
 def _claude_argv(real: str, job: Path) -> list[str]:
     # Read-only built-ins and no connector tools. Existing settings hooks remain
     # enabled; no user settings or trust files are rewritten.
@@ -315,7 +343,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model, "effort": effort,
               "workspace": str(workspace), "argv": argv, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "token_allowance": token_allowance, "timeout_seconds": timeout_seconds,
-              "read_only": read_only, "referee": referee, "created_at": time.time()}
+              "read_only": read_only, "referee": referee, "created_at": time.time(),
+              "resilience": _resilience(runner, referee, timeout_seconds)}
     _write(job / "launch.json", launch, exclusive=True)
     return _dispatch(job, launch, env)
 
@@ -560,6 +589,168 @@ def _supervise(job: Path) -> int:
         return _supervise_owned(job)
 
 
+def _resilience(runner: str, referee: bool, timeout_seconds: int) -> dict:
+    """Admission-time end-of-run policy, frozen into launch.json.
+
+    landing_reserve_seconds: time kept back for one wrap-up turn (10%, 120-600 s),
+    only for Codex build/hill workers, which `exec resume` can continue, and only
+    for jobs of at least 10 minutes. A retry needs its backoff plus
+    retry_min_remaining_seconds still left. Launches without this key (admitted
+    before it existed) get neither behavior.
+    """
+    reserve = (int(min(600, max(120, timeout_seconds * .1)))
+               if runner == "codex" and not referee and timeout_seconds >= 600 else None)
+    return {"landing_reserve_seconds": reserve, "retry_backoff_seconds": RETRY_BACKOFF_SECONDS,
+            "retry_min_remaining_seconds": 120}
+
+
+def _landing_prompt(seconds: float) -> str:
+    return (f"Time is nearly up: about {max(1, int(seconds // 60))} minutes remain in this job's time allowance, "
+            "and the run is stopped when they end. Start no new work. Finish or back out the edit in progress so the "
+            "worktree is coherent, then return your final mechanism and summary. State plainly what is done, what is "
+            "unfinished, and what you did not verify.")
+
+
+def _retry_prompt(failure: str) -> str:
+    return ("The previous run stopped on a provider failure, not on anything in this task: " + failure[:300].strip()
+            + ". Continue the same task from the current state of the worktree. The original instructions and "
+            "allowance still apply. Return your mechanism and summary when done.")
+
+
+def _transient(events: "Events", exit_code: int | None, reason: str | None) -> str | None:
+    """Return the failure text when one retry can plausibly succeed, else None.
+
+    Qualifies: a provider outage/capacity/dropped-stream error, or a run that died
+    before any model work. Never: a runner stop (cancel, limits), a structured
+    result, rate or usage limits, login or permission failures.
+    """
+    if reason or events.rate_limited or isinstance(events.snapshot()["structured"], dict):
+        return None
+    message = " ".join(events.errors)
+    if NOT_TRANSIENT.search(message):
+        return None
+    if TRANSIENT.search(message):
+        return message
+    if exit_code not in (0, None) and not any(events.activity.values()) and not events.usage_observed:
+        return message or f"provider exited {exit_code} before any model work"
+    return None
+
+
+def _merge_usage(phases: list[dict]) -> dict:
+    """Charge across turns: a resumed Codex turn reports the conversation's
+    cumulative usage (measured: its turn.completed equals the rollout total), so it
+    replaces earlier counts; a fresh relaunch adds to them."""
+    usage, complete = {key: 0 for key in USAGE_KEYS}, True
+    for phase in phases:
+        snap = phase["events"].snapshot()
+        if phase["resumed"] and phase["events"].usage_observed:
+            usage, complete = {key: snap[key] for key in USAGE_KEYS}, snap["usage_complete"]
+        else:
+            usage = {key: usage[key] + snap[key] for key in USAGE_KEYS}
+            complete = complete and snap["usage_complete"]
+    return {**usage, "usage_complete": complete}
+
+
+def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], stdin: Path, events: "Events",
+           begun: float, prior: dict, resumed: bool, soft_deadline: float | None, cancelled) -> tuple:
+    """Run one provider turn to its end; return (exit_code, reason, safe).
+
+    reason is a stop the runner imposed (cancelled, model_mismatch,
+    wall_clock_limit, token_limit) or "landing_due" when soft_deadline passed with
+    a resumable thread. The first turn writes provider.json, so a restarted
+    supervisor never launches again; later turns leave provider-<name>.json.
+    """
+    suffix = "" if name == "main" else "-" + name
+    reason, safe, exit_code = None, True, None
+    with stdin.open("rb") as incoming:
+        child = subprocess.Popen(argv, cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
+                                 stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    _write(job / f"provider{suffix}.json", {"pid": child.pid, "started": process_identity(child.pid),
+                                            "group": mine["group"], "phase": name}, exclusive=True)
+    selector = selectors.DefaultSelector()
+    pending = {"stdout": b"", "stderr": b""}
+    selector.register(child.stdout, selectors.EVENT_READ, "stdout")
+    selector.register(child.stderr, selectors.EVENT_READ, "stderr")
+    streams = {stream: (job / f"{'events' if stream == 'stdout' else 'stderr'}{suffix}.{'jsonl' if stream == 'stdout' else 'log'}").open("ab", buffering=0)
+               for stream in ("stdout", "stderr")}
+
+    def charged_now() -> int:
+        tokens = events.snapshot()["tokens"]
+        return tokens if resumed and events.usage_observed else prior["tokens"] + tokens
+
+    try:
+        last_snapshot = 0.0
+        while True:
+            if cancelled():
+                reason = "cancelled"
+            elif launch["runner"] == "antigravity" and any(model != launch["model"] for model in events.models):
+                events.error("Antigravity reported a model different from the pinned selection")
+                reason = "model_mismatch"
+            elif time.monotonic() - begun >= launch["timeout_seconds"]:
+                reason = "wall_clock_limit"
+            elif charged_now() >= launch["token_allowance"]:
+                reason = "token_limit"
+            elif soft_deadline is not None and time.monotonic() >= soft_deadline and events.thread_id:
+                reason = "landing_due"
+            if reason:
+                safe = _stop_members(mine["group"], exclude=mine["pid"])
+            for key, _ in selector.select(.1):
+                stream = key.data
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                streams[stream].write(chunk)
+                pending[stream] += chunk
+                while b"\n" in pending[stream]:
+                    line, pending[stream] = pending[stream].split(b"\n", 1)
+                    if stream == "stdout":
+                        try:
+                            event = json.loads(line)
+                            if isinstance(event, dict):
+                                events.feed(event)
+                        except ValueError:
+                            pass  # Raw diagnostics remain in the events file.
+                    elif RATE_LIMIT.search(line.decode(errors="replace")):
+                        events.error(line.decode(errors="replace"))
+            now = time.monotonic()
+            if now - last_snapshot >= .5:
+                _write(job / "progress.json", {"done": False, "ok": False, "job_id": launch["job_id"], "phase": name,
+                                              **events.snapshot(), "tokens": charged_now(),
+                                              "elapsed_seconds": now - begun})
+                last_snapshot = now
+            if child.poll() is not None:
+                exit_code = child.returncode
+                safe = _stop_members(mine["group"], exclude=mine["pid"])
+                if not selector.get_map():
+                    break
+            if reason and not safe:
+                break
+        for stream, remaining in pending.items():
+            if remaining and stream == "stdout":
+                try:
+                    value = json.loads(remaining)
+                    if isinstance(value, dict):
+                        events.feed(value)
+                except ValueError:
+                    pass
+            elif remaining and RATE_LIMIT.search(remaining.decode(errors="replace")):
+                events.error(remaining.decode(errors="replace"))
+        for handle in streams.values():
+            os.fsync(handle.fileno())
+    finally:
+        selector.close()
+        for handle in streams.values():
+            handle.close()
+        child.stdout.close()
+        child.stderr.close()
+        if child.poll() is not None:
+            exit_code = child.wait()
+    if (job / "last-message.json").exists():
+        events.result = (job / "last-message.json").read_text()
+    return exit_code, reason, safe
+
+
 def _supervise_owned(job: Path) -> int:
     launch = _read(job / "launch.json")
     previous_owner = _read(job / "supervisor.json") if (job / "supervisor.json").exists() else None
@@ -571,12 +762,15 @@ def _supervise_owned(job: Path) -> int:
         nonlocal cancel_requested
         cancel_requested = True
 
+    def cancelled() -> bool:
+        return cancel_requested or (job / "cancel.json").exists()
+
     signal.signal(signal.SIGTERM, request_cancel)
     signal.signal(signal.SIGINT, request_cancel)
     events = _recover_events(job, launch["runner"])
+    phases = [{"name": "main", "events": events, "resumed": False, "exit_code": None, "reason": None}]
     begun = time.monotonic()
     reason = None
-    child = None
     safe = True
     exit_code = None
     try:
@@ -587,7 +781,7 @@ def _supervise_owned(job: Path) -> int:
         if previous_owner and _group_members(previous_owner["group"]):
             safe = False
             raise RuntimeError("Previous supervisor group remains without a provider receipt; retain this worktree for recovery")
-        if (job / "cancel.json").exists():
+        if cancelled():
             reason = "cancelled"
             raise RuntimeError("Runner cancelled before provider launch")
         prompt = (job / "prompt.txt").read_bytes()
@@ -599,96 +793,74 @@ def _supervise_owned(job: Path) -> int:
             incoming_value = json.loads(incoming_path.read_text())
             if incoming_value != {"event": "user", "message": {"content": prompt.decode()}}:
                 raise ValueError("Antigravity input changed after admission")
-        with incoming_path.open("rb") as incoming:
-            child = subprocess.Popen(launch["argv"], cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
-                                     stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-        _write(job / "provider.json", {"pid": child.pid, "started": process_identity(child.pid),
-                                      "group": mine["group"]}, exclusive=True)
-        selector = selectors.DefaultSelector()
-        pending = {"stdout": b"", "stderr": b""}
-        selector.register(child.stdout, selectors.EVENT_READ, "stdout")
-        selector.register(child.stderr, selectors.EVENT_READ, "stderr")
-        streams = {name: (job / ("events.jsonl" if name == "stdout" else "stderr.log")).open("ab", buffering=0)
-                   for name in ("stdout", "stderr")}
-        try:
-            last_snapshot = 0.0
-            while True:
-                if cancel_requested or (job / "cancel.json").exists():
+        policy = launch.get("resilience") or {}
+        reserve = policy.get("landing_reserve_seconds")
+        soft_deadline = begun + launch["timeout_seconds"] - reserve if reserve else None
+        exit_code, reason, safe = _phase(job, launch, mine, name="main", argv=launch["argv"], stdin=incoming_path,
+                                         events=events, begun=begun, prior=_merge_usage([]), resumed=False,
+                                         soft_deadline=soft_deadline, cancelled=cancelled)
+        phases[0].update(exit_code=exit_code, reason=reason)
+        retried = False
+        while safe:
+            failure = None
+            current = phases[-1]["events"]
+            remaining = launch["timeout_seconds"] - (time.monotonic() - begun)
+            if reason == "landing_due":
+                # The worker hit its soft deadline mid-turn. Resume the same
+                # conversation once with the reserve, so the run ends coherent
+                # and summarized instead of killed mid-edit.
+                name, text, resumed_thread = "landing", _landing_prompt(remaining), current.thread_id
+                next_deadline = None
+            elif (not retried and policy.get("retry_backoff_seconds") is not None
+                  and (failure := _transient(current, exit_code, reason))
+                  and remaining > policy["retry_backoff_seconds"] + policy["retry_min_remaining_seconds"]):
+                deadline = time.monotonic() + policy["retry_backoff_seconds"]
+                while time.monotonic() < deadline and not cancelled():
+                    time.sleep(1)
+                if cancelled():
                     reason = "cancelled"
-                elif launch["runner"] == "antigravity" and any(model != launch["model"] for model in events.models):
-                    events.error("Antigravity reported a model different from the pinned selection")
-                    reason = "model_mismatch"
-                elif time.monotonic() - begun >= launch["timeout_seconds"]:
-                    reason = "wall_clock_limit"
-                elif events.snapshot()["tokens"] >= launch["token_allowance"]:
-                    reason = "token_limit"
-                if reason:
-                    safe = _stop_members(mine["group"], exclude=mine["pid"])
-                for key, _ in selector.select(.1):
-                    name = key.data
-                    chunk = os.read(key.fileobj.fileno(), 65536)
-                    if not chunk:
-                        selector.unregister(key.fileobj)
-                        continue
-                    streams[name].write(chunk)
-                    pending[name] += chunk
-                    while b"\n" in pending[name]:
-                        line, pending[name] = pending[name].split(b"\n", 1)
-                        if name == "stdout":
-                            try:
-                                event = json.loads(line)
-                                if isinstance(event, dict):
-                                    events.feed(event)
-                            except ValueError:
-                                pass  # Raw diagnostics remain in events.jsonl.
-                        elif RATE_LIMIT.search(line.decode(errors="replace")):
-                            events.error(line.decode(errors="replace"))
-                now = time.monotonic()
-                if now - last_snapshot >= .5:
-                    _write(job / "progress.json", {"done": False, "ok": False, "job_id": launch["job_id"],
-                                                  **events.snapshot(), "elapsed_seconds": now - begun})
-                    last_snapshot = now
-                if child.poll() is not None:
-                    exit_code = child.returncode
-                    safe = _stop_members(mine["group"], exclude=mine["pid"])
-                    if not selector.get_map():
-                        break
-                if reason and not safe:
                     break
-            for name, remaining in pending.items():
-                if remaining and name == "stdout":
-                    try:
-                        value = json.loads(remaining)
-                        if isinstance(value, dict):
-                            events.feed(value)
-                    except ValueError:
-                        pass
-                elif remaining and RATE_LIMIT.search(remaining.decode(errors="replace")):
-                    events.error(remaining.decode(errors="replace"))
-            for stream in streams.values():
-                os.fsync(stream.fileno())
-        finally:
-            selector.close()
-            for stream in streams.values():
-                stream.close()
-            child.stdout.close()
-            child.stderr.close()
-        if child.poll() is not None:
-            exit_code = child.wait()
-        if (job / "last-message.json").exists():
-            events.result = (job / "last-message.json").read_text()
+                retried, name = True, "retry"
+                text, resumed_thread = _retry_prompt(failure), current.thread_id
+                # A retry that starts inside the reserve runs to the hard limit;
+                # landing it at once would waste the retry.
+                next_deadline = soft_deadline if soft_deadline and time.monotonic() < soft_deadline else None
+            else:
+                break
+            argv = _codex_resume_argv(launch["argv"], resumed_thread) if resumed_thread and launch["runner"] == "codex" else launch["argv"]
+            stdin = job / f"followup-{name}.txt"
+            if argv is launch["argv"]:
+                stdin = incoming_path  # No resumable conversation: relaunch the admitted prompt unchanged.
+            else:
+                with stdin.open("x") as handle:
+                    handle.write(text)
+            phase_events = Events(launch["runner"])
+            phases.append({"name": name, "events": phase_events, "resumed": argv is not launch["argv"],
+                           "exit_code": None, "reason": None, "after": failure or "soft deadline"})
+            exit_code, reason, safe = _phase(job, launch, mine, name=name, argv=argv, stdin=stdin, events=phase_events,
+                                             begun=begun, prior=_merge_usage(phases[:-1]), resumed=phases[-1]["resumed"],
+                                             soft_deadline=next_deadline, cancelled=cancelled)
+            phases[-1].update(exit_code=exit_code, reason=reason)
+            if name == "landing" and reason in (None, "landing_due"):
+                reason = "wall_clock_limit"  # The job still ended at its time allowance, now with a landed summary.
+                break
+        if reason == "landing_due":
+            reason = "wall_clock_limit"  # Soft deadline passed but the writers could not be stopped for a landing.
     except Exception as error:
         print(f"Runner supervisor: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
-        events.error(f"Runner supervisor: {type(error).__name__}: {error}")
+        phases[-1]["events"].error(f"Runner supervisor: {type(error).__name__}: {error}")
         reason = reason or "runner_error"
     finally:
         safe = _stop_members(mine["group"], exclude=mine["pid"]) and safe
-        if child is not None and child.poll() is not None:
-            exit_code = child.wait()
-    if launch["runner"] == "antigravity" and any(model != launch["model"] for model in events.models):
-        events.error("Antigravity reported a model different from the pinned selection")
+    final = phases[-1]["events"]
+    if launch["runner"] == "antigravity" and any(model != launch["model"] for model in final.models):
+        final.error("Antigravity reported a model different from the pinned selection")
         reason = reason or "model_mismatch"
-    snapshot = events.snapshot()
+    snapshot = {**final.snapshot(), **_merge_usage(phases),
+                "rate_limited": any(p["events"].rate_limited for p in phases),
+                "retry_after_seconds": max(p["events"].retry_after_seconds for p in phases),
+                "transport_retries": sum(len(p["events"].retries) for p in phases),
+                "thread_id": next((p["events"].thread_id for p in phases if p["events"].thread_id), None)}
     structured = snapshot["structured"]
     shape_ok = isinstance(structured, dict)
     if shape_ok and launch["referee"]:
@@ -701,7 +873,13 @@ def _supervise_owned(job: Path) -> int:
               "done": True, "ok": ok and safe, "writers_stopped": safe, "exit_code": exit_code,
               "stop_reason": reason, "elapsed_seconds": time.monotonic() - begun, "completed_at": time.time(),
               "token_allowance": launch["token_allowance"],
-              "token_overshoot": max(0, snapshot["tokens"] - launch["token_allowance"]), **snapshot}
+              "token_overshoot": max(0, snapshot["tokens"] - launch["token_allowance"]), **snapshot,
+              "landed": any(p["name"] == "landing" for p in phases) and shape_ok,
+              "phases": [{"name": p["name"], "exit_code": p["exit_code"], "reason": p["reason"],
+                          "error": p["events"].snapshot()["error"], "after": p.get("after"),
+                          "resumed": p["resumed"]} for p in phases]}
+    if len(phases) > 1:
+        result["retried_errors"] = [e for p in phases[:-1] for e in p["events"].errors]
     if reason and result["error"]:
         # The runner's own stop decision explains the exit; a provider message
         # seen earlier in the stream is kept as evidence, not as the cause.
@@ -710,7 +888,6 @@ def _supervise_owned(job: Path) -> int:
         result["error"] = reason or f"Provider exited {exit_code} without a structured result"
     _write(job / "result.json", result, exclusive=True)
     return 0 if result["ok"] else 1
-
 
 def poll(job_dir: Path) -> dict:
     job = job_dir.expanduser().resolve()

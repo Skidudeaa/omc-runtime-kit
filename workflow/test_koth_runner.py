@@ -1,4 +1,5 @@
 """Runner contract checks: real child lifecycles, accounting and shared admission."""
+import contextlib
 import json
 import os
 import signal
@@ -97,6 +98,21 @@ class EventTests(unittest.TestCase):
         events.feed({"type": "error", "message": "stream disconnected before completion"})
         self.assertEqual(events.snapshot()["error"], "Provider reported a failure")
 
+    def test_resumed_turn_usage_replaces_earlier_turns_and_fresh_relaunch_adds(self):
+        def turn(inputs, cached, outputs):
+            events = runner.Events("codex")
+            events.feed({"type": "turn.completed", "usage": {"input_tokens": inputs, "cached_input_tokens": cached, "output_tokens": outputs}})
+            return events
+        first, resumed, fresh = turn(100, 40, 10), turn(300, 200, 30), turn(50, 0, 5)
+        merged = runner._merge_usage([{"events": first, "resumed": False}, {"events": resumed, "resumed": True}])
+        self.assertEqual((merged["tokens"], merged["processed_tokens"]), (130, 330))  # not 70 + 130
+        merged = runner._merge_usage([{"events": first, "resumed": False}, {"events": fresh, "resumed": False}])
+        self.assertEqual((merged["tokens"], merged["processed_tokens"]), (125, 165))
+        killed = runner.Events("codex")  # a resumed turn stopped before reporting usage adds nothing
+        merged = runner._merge_usage([{"events": first, "resumed": False}, {"events": killed, "resumed": True}])
+        self.assertEqual(merged["tokens"], 70)
+        self.assertFalse(merged["usage_complete"])
+
     def test_rate_limit_event_preserves_retry_after(self):
         events = runner.Events("codex")
         events.feed({"type": "turn.failed", "error": {"message": "Rate limit. Retry-after: 2 minutes"}})
@@ -159,11 +175,34 @@ if sys.argv[1:3] == ['login','status']:
     print('Logged in using ChatGPT')
     raise SystemExit(0)
 prompt = sys.stdin.read()
+last_message = sys.argv[sys.argv.index('--output-last-message')+1]
+if 'resume' in sys.argv:
+    # Resumed turns report the conversation's cumulative usage, as real Codex does.
+    pathlib.Path('resume-argv.json').write_text(json.dumps(sys.argv))
+    pathlib.Path('resume-prompt.txt').open('a').write(prompt + '\\n---\\n')
+    print(json.dumps({'type':'thread.started','thread_id':sys.argv[-2]}), flush=True)
+    if pathlib.Path('mode').read_text() == 'capacity-always':
+        print(json.dumps({'type':'turn.failed','error':{'message':'Selected model is at capacity. Please try a different model.'}}), flush=True)
+        raise SystemExit(1)
+    result = {'mechanism':'resumed','summary':'finished from the same thread'}
+    print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(result)}}), flush=True)
+    print(json.dumps({'type':'turn.completed','usage':{'input_tokens':300,'cached_input_tokens':200,'output_tokens':30}}), flush=True)
+    pathlib.Path(last_message).write_text(json.dumps(result))
+    raise SystemExit(0)
 pathlib.Path('received-prompt.txt').write_text(prompt)
 prompt = prompt.rsplit('\\n', 1)[-1]
+pathlib.Path('mode').write_text(prompt)
 pathlib.Path('launch-count').open('a').write('launch\\n')
 print(json.dumps({'type':'thread.started','thread_id':'fixture'}), flush=True)
 print(json.dumps({'type':'turn.started','model':'gpt-6-astra'}), flush=True)
+if prompt == 'slow':
+    time.sleep(120)
+if prompt in ('capacity-once', 'capacity-always'):
+    print(json.dumps({'type':'turn.failed','error':{'message':'Selected model is at capacity. Please try a different model.'}}), flush=True)
+    raise SystemExit(1)
+if prompt == 'login-fail':
+    print(json.dumps({'type':'turn.failed','error':{'message':'Not logged in. Run codex login.'}}), flush=True)
+    raise SystemExit(1)
 if prompt == 'hold':
     subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
     time.sleep(120)
@@ -178,7 +217,7 @@ result = {'mechanism':'fixture','summary':'owned edit'}
 pathlib.Path('candidate.txt').write_text('fixture')
 print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(result)}}), flush=True)
 print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
-pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(json.dumps(result))
+pathlib.Path(last_message).write_text(json.dumps(result))
 ''')
         self.fake.chmod(0o755)
         self.patch = mock.patch.dict(os.environ, {"OMC_KOTH_RUNNER_STATE": str(self.root / "rates")})
@@ -191,11 +230,14 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         self.patch.stop()
         self.temp.cleanup()
 
-    def launch(self, prompt="go", allowance=1000, timeout=10, effort="medium"):
+    def launch(self, prompt="go", allowance=1000, timeout=10, effort="medium", policy=None):
         job = self.root / f"job-{len(self.jobs)}"
         self.jobs.append(job)
+        # The end-of-run policy is frozen at admission (in-process), so tests can
+        # shrink its timings without patching the out-of-process supervisor.
+        frozen = mock.patch.object(runner, "_resilience", return_value=policy) if policy is not None else contextlib.nullcontext()
         with mock.patch.object(runner, "_binary", return_value=str(self.fake)), \
-             mock.patch.object(runner.profiles, "validate_subscription_provider"):
+             mock.patch.object(runner.profiles, "validate_subscription_provider"), frozen:
             descriptor = runner.start(job, runner="codex", workspace=self.work, prompt=prompt,
                                       token_allowance=allowance, timeout_seconds=timeout, effort=effort)
         return job, descriptor
@@ -265,6 +307,65 @@ pathlib.Path(sys.argv[sys.argv.index('--output-last-message')+1]).write_text(jso
         self.assertEqual(value["processed_tokens"], 110)
         self.assertEqual(value["token_overshoot"], 20)
         self.assertFalse(value["ok"])
+
+    QUICK = {"landing_reserve_seconds": None, "retry_backoff_seconds": 1, "retry_min_remaining_seconds": 1}
+
+    def test_soft_deadline_resumes_the_same_thread_for_one_wrap_up_turn(self):
+        job, _ = self.launch("slow", timeout=8, policy={**self.QUICK, "landing_reserve_seconds": 4})
+        value = self.wait(job, timeout=20)
+        self.assertEqual(value["stop_reason"], "wall_clock_limit")
+        self.assertTrue(value["landed"])
+        self.assertFalse(value["ok"])
+        self.assertTrue(value["writers_stopped"])
+        self.assertEqual(value["structured"], {"mechanism": "resumed", "summary": "finished from the same thread"})
+        self.assertEqual([p["name"] for p in value["phases"]], ["main", "landing"])
+        # Resumed usage is cumulative: it replaces, never adds to, the killed turn.
+        self.assertEqual((value["tokens"], value["processed_tokens"]), (130, 330))
+        resume = json.loads((self.work / "resume-argv.json").read_text())
+        self.assertEqual(resume[1:3], ["exec", "resume"])
+        self.assertEqual(resume[-2:], ["fixture", "-"])
+        self.assertIn('sandbox_mode="workspace-write"', resume)
+        self.assertIn('model_reasoning_effort="medium"', resume)
+        self.assertIn("Time is nearly up", (self.work / "resume-prompt.txt").read_text())
+        self.assertEqual((self.work / "launch-count").read_text().count("launch"), 1)
+
+    def test_provider_capacity_failure_is_retried_once_in_the_same_thread(self):
+        job, _ = self.launch("capacity-once", timeout=20, policy=self.QUICK)
+        value = self.wait(job, timeout=20)
+        self.assertTrue(value["ok"], value)
+        self.assertEqual(value["error"], "")
+        self.assertEqual([(p["name"], p["resumed"]) for p in value["phases"]], [("main", False), ("retry", True)])
+        self.assertIn("at capacity", " ".join(value["retried_errors"]))
+        self.assertIn("provider failure", (self.work / "resume-prompt.txt").read_text())
+
+    def test_provider_failure_is_retried_at_most_once(self):
+        job, _ = self.launch("capacity-always", timeout=20, policy=self.QUICK)
+        value = self.wait(job, timeout=20)
+        self.assertFalse(value["ok"])
+        self.assertEqual([p["name"] for p in value["phases"]], ["main", "retry"])
+        self.assertEqual(value["error"], "Provider reported a failure")
+
+    def test_login_failure_is_reported_without_a_retry(self):
+        job, _ = self.launch("login-fail", timeout=20, policy=self.QUICK)
+        value = self.wait(job, timeout=20)
+        self.assertFalse(value["ok"])
+        self.assertEqual([p["name"] for p in value["phases"]], ["main"])
+        self.assertFalse((self.work / "resume-argv.json").exists())
+
+    def test_launch_without_a_frozen_policy_keeps_the_single_run(self):
+        # Jobs admitted before the policy existed must not change behavior mid-flight.
+        job, _ = self.launch("capacity-once", timeout=20, policy={})
+        value = self.wait(job, timeout=20)
+        self.assertFalse(value["ok"])
+        self.assertEqual([p["name"] for p in value["phases"]], ["main"])
+
+    def test_resilience_policy_reserves_ten_percent_only_for_long_codex_builds(self):
+        self.assertEqual(runner._resilience("codex", False, 1800)["landing_reserve_seconds"], 180)
+        self.assertEqual(runner._resilience("codex", False, 600)["landing_reserve_seconds"], 120)
+        self.assertEqual(runner._resilience("codex", False, 14400)["landing_reserve_seconds"], 600)
+        self.assertIsNone(runner._resilience("codex", False, 300)["landing_reserve_seconds"])
+        self.assertIsNone(runner._resilience("claude", True, 1800)["landing_reserve_seconds"])
+        self.assertIsNone(runner._resilience("antigravity", False, 1800)["landing_reserve_seconds"])
 
     def test_runner_stop_reason_outranks_an_earlier_provider_error(self):
         # Shape of build 6da331840643: crossed its allowance after a provider

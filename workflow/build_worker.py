@@ -192,6 +192,8 @@ def view(folder: Path) -> dict:
     delivery = "applied" if applied and applied["source_signature"] == observed.get("signature") else "awaiting integration" if phase == "ready" and observed["changed_paths"] else "in progress"
     return {**job, "provider": job.get("provider", "codex"), "outcomes": job.get("outcomes", []), "attempt": job.get("attempt", 1), "phase": phase, "tokens": result.get("tokens", 0),
             "result": result.get("structured"), "error": result.get("error"), "activity": activity,
+            # landed: stopped at its time limit, but finished with a wrap-up turn and summary.
+            "landed": result.get("landed", False), "phases": [p["name"] for p in result.get("phases", [])],
             "source": observed, "attention": "activity_without_source" if no_source else None,
             "delivery": delivery, "integration": applied, "budget": budget(folder, job),
             "receipt": str(directory / "result.json"),
