@@ -1,6 +1,8 @@
 # Current OMC handoff
 
-Latest trial, October 6, 2026: [outcome-guided build continuation](HANDOFF-2026-10-06-OUTCOME-CONTINUATION.md) is selected for new Mac and DigitalOcean sessions. All 48 runtime source files match across hosts. Existing sessions keep their frozen runtime. Syntax and package integrity were checked; behavioral execution was not run. The deployment statements below are historical.
+**Current, November 3, 2026: [telemetry-driven repairs, wrap-up turn and provider retry](HANDOFF-2026-11-03-TELEMETRY-AND-LANDING.md).** Active on Mac and DigitalOcean at `3b26559`. The token allowance charges fresh tokens, workers get one wrap-up turn at 90% of their time, provider hiccups get one retry, and the Jev runaway root cause is fixed. **The droplet's OMC now lives at `/root/omc`**, out of the music server at `/root/jan25`. Everything below is historical.
+
+Earlier trial, October 6, 2026: [outcome-guided build continuation](HANDOFF-2026-10-06-OUTCOME-CONTINUATION.md) is selected for new Mac and DigitalOcean sessions. All 48 runtime source files match across hosts. Existing sessions keep their frozen runtime. Syntax and package integrity were checked; behavioral execution was not run. The deployment statements below are historical.
 
 Start here: [everyday instructions](README.md), [next adaptations](HANDOFF-NEXT-ADAPTATIONS.md), and [current Mac/DigitalOcean deployment](HANDOFF-2026-09-29-THREE-PILLARS.md). The Three Pillars runtime and subscription guards are active on both hosts; DigitalOcean activation completed September 30, 2026. The selected everyday command is Fable lead, Astra high implementation, Sol xhigh review. Entries below retain historical state and are not current deployment instructions.
 
