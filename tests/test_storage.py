@@ -72,6 +72,20 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(storage.maintain(self.home, self.source, apply=True)['archived_this_run'], [])
         self.assertEqual(json.loads((self.base / 'active.json').read_text())['previous_runtime'], str(previous / 'candidate'))
 
+    def test_retention_reads_a_selected_for_new_sessions_receipt_without_previous_manifest(self):
+        # The live-session activation wrote receipts with no previous_manifest until
+        # 2026-11-03; retention crashed with KeyError on the first install after one.
+        previous, active = self.runtime('previous'), self.runtime('active')
+        self.write(self.pair / 'candidate.json', {'root': str(active / 'candidate')})
+        self.write(active / 'previous-candidate.json', {'root': str(previous / 'candidate')})
+        self.write(active / 'activation-receipt.json', {'state': 'selected_for_new_sessions', 'root': str(active / 'candidate'),
+                                                         'preserved_sessions': [], 'shared_runtime_changed': False})
+        kept = {i['path'] for i in storage.plan(self.home, self.source)['retained']}
+        self.assertIn(str(previous), kept)
+        (active / 'previous-candidate.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'no readable previous manifest'):
+            storage.plan(self.home, self.source)
+
     def test_unresolved_and_prepared_transactions_and_new_stage_are_not_collected(self):
         for name, state in [('broken', 'recovery-required'), ('busy', 'activating')]:
             self.write(self.base / f'transactions/{name}/activation-receipt.json', {'state': state})

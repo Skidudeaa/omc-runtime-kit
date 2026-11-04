@@ -224,6 +224,7 @@ def publish_next(manifest_path: Path) -> None:
         release.atomic_file(active, manifest_path.read_bytes(), 0o600)
         release.atomic_file(manifest_path.parent / "activation-receipt.json", release.encoded({
             "state": "selected_for_new_sessions", "root": manifest["root"],
+            "previous_manifest": str(manifest_path.parent / "previous-candidate.json"),
             "preserved_sessions": live_b_sessions(), "shared_runtime_changed": False}), 0o600)
 
 
