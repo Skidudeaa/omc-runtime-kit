@@ -97,6 +97,25 @@ def merge_instructions(existing: str, block: str) -> str:
     return replacement + "\n" + existing
 
 
+def claude_global_instructions() -> str:
+    """Return the managed block for ~/.claude/CLAUDE.md, which every Claude session loads.
+
+    Only the activation boundary belongs there. The charter and the authorized-session
+    policy apply inside OMC sessions: omc-launched leads receive them through
+    --append-system-prompt (build_candidate writes them into coordinator.txt), and an
+    in-session OMC entry follows the pointer to the charter file.
+    """
+    coordinator = (ROOT / "config/coordinator.md").read_text()
+    heading = "# Authorized OMC sessions"
+    if coordinator.count(heading) != 1:
+        raise ValueError("config/coordinator.md must contain exactly one Authorized OMC sessions section")
+    boundary = coordinator[:coordinator.index(heading)].rstrip()
+    charter = ROOT / "workflow/OPERATING_CHARTER.md"
+    return (f"{boundary}\n\nWhen OMC is authorized in this session, read `{charter}` and the "
+            f"Authorized OMC sessions section of `{ROOT / 'config/coordinator.md'}` before acting; "
+            "they govern the session. Sessions launched by `omc` already carry both in their system prompt.\n")
+
+
 def verify() -> dict[str, Any]:
     """Check every saved file and archive against the versioned checksum index."""
     checksums = read_json(ROOT / "checksums.json")
@@ -349,7 +368,7 @@ def prepare(project: Path, python_override: str | None = None) -> tuple[release.
         raise ValueError("OMC routing configuration must be an object")
     add("routing.jsonc", "routing-config", release.encoded(deep_merge(routing, read_json(ROOT / "config/omc-routing.json"))), 0o600)
     instructions = layout.home / ".claude/CLAUDE.md"
-    add("CLAUDE.md", "claude-instructions", merge_instructions(instructions.read_text() if instructions.exists() else "", ((ROOT / "workflow/OPERATING_CHARTER.md").read_text() + "\n" + (ROOT / "config/coordinator.md").read_text())).encode(), 0o644)
+    add("CLAUDE.md", "claude-instructions", merge_instructions(instructions.read_text() if instructions.exists() else "", claude_global_instructions()).encode(), 0o644)
     codex_instructions = layout.home / ".codex/AGENTS.md"
     add("AGENTS.md", "codex-instructions", merge_instructions(codex_instructions.read_text() if codex_instructions.exists() else "", (ROOT / "config/codex-boundary.md").read_text()).encode(), 0o644)
     launcher = None

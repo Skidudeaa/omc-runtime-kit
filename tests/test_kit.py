@@ -643,6 +643,18 @@ class KitTests(unittest.TestCase):
                 with self.assertRaises((ValueError, kit.release.ReleaseError)):
                     kit.unpack_payload(archive, root / "dest", {"valid": {"sha256": "0" * 64, "mode": 0o644}})
 
+    def test_global_claude_instructions_carry_only_the_activation_boundary(self) -> None:
+        block = kit.claude_global_instructions()
+        self.assertIn("# OMC activation boundary", block)
+        self.assertIn(str(kit.ROOT / "workflow/OPERATING_CHARTER.md"), block)
+        # The charter and the authorized-session policy must not load in every session.
+        self.assertNotIn("Tollbooth Kill-Switch", block)
+        self.assertNotIn("# Authorized OMC sessions", block)
+        self.assertNotIn("mcp__omc__build", block)
+        self.assertLess(len(block), 1200)
+        merged = kit.merge_instructions("# User rules\n", block)
+        self.assertEqual(kit.merge_instructions(merged, block), merged)
+
     def test_bundle_configuration_contains_only_exported_runtime_policy(self) -> None:
         settings = kit.read_json(kit.ROOT / "config/claude-settings.json")
         self.assertEqual(set(settings), {"model", "env", "enabledPlugins", "hooks"})
