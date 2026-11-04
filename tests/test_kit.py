@@ -655,6 +655,39 @@ class KitTests(unittest.TestCase):
         merged = kit.merge_instructions("# User rules\n", block)
         self.assertEqual(kit.merge_instructions(merged, block), merged)
 
+    def test_prepare_stages_global_instructions_without_the_charter(self) -> None:
+        # Drives prepare() itself: a test of claude_global_instructions() alone stayed green
+        # with the install line reverted to the full charter (mutation run 2026-11-03).
+        pinned = kit.read_json(kit.ROOT / "config/pinned-runtime.json")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            layout = kit.release.Layout.for_tests(root)
+            (layout.home / ".claude").mkdir(parents=True)
+            old_block = kit.BEGIN + "\n" + (kit.ROOT / "workflow/OPERATING_CHARTER.md").read_text() + kit.END + "\n"
+            (layout.home / ".claude/CLAUDE.md").write_text(old_block + "\n# User rules\nkeep me\n")
+            legacy = root / "legacy-omc"
+            legacy.write_text("legacy")
+            ctx = {"layout": layout, "pinned": copy.deepcopy(pinned), "python": sys.executable, "node": "node",
+                   "binary": str(root / "codex"), "legacyEntry": str(legacy)}
+            manager = mock.Mock()
+            manager.prepare.return_value = {"planDigest": "x", "files": []}
+            with mock.patch.object(kit.storage, "canonical_source"), \
+                 mock.patch.object(kit, "verify", return_value={"contentDigest": "0" * 64}), \
+                 mock.patch.object(kit, "context", return_value=ctx), \
+                 mock.patch.object(kit, "render", return_value=b"rendered"), \
+                 mock.patch.object(kit, "unpack_payload"), \
+                 mock.patch.object(kit, "launcher_entry", return_value="#!/bin/sh\n"), \
+                 mock.patch.object(kit, "installation_lead_model", return_value="model"), \
+                 mock.patch.object(kit, "installation_direct_codex_model", return_value=None), \
+                 mock.patch.object(kit.release, "ReleaseManager", return_value=manager):
+                kit.prepare(root)
+            staged = list((layout.home / ".local/share/omc-runtime-kit/transactions").glob("*/payload/CLAUDE.md"))
+            self.assertEqual(len(staged), 1)
+            text = staged[0].read_text()
+            self.assertIn("# OMC activation boundary", text)
+            self.assertNotIn("Tollbooth Kill-Switch", text)
+            self.assertIn("keep me", text)
+
     def test_bundle_configuration_contains_only_exported_runtime_policy(self) -> None:
         settings = kit.read_json(kit.ROOT / "config/claude-settings.json")
         self.assertEqual(set(settings), {"model", "env", "enabledPlugins", "hooks"})

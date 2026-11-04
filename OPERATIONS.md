@@ -45,7 +45,7 @@ Recovery commands (`omc team ...` and `omc step ...`) continue through the saved
 
 | Purpose | Mac | DigitalOcean |
 |---|---|---|
-| Canonical OMC source | `/Users/thomasamosson/jan25/omc` | `/root/jan25/omc` |
+| Canonical OMC source | `/Users/thomasamosson/jan25/omc` | `/root/omc` |
 | Installed runtimes, backups, archives | `/Users/thomasamosson/.local/share/omc-runtime-kit` | `/root/.local/share/omc-runtime-kit` |
 | Session records and compatibility state | `/Users/thomasamosson/.local/share/omc-pair` | `/root/.local/share/omc-pair` |
 | Command launchers | `/Users/thomasamosson/.local/bin/` | `/root/.local/bin/` |
@@ -109,7 +109,7 @@ Existing sessions retain their frozen runtime until deployment and restart. Old 
 ## Maintenance
 
 ```sh
-cd ~/jan25/omc
+cd ~/omc   # droplet; Mac: cd ~/jan25/omc
 PATH="$HOME/.local/bin:$PATH" python3 kit.py verify
 PATH="$HOME/.local/bin:$PATH" python3 -m unittest discover -s tests -q
 PATH="$HOME/.local/bin:$PATH" python3 -m unittest discover -s workflow -q

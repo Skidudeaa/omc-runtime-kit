@@ -22,7 +22,7 @@ Supervised sessions expose `omc --budget` for raw Codex worker traffic and remai
 
 Use Python 3.11 or newer from the target repository. Adjust `kit` if you move this saved release:
 ```sh
-kit="$HOME/jan25/omc/kit.py"
+kit="$HOME/omc/kit.py"   # droplet (layout.json canonical_source); Mac: $HOME/jan25/omc/kit.py
 python3 "$kit" verify
 python3 "$kit" doctor --project "$PWD"
 python3 "$kit" plan --project "$PWD"
@@ -47,7 +47,7 @@ The historical native fallback shutdown removed a test worker pane but reported 
 Treat tagged releases as immutable. Change the kit, validate in an isolated fixture, create a new version/tag, then install while sessions are closed.
 `vendor/omc-source-5.4.0.tar.gz` preserves source and dependency-lock/build files for maintenance; runtime archives preserve the exact deployed code. Upstream OMC license: `vendor/OMC-LICENSE`.
 Private source: https://github.com/Skidudeaa/omc-runtime-kit (`main` tracks `origin/main`); published tags: `v1.0.0`, `v1.0.1`. The consolidated source is published on main; v1.1.0 is not tagged.
-DigitalOcean installation: `/root/jan25/omc`; run `omc-check` then `omc` from your target Git repository. Existing provider logins are reused on that host; no Mac credentials or active session state are transferred.
+DigitalOcean installation: `/root/omc`; run `omc-check` then `omc` from your target Git repository. Existing provider logins are reused on that host; no Mac credentials or active session state are transferred.
 The prior droplet baseline already had CLI bundle hash drift and a stale Claude version pin. Backups retain it exactly, but restoring a healthy prior runtime is not certified; do not assume an automatic rollback to that baseline will pass its old checker.
 
 ## Ordinary sessions and OMC entry
