@@ -43,9 +43,31 @@ VERSION = 1
 CHALLENGER_SCHEMA = {"type": "object", "properties": {"mechanism": {"type": "string"},
                      "summary": {"type": "string"}}, "required": ["mechanism", "summary"],
                      "additionalProperties": False}
+FOLLOW_UP_TEXT = ("discovery", "decision", "experiment")
+FOLLOW_UP_SCHEMA = {
+    "type": "object",
+    "properties": {**{key: {"type": "string"} for key in FOLLOW_UP_TEXT}, "max_seconds": {"type": "integer"}},
+    "required": [*FOLLOW_UP_TEXT, "max_seconds"],
+    "additionalProperties": False,
+}
+# A required nullable field works with strict provider output schemas. An
+# empty proposal is explicit on the wire, and old receipts have no such field.
+BUILD_SCHEMA = {
+    **CHALLENGER_SCHEMA,
+    "properties": {**CHALLENGER_SCHEMA["properties"],
+                   "follow_up": {"anyOf": [FOLLOW_UP_SCHEMA, {"type": "null"}]}},
+    "required": [*CHALLENGER_SCHEMA["required"], "follow_up"],
+}
+
 REFEREE_SCHEMA = {"type": "object", "properties": {"winner": {"type": "string", "enum": ["candidate", "champion"]},
                   "reason": {"type": "string"}}, "required": ["winner", "reason"], "additionalProperties": False}
 RATE_LIMIT = re.compile(r"rate[ _-]?limit|usage limit|too many requests|\b429\b", re.I)
+ANTIGRAVITY_QUOTA = re.compile(r"\bresource[_ -]exhausted\b|quota[_ -](?:exhausted|exceeded|limit)\b"
+                              r"|\bquota\b.{0,40}\b(?:exhausted|exceeded|depleted|reached)\b"
+                              r"|\b(?:exhausted|exceeded|depleted|reached)\b.{0,40}\bquota\b"
+                              r"|\bexhausted your capacity on this model\b", re.I)
+RETRY_DELAY = re.compile(r"(?:retry[- _]?after|try again in|quota (?:will )?resets? (?:after|in))\D{0,10}(?=\d)", re.I)
+DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|s|minutes?|m|hours?|h|days?|d)?\s*", re.I)
 RECONNECT = re.compile(r"Reconnecting\.\.\. \d+/\d+\b")
 # A provider-side failure worth one more try: capacity, outages, dropped streams.
 TRANSIENT = re.compile(r"at capacity|overloaded|temporarily unavailable|service unavailable|\b50[234]\b"
@@ -54,7 +76,24 @@ TRANSIENT = re.compile(r"at capacity|overloaded|temporarily unavailable|service 
 NOT_TRANSIENT = re.compile(r"\blog ?in\b|\bauth(?:entication|orization)?\b|unauthori[sz]ed|forbidden|\b40[13]\b"
                            r"|usage limit|rate[ _-]?limit|quota", re.I)
 RETRY_BACKOFF_SECONDS = 30
-USAGE_KEYS = ("tokens", "processed_tokens", "input_tokens", "output_tokens", "cached_input_tokens")
+USAGE_KEYS = ("tokens", "processed_tokens", "input_tokens", "output_tokens", "cached_input_tokens", "thinking_tokens")
+
+
+def valid_follow_up(value: Any) -> bool:
+    return (isinstance(value, dict) and set(value) == set(FOLLOW_UP_SCHEMA["required"])
+            and all(isinstance(value[k], str) and value[k].strip() and len(value[k]) <= 2000
+                    for k in FOLLOW_UP_TEXT)
+            and type(value["max_seconds"]) is int and value["max_seconds"] > 0)
+
+
+def valid_implementation_result(value: dict, direct_build: bool) -> bool:
+    fields = set(value)
+    if direct_build and "follow_up" in fields:
+        if value["follow_up"] is not None and not valid_follow_up(value["follow_up"]):
+            return False
+        fields.remove("follow_up")
+    return fields == {"mechanism", "summary"} and all(isinstance(value[key], str) and value[key].strip()
+                                                    for key in ("mechanism", "summary"))
 
 
 def _write(path: Path, value: Any, *, exclusive: bool = False) -> None:
@@ -274,7 +313,8 @@ def _claude_argv(real: str, job: Path) -> list[str]:
 
 
 def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str,
-           token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool, effort: str) -> dict:
+           token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool, effort: str,
+           direct_build: bool = False) -> dict:
     if type(token_allowance) is not int or token_allowance <= 0 or type(timeout_seconds) is not int or timeout_seconds <= 0:
         raise ValueError("Runner token allowance and timeout must be positive integers")
     if effort not in ({"low", "medium", "high", "xhigh"} if runner == "antigravity" else {"medium", "high", "xhigh"}):
@@ -295,7 +335,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
                 "timeout_seconds": timeout_seconds, "read_only": read_only, "referee": referee}
     if (job / "launch.json").exists():
         previous = _read(job / "launch.json")
-        if any(previous.get(key, "high" if key == "effort" else None) != value for key, value in expected.items()):
+        if (previous.get("direct_build", False) != direct_build
+                or any(previous.get(key, "high" if key == "effort" else None) != value for key, value in expected.items())):
             raise ValueError("Cannot reuse a runner job with different launch inputs")
         if (job / "result.json").exists():
             return {"job_id": previous["job_id"], "runner": runner, "job_dir": str(job), "done": True}
@@ -330,7 +371,7 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
             stream.write(prompt)
             stream.flush()
             os.fsync(stream.fileno())
-    schema = REFEREE_SCHEMA if referee else CHALLENGER_SCHEMA
+    schema = BUILD_SCHEMA if direct_build else REFEREE_SCHEMA if referee else CHALLENGER_SCHEMA
     if (job / "schema.json").exists():
         if _read(job / "schema.json") != schema:
             raise ValueError("Partially admitted runner schema differs")
@@ -343,7 +384,7 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model, "effort": effort,
               "workspace": str(workspace), "argv": argv, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
               "token_allowance": token_allowance, "timeout_seconds": timeout_seconds,
-              "read_only": read_only, "referee": referee, "created_at": time.time(),
+              "read_only": read_only, "referee": referee, "direct_build": direct_build, "created_at": time.time(),
               "resilience": _resilience(runner, referee, timeout_seconds)}
     _write(job / "launch.json", launch, exclusive=True)
     return _dispatch(job, launch, env)
@@ -369,12 +410,14 @@ def _start(job_dir: Path, **kwargs) -> dict:
         return _admit(job, **kwargs)
 
 
-def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = "gpt-6-astra",
-          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "medium") -> dict:
+def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = profiles.MODEL,
+          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "medium",
+          direct_build: bool = False) -> dict:
     if runner not in {"codex", "antigravity"}:
         raise ValueError("Build runner must be codex or antigravity")
     return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,
-                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False, effort=effort)
+                  token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False,
+                  effort=effort, direct_build=direct_build)
 
 
 def start_referee(job_dir: Path, *, workspace: Path, prompt: str, timeout_seconds: int,
@@ -430,20 +473,35 @@ class Events:
         self.usage_observed = False
         self.usage_complete = False
         self.terminal_status = None
-        self.thinking_tokens = 0
         self.completed_steps: set[tuple] = set()
         self.activity = {"messages": 0, "commands": 0, "file_changes": 0}
+
+    def is_rate_limit(self, message: str) -> bool:
+        return bool(RATE_LIMIT.search(message) or self.runner == "antigravity" and ANTIGRAVITY_QUOTA.search(message))
+
+    def model_issue(self, expected: str) -> str | None:
+        if self.runner == "antigravity":
+            if self.models - {expected}:
+                return "model_mismatch"
+            if self.terminal_status == "SUCCESS" and not self.models and not self.errors:
+                return "model_unverified"
+        return None
 
     def error(self, message: str) -> None:
         if message and message not in self.errors:
             self.errors.append(message[:4000])
-        if RATE_LIMIT.search(message):
+        if self.is_rate_limit(message):
             self.rate_limited = True
-            match = re.search(r"(?:retry[- _]?after|try again in)\D{0,10}(\d+(?:\.\d+)?)\s*(ms|s|seconds?|minutes?|hours?)?", message, re.I)
+            match = RETRY_DELAY.search(message)
             if match:
-                unit = (match[2] or "s").lower()
-                factor = .001 if unit == "ms" else 3600 if unit.startswith("hour") else 60 if unit.startswith("min") else 1
-                self.retry_after_seconds = max(self.retry_after_seconds, float(match[1]) * factor)
+                # Antigravity can report a complete weekly reset, e.g. 155h14m1s.
+                position, seconds = match.end(), 0.0
+                while part := DURATION_PART.match(message, position):
+                    unit = (part[2] or "s").lower()
+                    factor = .001 if unit == "ms" or unit.startswith("milli") else {"m": 60, "h": 3600, "d": 86400}.get(unit[0], 1)
+                    seconds += float(part[1]) * factor
+                    position = part.end()
+                self.retry_after_seconds = max(self.retry_after_seconds, seconds)
 
     def feed(self, event: dict) -> None:
         self.events += 1
@@ -512,12 +570,17 @@ class Events:
                 self.models.add(model)
         elif kind == "step_update":
             step = event.get("step_update", {})
-            key = (step.get("conversation_id"), step.get("step_index"))
+            key = (step.get("conversation_id") or self.thread_id, step.get("step_index"))
             if step.get("state") == "DONE" and key not in self.completed_steps:
                 self.completed_steps.add(key)
+                # Current CLI groups commands and edits under "tool". Older
+                # versions emitted the operation directly as the step type.
+                operation = step.get("step_type")
+                if operation == "tool":
+                    operation = step.get("tool_name") or (step.get("tool_info") or {}).get("name")
                 counter = {"agent_response": "messages", "run_command": "commands",
                            "write_to_file": "file_changes", "replace_file_content": "file_changes",
-                           "multi_replace_file_content": "file_changes"}.get(step.get("step_type"))
+                           "multi_replace_file_content": "file_changes"}.get(operation)
                 if counter:
                     self.activity[counter] += 1
                 if isinstance(step.get("usage"), dict):
@@ -531,19 +594,17 @@ class Events:
             self.structured = result.get("structured_output")
             if isinstance(result.get("usage"), dict):
                 self.cumulative = antigravity.usage(result["usage"])
-                self.thinking_tokens = self.cumulative["thinking_tokens"]
                 self.usage_observed = True
                 self.usage_complete = all(type(result["usage"].get(key)) is int and result["usage"][key] >= 0
                                           for key in ("input_tokens", "output_tokens", "total_tokens"))
             if self.terminal_status != "SUCCESS":
-                self.error(str(result.get("error") or self.terminal_status or "Missing terminal status"))
+                self.error(str(result.get("error") or result.get("response") or self.terminal_status or "Missing terminal status"))
 
     def snapshot(self) -> dict:
-        keys = ("tokens", "processed_tokens", "input_tokens", "output_tokens", "cached_input_tokens")
         # CLI versions expose either response records, cumulative totals or the
         # exec turn total. These are overlapping views, never additive streams.
         count = {key: max(sum(r.get(key, 0) for r in self.responses.values()),
-                          sum(t.get(key, 0) for t in self.turns), self.cumulative.get(key, 0)) for key in keys}
+                          sum(t.get(key, 0) for t in self.turns), self.cumulative.get(key, 0)) for key in USAGE_KEYS}
         structured = self.structured
         if structured is None and self.result:
             try:
@@ -557,7 +618,7 @@ class Events:
                 "error": ("Provider rate limit" if self.rate_limited else "Provider reported a failure") if self.errors else "",
                 "events": self.events, "activity": dict(self.activity),
                 "usage_observed": self.usage_observed, "usage_complete": self.usage_complete,
-                "terminal_status": self.terminal_status, "thinking_tokens": self.thinking_tokens}
+                "terminal_status": self.terminal_status}
 
 
 def _recover_events(job: Path, provider: str) -> Events:
@@ -662,6 +723,8 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
     """
     suffix = "" if name == "main" else "-" + name
     reason, safe, exit_code = None, True, None
+    if launch["runner"] == "antigravity":
+        antigravity.check_settings(Path.home())
     with stdin.open("rb") as incoming:
         child = subprocess.Popen(argv, cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
                                  stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
@@ -683,9 +746,8 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
         while True:
             if cancelled():
                 reason = "cancelled"
-            elif launch["runner"] == "antigravity" and any(model != launch["model"] for model in events.models):
-                events.error("Antigravity reported a model different from the pinned selection")
-                reason = "model_mismatch"
+            elif issue := events.model_issue(launch["model"]):
+                reason = issue
             elif time.monotonic() - begun >= launch["timeout_seconds"]:
                 reason = "wall_clock_limit"
             elif charged_now() >= launch["token_allowance"]:
@@ -711,7 +773,7 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
                                 events.feed(event)
                         except ValueError:
                             pass  # Raw diagnostics remain in the events file.
-                    elif RATE_LIMIT.search(line.decode(errors="replace")):
+                    elif events.is_rate_limit(line.decode(errors="replace")):
                         events.error(line.decode(errors="replace"))
             now = time.monotonic()
             if now - last_snapshot >= .5:
@@ -734,7 +796,7 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
                         events.feed(value)
                 except ValueError:
                     pass
-            elif remaining and RATE_LIMIT.search(remaining.decode(errors="replace")):
+            elif remaining and events.is_rate_limit(remaining.decode(errors="replace")):
                 events.error(remaining.decode(errors="replace"))
         for handle in streams.values():
             os.fsync(handle.fileno())
@@ -748,7 +810,8 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
             exit_code = child.wait()
     if (job / "last-message.json").exists():
         events.result = (job / "last-message.json").read_text()
-    return exit_code, reason, safe
+    # The child's last bytes may arrive at EOF after the loop's model check.
+    return exit_code, reason or events.model_issue(launch["model"]), safe
 
 
 def _supervise_owned(job: Path) -> int:
@@ -789,7 +852,6 @@ def _supervise_owned(job: Path) -> int:
             raise ValueError("Runner prompt changed after admission")
         incoming_path = job / ("input.jsonl" if launch["runner"] == "antigravity" else "prompt.txt")
         if launch["runner"] == "antigravity":
-            antigravity.check_settings(Path.home())
             incoming_value = json.loads(incoming_path.read_text())
             if incoming_value != {"event": "user", "message": {"content": prompt.decode()}}:
                 raise ValueError("Antigravity input changed after admission")
@@ -853,9 +915,7 @@ def _supervise_owned(job: Path) -> int:
     finally:
         safe = _stop_members(mine["group"], exclude=mine["pid"]) and safe
     final = phases[-1]["events"]
-    if launch["runner"] == "antigravity" and any(model != launch["model"] for model in final.models):
-        final.error("Antigravity reported a model different from the pinned selection")
-        reason = reason or "model_mismatch"
+    reason = reason or final.model_issue(launch["model"])
     snapshot = {**final.snapshot(), **_merge_usage(phases),
                 "rate_limited": any(p["events"].rate_limited for p in phases),
                 "retry_after_seconds": max(p["events"].retry_after_seconds for p in phases),
@@ -866,10 +926,11 @@ def _supervise_owned(job: Path) -> int:
     if shape_ok and launch["referee"]:
         shape_ok = set(structured) == {"winner", "reason"} and structured.get("winner") in {"candidate", "champion"} and isinstance(structured.get("reason"), str) and bool(structured["reason"].strip())
     elif shape_ok:
-        shape_ok = set(structured) == {"mechanism", "summary"} and all(isinstance(structured.get(key), str) and structured[key].strip() for key in ("mechanism", "summary"))
+        shape_ok = valid_implementation_result(structured, launch.get("direct_build", False))
     terminal_ok = launch["runner"] != "antigravity" or snapshot["terminal_status"] == "SUCCESS"
     ok = exit_code == 0 and not reason and not snapshot["error"] and shape_ok and terminal_ok
     result = {"version": VERSION, "job_id": launch["job_id"], "runner": launch["runner"],
+              "model": launch["model"], "effort": launch.get("effort"),
               "done": True, "ok": ok and safe, "writers_stopped": safe, "exit_code": exit_code,
               "stop_reason": reason, "elapsed_seconds": time.monotonic() - begun, "completed_at": time.time(),
               "token_allowance": launch["token_allowance"],
@@ -886,6 +947,11 @@ def _supervise_owned(job: Path) -> int:
         result["provider_error"], result["error"] = result["error"], reason
     if not ok and not result["error"]:
         result["error"] = reason or f"Provider exited {exit_code} without a structured result"
+    if launch["runner"] == "antigravity" and result["rate_limited"]:
+        try:
+            result["cooldown_until"] = note_rate_limit("antigravity", result)
+        except (ValueError, OSError) as error:
+            result["cooldown_error"] = str(error)
     _write(job / "result.json", result, exclusive=True)
     return 0 if result["ok"] else 1
 
@@ -983,7 +1049,8 @@ def note_rate_limit(runner: str, result: dict) -> float:
         delay = min(900, 15 * 2 ** min(len(recent), 6))
         retry = result.get("retry_after_seconds", 0)
         if isinstance(retry, (int, float)) and retry > 0:
-            delay = max(delay, min(float(retry), 86400))
+            max_delay = 7 * 86400 if runner == "antigravity" else 86400
+            delay = max(delay, min(float(retry), max_delay))
         until = max(now + delay, max((r["blocked_until"] for r in rows), default=0))
         row = {"at": now, "runner": runner, "job_id": identity, "blocked_until": until,
                "retry_after_seconds": retry, "consecutive_recent_limits": len(recent) + 1}

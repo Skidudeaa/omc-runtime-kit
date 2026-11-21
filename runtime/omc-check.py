@@ -22,7 +22,7 @@ from typing import Any
 DEFAULT_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"
 RELEASE_MARKER = DEFAULT_LOCK.with_name("release-in-progress.json")
 WORKER_PROFILE_HELPER = Path("@@WORKER_HELPER@@")
-WORKER_MODEL = "gpt-6-astra"
+WORKER_MODEL = "gpt-6.2-astra"
 LEAD_MODEL = "claude-fable-5-1[1m]"
 PROFILE_EFFORTS = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 
@@ -170,8 +170,14 @@ def inspect_worker_isolation(binary: Path, probe_args: list[str], env: dict[str,
         and isinstance(item.get("enabled"), bool) for item in servers
     ):
         raise RuntimeError("Codex MCP inspection returned an unsupported shape")
-    # Retain only counts and server identities, never task content or credentials.
-    return {"automatic_skill_catalogs": json.dumps(prompt).count("### Available skills"),
+    # Codex 0.171 mentions the heading in normal instructions on every run.
+    # Mounted catalogs are separate message blocks on both current and older clients.
+    blocks = [block for item in prompt if item.get("type") == "message"
+              for block in item.get("content", []) if isinstance(block, dict) and isinstance(block.get("text"), str)]
+    if not blocks:
+        raise RuntimeError("Codex prompt inspection returned no text message blocks")
+    catalog = re.compile(r"^[ \t]*(?:### Available skills|<skills_instructions>)[ \t]*$", re.MULTILINE)
+    return {"automatic_skill_catalogs": sum(bool(catalog.search(block["text"])) for block in blocks),
             "enabled_mcp_servers": sorted(item["name"] for item in servers if item["enabled"])}
 
 
@@ -228,7 +234,9 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
 """
     config = json.loads(run([clis["node"], "--input-type=module", "-e", node_code,
                              (package / "dist/config/loader.js").as_uri()], env))
-    check(config.get("model") == WORKER_MODEL, "Effective OMC Codex model is not Astra", failures)
+    check(config.get("model") == WORKER_MODEL,
+          f"Effective OMC Codex model must be {WORKER_MODEL}; check OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL "
+          "in Claude settings and the OMC routing configuration", failures)
     check(config.get("leadLaunchDefaults") == ["--effort", "high"],
           "OMC lead launch does not default to high effort", failures)
     check(config.get("worktree") in ("branch", "named", "detached"), "Worker worktree isolation is disabled", failures)
@@ -288,12 +296,25 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         integrity["legacy_omc_entry_sha256"] = digest(Path.home() / ".local/bin/omc-legacy")
     if sys.platform == "darwin":
         integrity["codex_worker_sha256"] = digest(worker_target)
-        companion = worker_target.with_name("codex-code-mode-host")
-        check(companion.is_file() and not companion.is_symlink() and os.access(companion, os.X_OK),
-              "Pinned Codex code-mode host is missing, linked or not executable", failures)
-        integrity["codex_worker_companions_sha256"] = {"codex-code-mode-host": digest(companion)}
-        check("Usage: codex-code-mode-host" in run([str(companion), "--help"]),
-              "Pinned Codex code-mode host failed its startup probe", failures)
+        if worker_target.parts[-4:] == ("CodexCLI.app", "Contents", "MacOS", "codex"):
+            package = worker_target.parents[3]
+            companions = {}
+            for path in package.rglob("*"):
+                if path.is_symlink():
+                    raise CheckFailure("Linked file or directory in pinned Mac worker package")
+                if path != worker_target and path.is_file():
+                    companions[str(path.relative_to(package))] = digest(path)
+            integrity["codex_worker_companions_sha256"] = companions
+            helpers = [package / "bin/codex-code-mode-host", package / "bin/codex-exec-server"]
+        else:
+            host = worker_target.with_name("codex-code-mode-host")
+            integrity["codex_worker_companions_sha256"] = {host.name: digest(host)}
+            helpers = [host]
+        for helper in helpers:
+            check(helper.is_file() and not helper.is_symlink() and os.access(helper, os.X_OK),
+                  f"Pinned {helper.name} is missing, linked or not executable", failures)
+            check(f"Usage: {helper.name}" in run([str(helper), "--help"]),
+                  f"Pinned {helper.name} failed its startup probe", failures)
     integrity["worker_profile_helper_sha256"] = digest(WORKER_PROFILE_HELPER)
     integrity["observer_session_sha256"] = digest(WORKER_PROFILE_HELPER.with_name("observer_session.py"))
     entry_policy = WORKER_PROFILE_HELPER.with_name("entry_policy.py")
@@ -308,7 +329,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         name: digest(Path.home() / ".codex" / f"{name}.config.toml")
         for name in PROFILE_EFFORTS
     }
-    for value in ('model="gpt-6-astra"', 'model_reasoning_effort="medium"',
+    for value in (f'model="{WORKER_MODEL}"', 'model_reasoning_effort="medium"',
                   'forced_login_method="chatgpt"', 'model_provider="openai"',
                   'sandbox_mode="workspace-write"', 'approvals_reviewer="auto_review"',
                   'service_tier="default"', 'features.fast_mode=false',

@@ -1,5 +1,5 @@
 # OMC worker-only overlay; interactive config.toml is unchanged.
-model="gpt-6-astra"
+model="gpt-6.2-astra"
 model_provider="openai"
 forced_login_method="chatgpt"
 model_reasoning_effort="medium"

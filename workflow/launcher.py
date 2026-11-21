@@ -265,10 +265,10 @@ def live_pair_sessions(snapshot: release.RuntimeSnapshot) -> list[str]:
                    if pane.session.startswith("omc-pair-") and not pane.dead})
 
 
-def worker_model_selection(value: str) -> str:
-    model = {"astra": profiles.MODEL, "sol": "gpt-6.1-sol", "argon": antigravity.MODEL}.get(value, value)
-    if model not in profiles.MODELS and not antigravity.is_argon(model):
-        raise ValueError("--worker-model requires astra, sol or argon (or their full model IDs)")
+def worker_model_selection(value: str, effort: str | None = None) -> str:
+    model = antigravity.resolve_model({"astra": profiles.MODEL, "sol": "gpt-6.1-sol"}.get(value, value), effort)
+    if model not in profiles.MODELS and not antigravity.supports(model):
+        raise ValueError("--worker-model requires astra, sol, argon or neon (or their full model IDs)")
     return model
 
 
@@ -277,32 +277,36 @@ REVIEW_ROLES = {"critic", "code-reviewer", "security-reviewer"}
 
 
 def default_worker_policy(model: str) -> str:
-    return "high-first" if model == profiles.MODEL or antigravity.is_argon(model) else "medium-first"
+    if model in antigravity.NEON_EFFORTS:
+        # Native Codex roles still need a profile even for a low-effort direct build.
+        return {"low": "medium-first", "medium": "medium-first", "high": "high-first",
+                "xhigh": "deep-first"}[antigravity.NEON_EFFORTS[model]]
+    return "high-first" if model in (profiles.MODEL, profiles.LEGACY_ASTRA) or antigravity.supports(model) else "medium-first"
 
 
 def worker_routing(model: str, facts: dict, review_model: str | None = None) -> dict[str, str]:
     """Use native role overrides so persisted worker descriptors match the actual CLI model."""
-    worker_model_selection(model)
-    native_model = profiles.MODEL if antigravity.is_argon(model) else model
+    model = worker_model_selection(model)
+    native_model = profiles.MODEL if antigravity.supports(model) else model
     review_model = worker_model_selection(review_model or native_model)
-    if antigravity.is_argon(review_model):
-        raise ValueError("Argon is available for direct builds, not managed reviewer roles")
+    if antigravity.supports(review_model):
+        raise ValueError("Antigravity models are available only for direct builds; choose a Codex reviewer")
     roles = facts["lock_values"]["config"]["roles"]
     overrides = {role: {"provider": "codex", "model": review_model if role in REVIEW_ROLES else native_model}
                  for role in roles if role != "orchestrator"}
     return {"OMC_TEAM_ROLE_OVERRIDES": json.dumps(overrides, separators=(",", ":")),
             "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL": native_model, "OMC_CODEX_DEFAULT_MODEL": native_model,
-            "OMC_BUILD_PROVIDER": "antigravity" if antigravity.is_argon(model) else "codex", "OMC_BUILD_MODEL": model}
+            "OMC_BUILD_PROVIDER": "antigravity" if antigravity.supports(model) else "codex", "OMC_BUILD_MODEL": model}
 
 
-def inspect_worker_model(model: str, facts: dict, env: dict[str, str]) -> None:
-    """A new optional model needs a catalog entry in this exact managed client."""
-    if antigravity.is_argon(model):
+def inspect_worker_model(model: str, facts: dict, env: dict[str, str], *, check_default: bool = False) -> None:
+    """Verify the requested catalog slug using the worker's own signed-in CLI."""
+    if antigravity.supports(model):
         if env.get("OMC_EXECUTION_MODE", "build") != "build":
-            raise ValueError("Argon workers require --workflow build; managed and hill remain Codex workflows")
+            raise ValueError("Antigravity workers require --workflow build; managed and hill remain Codex workflows")
         antigravity.preflight(antigravity.binary(), model, profiles.subscription_environment(env), Path.cwd())
         return
-    if model != profiles.MODEL:
+    if check_default or model != profiles.MODEL:
         real = facts["lock_values"]["paths"]["codex_worker"]
         profiles.require_chatgpt_login(real, profiles.subscription_environment(env))
         profiles.require_model_available(real, env, model)
@@ -369,11 +373,12 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         raise ValueError("B is staged, not launchable yet: candidate checks or launch-guard setup remain pending.")
     runtime_facts = inspect_shared_runtime(lead_model_override) if lead_model_override else inspect_shared_runtime()
     lead_model = runtime_facts["lock_values"]["config"]["lead_model"]
-    worker_model = worker_model_selection(worker_model_override or profiles.MODEL)
+    worker_model = worker_model_selection(worker_model_override or profiles.MODEL,
+                                          profiles.PROFILES[WORKER_POLICIES[worker_policy]] if worker_policy else None)
     inspect_worker_model(worker_model, runtime_facts, child_env)
-    review_model = worker_model_selection(review_model_override or (profiles.MODEL if antigravity.is_argon(worker_model) else worker_model))
-    if antigravity.is_argon(review_model):
-        raise ValueError("Argon is available for direct builds, not managed reviewer roles")
+    review_model = worker_model_selection(review_model_override or (profiles.MODEL if antigravity.supports(worker_model) else worker_model))
+    if antigravity.supports(review_model):
+        raise ValueError("Antigravity models are available only for direct builds; choose a Codex reviewer")
     if review_model != worker_model:
         inspect_worker_model(review_model, runtime_facts, child_env)
     routing_env = worker_routing(worker_model, runtime_facts, review_model)
@@ -382,7 +387,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
     workflow = child_env.get("OMC_EXECUTION_MODE", "build")
-    effort = profiles.PROFILES[worker_profile]
+    effort = antigravity.NEON_EFFORTS.get(worker_model, profiles.PROFILES[worker_profile])
     instructions += f"\nSelected workflow: {workflow}. Build provider: {routing_env['OMC_BUILD_PROVIDER']}; model: {worker_model}; effort: {effort}.\n"
     if workflow == "build":
         instructions += "Use mcp__omc__build start/push/challenge/diff/observe/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. Run bounded focused checks or product interactions when they resolve consequential uncertainty, retain their evidence, and honor existing permissions and allowance. No universal verification or required review. Unverified behavior alone is not a defect.\n"
@@ -396,7 +401,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     record.parent.mkdir(parents=True, exist_ok=True)
     release.atomic_file(record, release.encoded({"repository": scope[0], "team_root": scope[1],
         "lead_model": lead_model, "worker_model": worker_model, "review_model": review_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
-        "effective_effort": runtime_facts["lock_values"]["config"]["worker_profile_efforts"][worker_profile],
+        "effective_effort": effort,
         "candidate_root": str(root), "workflow": workflow}), 0o600)
     budget_file = STATE / "budgets" / (name + ".json")
     dispatch_budget.create(budget_file, Path.cwd(), name)
@@ -524,9 +529,9 @@ def main() -> int:
                   "omc --workflow build|hill|managed [task] — build is the default; other modes require explicit selection.\n"
                   "omc build start|push|challenge|diff|observe|integrate|status|stop --input JSON — implementation, observation and continuation; use --input - for stdin.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
-                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium, high, or xhigh implementation (default: Astra high; Sol medium).\n"
+                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium, high, or xhigh implementation (defaults: Astra high, Sol medium, Neon xhigh).\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
-                  "omc --worker-model astra|sol|argon [task] — choose workers for one new session; Argon requires build mode and agy account access.\n"
+                  "omc --worker-model astra|sol|argon|neon [task] — choose workers for one new session; Gemini uses the signed-in Antigravity CLI in build mode.\n"
                   "omc --review-model astra|sol [task] — independently select critic and reviewer roles (defaults to worker model).\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
@@ -557,15 +562,18 @@ def main() -> int:
             elif option == "--model":
                 lead_model_override = value
             elif option == "--worker-model":
-                worker_model_override = worker_model_selection(value)
+                worker_model_override = value
             elif option == "--review-model":
                 review_model_override = worker_model_selection(value)
-                if antigravity.is_argon(review_model_override):
-                    raise ValueError("Argon is available for direct builds, not managed reviewer roles")
+                if antigravity.supports(review_model_override):
+                    raise ValueError("Antigravity models are available only for direct builds; choose a Codex reviewer")
             else:
                 if value not in WORKER_POLICIES:
                     raise ValueError("--worker-policy requires medium-first, high-first, or deep-first")
                 worker_policy = value
+        if worker_model_override:
+            worker_model_override = worker_model_selection(worker_model_override,
+                profiles.PROFILES[WORKER_POLICIES[worker_policy]] if worker_policy else None)
         if seen:
             if (args[:1] in (["--legacy"], ["--baseline"], ["team"], ["step"], ["work"], ["--status"], ["budget"], ["--budget"])
                     or (args != ["--check"] and not is_launch(args))):
@@ -584,14 +592,16 @@ def main() -> int:
             verify_candidate(manifest, require_current_source=True)
             facts = inspect_shared_runtime(lead_model_override) if lead_model_override else inspect_shared_runtime()
             worker_model = worker_model_override or profiles.MODEL
-            inspect_worker_model(worker_model, facts, dict(os.environ))
-            review_model = review_model_override or (profiles.MODEL if antigravity.is_argon(worker_model) else worker_model)
+            inspect_worker_model(worker_model, facts, dict(os.environ), check_default=True)
+            review_model = review_model_override or (profiles.MODEL if antigravity.supports(worker_model) else worker_model)
             if review_model != worker_model:
                 inspect_worker_model(review_model, facts, dict(os.environ))
+            selected_profile = WORKER_POLICIES[worker_policy or default_worker_policy(worker_model)]
+            effort = antigravity.NEON_EFFORTS.get(worker_model, profiles.PROFILES[selected_profile])
             print("Supervised OMC runtime and shared worker profiles verified. "
                   + "Claude lead: " + facts["lock_values"]["config"]["lead_model"]
                   + "; build model: " + worker_model + "; Codex reviewers: " + review_model
-                  + "; implementation effort: " + profiles.PROFILES[WORKER_POLICIES[worker_policy or default_worker_policy(worker_model)]])
+                  + "; implementation effort: " + effort)
             return 0
         if args[:1] == ["build"]:
             manifest = release.object_at(MANIFEST)

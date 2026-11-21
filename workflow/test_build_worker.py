@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -64,6 +65,21 @@ class OutcomeContinuationTests(unittest.TestCase):
             self.build("integrate", id=job["id"])
         self.assertFalse((self.owner / ".gemini").exists())
 
+    def test_neon_provider_survives_start_push_and_cross_model_challenge(self):
+        neon = self.build("start", workspace=str(self.owner), objective="Connect search",
+                          scope=["search.py"], model="neon")
+        pushed = self.build("push", id=neon["id"], target="Cover the empty result")
+        for job in (neon, pushed):
+            self.assertEqual((job["provider"], job["model"], job["effort"]),
+                             ("antigravity", "gemini-4-neon-xhigh", "xhigh"))
+        high = self.build("challenge", id=pushed["id"], effort="high")
+        self.assertEqual((high["provider"], high["model"], high["effort"]),
+                         ("antigravity", "gemini-4-neon-high", "high"))
+        codex = self.build("challenge", id=high["id"], model="astra")
+        self.assertEqual((codex["provider"], codex["model"], codex["effort"]),
+                         ("codex", build_worker.runner.profiles.MODEL, "high"))
+        self.assertEqual(codex["seed"], neon["seed"])
+
     def build(self, operation, **request):
         return mod_bridge.execute("build", {"operation": operation, "request": request}, self.session)["data"]
 
@@ -78,6 +94,91 @@ class OutcomeContinuationTests(unittest.TestCase):
         receipt = folder / "first-attempt.json" if job["attempt"] == 1 else directory.parent / "attempt.json"
         self.assertEqual(json.loads(receipt.read_text())["outcomes"], outcomes)
         self.assertEqual(self.build("diff", id=job["id"])["outcomes"], outcomes)
+
+    def test_live_proposal_survives_poll_and_completion_without_starting_work(self):
+        job = self.build("start", id="probe", workspace=str(self.owner), objective="Connect search", scope=["search.py"])
+        folder = self.jobs / job["id"]
+        runner = build_worker.current(folder, job)
+        result = runner / "result.json"
+        completed = result.read_bytes()
+        result.unlink()
+        proposal = {"discovery": "Both queries scan the same table", "decision": "Keep or replace the index",
+                    "experiment": "Measure indexed query latency on the frozen fixture", "max_seconds": 45}
+        path = Path(job["workspace"]) / ".omc" / job["follow_up_file"]
+        self.assertIn(".omc/" + path.name, (runner / "prompt.txt").read_text())
+        path.parent.mkdir()
+        path.write_text(json.dumps(proposal))
+        with mock.patch.dict(os.environ, {"OMC_EXECUTION_MODE": "build"}):
+            def snapshot():
+                return mod_bridge.execute("snapshot", {}, self.session)
+            live = snapshot()
+            self.assertEqual([(row["id"], row["phase"], row["follow_up"]) for row in live["builds"]],
+                             [("probe", "running", proposal)])
+            self.assertEqual(live["builds"][0]["source"]["changed_paths"], [])
+            self.assertEqual(len(live["notices"]), 1)
+            self.assertIn(proposal["decision"], live["notices"][0]["text"])
+            mod_bridge.mod_transport.acknowledge(self.session, [live["notices"][0]["id"]])
+            path.write_text(json.dumps({**proposal, "discovery": "a later revision"}))
+            self.assertEqual(snapshot()["notices"], [])
+            self.assertEqual(self.build("diff", id="probe")["follow_up"], proposal)
+            result.write_bytes(completed)
+            self.assertEqual(self.build("status", id="probe")["follow_up"], proposal)
+            self.assertEqual(len(snapshot()["notices"]), 1)  # normal ready notice
+        pushed = self.build("push", id="probe", target="Connect the search view")
+        self.assertIsNone(pushed["follow_up"])
+        self.assertNotEqual(pushed["follow_up_file"], job["follow_up_file"])
+
+    def test_terminal_proposal_and_workspace_file_limits(self):
+        job = self.build("start", id="probe", workspace=str(self.owner), objective="Connect search", scope=["search.py"])
+        runner = build_worker.current(self.jobs / job["id"], job)
+        result = runner / "result.json"
+        completed = json.loads(result.read_text())
+        proposal = {"discovery": "Index exists", "decision": "Reuse the index", "experiment": "Replay old queries",
+                    "max_seconds": 30}
+        path = Path(job["workspace"]) / ".omc" / job["follow_up_file"]
+        outside = self.root / path.name
+        outside.write_text(json.dumps(proposal))
+        path.parent.symlink_to(self.root, target_is_directory=True)
+        self.assertIsNone(build_worker.new_follow_up_file(path.parent.parent))
+        self.assertIsNone(self.build("status", id="probe")["follow_up"])
+        path.parent.unlink()
+        path.parent.mkdir()
+        path.symlink_to(outside)
+        with mock.patch.object(build_worker.uuid, "uuid4") as nonce:
+            nonce.return_value.hex = path.name.removeprefix("follow-up-").removesuffix(".json")
+            self.assertIsNone(build_worker.new_follow_up_file(path.parent.parent))
+        self.assertIsNone(self.build("status", id="probe")["follow_up"])
+        path.unlink()
+        os.link(outside, path)
+        self.assertIsNone(self.build("status", id="probe")["follow_up"])
+        path.unlink()
+        os.mkfifo(path)
+        self.assertIsNone(self.build("status", id="probe")["follow_up"])
+        path.unlink()
+        path.write_text(" " * build_worker.MAX_FOLLOW_UP_BYTES + json.dumps(proposal))
+        self.assertIsNone(self.build("status", id="probe")["follow_up"])
+        path.write_text(json.dumps({**proposal, "max_seconds": True}))
+        self.assertIsNone(self.build("status", id="probe")["follow_up"])
+        completed["structured"]["follow_up"] = proposal
+        result.write_text(json.dumps(completed))
+        row = self.build("status", id="probe")
+        self.assertEqual(row["follow_up"], proposal)
+        self.assertEqual(row["result"]["follow_up"], proposal)
+        self.assertEqual(self.build("diff", id="probe")["follow_up"], proposal)
+        self.assertEqual(len(list(self.jobs.glob("*/job.json"))), 1)
+
+    def test_direct_result_contract_accepts_legacy_or_one_bounded_proposal(self):
+        validate = build_worker.runner.valid_implementation_result
+        base = {"mechanism": "index", "summary": "Wired lookup"}
+        proposal = {"discovery": "Existing index", "decision": "Reuse it", "experiment": "Replay queries",
+                    "max_seconds": 30}
+        for extra in ({}, {"follow_up": None}, {"follow_up": proposal}):
+            self.assertTrue(validate({**base, **extra}, direct_build=True))
+        self.assertTrue(validate(base, direct_build=False))
+        self.assertFalse(validate({**base, "follow_up": proposal}, direct_build=False))
+        for invalid in ({**proposal, "decision": " "}, {**proposal, "max_seconds": 0},
+                        {**proposal, "max_seconds": True}, {**proposal, "command": "execute"}):
+            self.assertFalse(validate({**base, "follow_up": invalid}, direct_build=True))
 
     def test_push_and_challenge_retain_outcomes_and_gap_evidence(self):
         outcomes = ["Find a saved annotation", "Open its exact passage"]
@@ -105,6 +206,8 @@ class OutcomeContinuationTests(unittest.TestCase):
             self.assertTrue(prompt.startswith(doctrine.charter() + "\n"))
             self.assertEqual(prompt.count(doctrine.charter()), 1)
             self.assertIn("User objective:\nReplace the search bottleneck", prompt)
+            self.assertTrue(launch["direct_build"])
+            self.assertEqual(json.loads((folder / "schema.json").read_text()), build_worker.runner.BUILD_SCHEMA)
             self.complete_provider(folder, prompt=prompt, token_allowance=launch["token_allowance"],
                                    timeout_seconds=launch["timeout_seconds"])
             return {"job_id": launch["job_id"]}

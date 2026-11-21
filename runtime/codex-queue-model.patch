@@ -1,0 +1,48 @@
+--- a/bridge/cli.cjs
++++ b/bridge/cli.cjs
+@@ -94864,10 +94864,11 @@
+   const config2 = await teamReadConfig(input.teamName, input.cwd);
+   const worker = config2?.workers.find((candidate) => candidate.name === input.workerName);
+-  if (!config2 || config2.name !== input.teamName || !worker || worker.launch_descriptor?.provider !== "codex" || worker.launch_descriptor.model !== "gpt-6-astra" || !worker.working_dir || !worker.launch_attempt_id || worker.operational_state === "dead" || worker.operational_state === "stopped") {
++  const model = worker?.launch_descriptor?.model;
++  if (!config2 || config2.name !== input.teamName || !worker || worker.launch_descriptor?.provider !== "codex" || (model !== "gpt-6.2-astra" && model !== "gpt-6-astra" && model !== "gpt-6.1-sol") || !worker.working_dir || !worker.launch_attempt_id || worker.operational_state === "dead" || worker.operational_state === "stopped") {
+     throw new Error("native_queue_codex_worker_missing");
+   }
+   if (!(0, import_node_path34.isAbsolute)(worker.launch_descriptor.binary)) throw new Error("native_queue_unpinned_binary");
+   rejectSymlinkPath(worker.working_dir);
+-  return { worker, worktreePath: (0, import_node_fs28.realpathSync)(worker.working_dir) };
++  return { worker, model, worktreePath: (0, import_node_fs28.realpathSync)(worker.working_dir) };
+ }
+ async function currentWorker(input) {
+@@ -95041,5 +95042,5 @@
+           `Read $OMC_TEAM_STATE_ROOT/mailbox/${input.workerName}.json; claim task ${input.taskId} at expected version ${input.expectedTaskVersion} before execution.`,
+           "--model",
+-          "gpt-6-astra",
++          target.model,
+           "--approve-for-me",
+           "--cd",
+--- a/dist/team/codex-queue.js
++++ b/dist/team/codex-queue.js
+@@ -112,6 +112,7 @@
+     const config = await teamReadConfig(input.teamName, input.cwd);
+     const worker = config?.workers.find(candidate => candidate.name === input.workerName);
++    const model = worker?.launch_descriptor?.model;
+     if (!config || config.name !== input.teamName || !worker || worker.launch_descriptor?.provider !== 'codex'
+-        || worker.launch_descriptor.model !== 'gpt-6-astra' || !worker.working_dir || !worker.launch_attempt_id
++        || (model !== 'gpt-6.2-astra' && model !== 'gpt-6-astra' && model !== 'gpt-6.1-sol') || !worker.working_dir || !worker.launch_attempt_id
+         || worker.operational_state === 'dead' || worker.operational_state === 'stopped') {
+         throw new Error('native_queue_codex_worker_missing');
+@@ -120,5 +121,5 @@
+         throw new Error('native_queue_unpinned_binary');
+     rejectSymlinkPath(worker.working_dir);
+-    return { worker, worktreePath: realpathSync(worker.working_dir) };
++    return { worker, model, worktreePath: realpathSync(worker.working_dir) };
+ }
+ async function currentWorker(input) {
+@@ -303,5 +304,5 @@
+                 const args = ['queue', '--thread', binding.threadId, '--message',
+                     `Read $OMC_TEAM_STATE_ROOT/mailbox/${input.workerName}.json; claim task ${input.taskId} at expected version ${input.expectedTaskVersion} before execution.`,
+-                    '--model', 'gpt-6-astra', '--approve-for-me', '--cd', binding.worktreePath, '--remote', binding.remoteEndpoint];
++                    '--model', target.model, '--approve-for-me', '--cd', binding.worktreePath, '--remote', binding.remoteEndpoint];
+                 await execFileAsync(target.worker.launch_descriptor.binary, args, {
+                     cwd: binding.worktreePath, timeout: 30_000, maxBuffer: 64 * 1024,

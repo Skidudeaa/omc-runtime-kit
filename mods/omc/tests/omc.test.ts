@@ -105,6 +105,23 @@ describe("omc", () => {
     const reply = await $.tool.call({ tool: "mcp__omc__build", operation: "challenge", request } as any);
     expect(JSON.parse(reply.result as string).data).toEqual({ operation: "challenge", request });
   });
+  test("a live Neon follow-up is visible without launching another worker", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    w.builds([{ id: "importer", phase: "running", provider: "antigravity", model: "gemini-4-neon-xhigh", effort: "xhigh",
+      follow_up: { discovery: "The parser already streams input", decision: "Reuse the parser or replace it",
+        experiment: "Replay the largest fixture", max_seconds: 45 } }]);
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    const pane = await $.ui.mount({ plugin: "omc", surface: "terminal", component: "Pane", requestId: "mission",
+      props: { title: "OMC", isFocused: true, bodyColumns: 100, placement: "inline", scroll: { offset: 0 }, view: {} } } as any);
+    expect(await pane.find({ type: "Text", text: /Proposed follow-up · up to 45s/ })).toBeDefined();
+    expect(await pane.find({ type: "Text", text: /Replay the largest fixture/ })).toBeDefined();
+    expect(w.calls.filter(c => c.argv[2] === "build")).toHaveLength(0);
+    const request = { id: "importer", model: "neon", target: "Replay the largest fixture", max_seconds: 45 };
+    const reply = await $.tool.call({ tool: "mcp__omc__build", operation: "challenge", request } as any);
+    expect(JSON.parse(reply.result as string).data).toEqual({ operation: "challenge", request });
+    await pane.unmount();
+  });
+
   test("build observations preserve recipe arguments and stream beyond the short bridge timeout", async ($, on) => {
     const w = world(on, { mode: "build" });
     await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });

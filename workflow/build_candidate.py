@@ -40,6 +40,7 @@ PINNED = [
     "src/team/governance.ts", "dist/team/governance.js", "src/cli/team.ts", "dist/cli/team.js",
     "src/cli/commands/team.ts", "dist/cli/commands/team.js", "src/cli/__tests__/multi-team-admission.test.ts",
     "src/cli/__tests__/team.test.ts", "src/cli/commands/__tests__/team.test.ts", "src/team/__tests__/governance-enforcement.test.ts",
+    "src/team/codex-queue.ts", "dist/team/codex-queue.js", "src/team/__tests__/codex-queue.test.ts",
     "src/team/verification-receipts.ts", "dist/team/verification-receipts.js",
     "src/team/state/tasks.ts", "dist/team/state/tasks.js", "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
     "src/team/worker-launch-ack.ts", "dist/team/worker-launch-ack.js",
@@ -62,7 +63,7 @@ BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) 
 VITEST = [
     "src/cli/__tests__/multi-team-admission.test.ts", "src/cli/__tests__/team.test.ts",
     "src/cli/commands/__tests__/team.test.ts", "src/team/__tests__/governance-enforcement.test.ts",
-    "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
+    "src/team/__tests__/codex-queue.test.ts", "src/team/__tests__/verification-receipts.test.ts", "src/team/__tests__/api-interop.compatibility.test.ts",
     "src/team/__tests__/runtime-v2.shutdown.test.ts", "src/team/__tests__/runtime-v2.dispatch.test.ts",
     "src/team/__tests__/pair-startup.test.ts",
     "src/team/__tests__/tmux-session.test.ts",
@@ -181,13 +182,14 @@ def activate_candidate(manifest_path: Path) -> None:
             launcher.verify_candidate(manifest, require_current_source=True)
             active = STATE / "candidate.json"
             release.no_symlinks(active)
-            backup = manifest_path.parent / ("previous-candidate-" + nonce + ".json")
+            backup = None
             if active.exists():
+                backup = manifest_path.parent / ("previous-candidate-" + nonce + ".json")
                 release.atomic_file(backup, active.read_bytes(), 0o600)
             release.atomic_file(active, manifest_path.read_bytes(), 0o600)
             release.atomic_file(manifest_path.parent / "activation-receipt.json",
                                 release.encoded({"state": "active", "nonce": nonce,
-                                    "root": manifest["root"], "previous_manifest": str(backup)}), 0o600)
+                                    "root": manifest["root"], "previous_manifest": str(backup) if backup else None}), 0o600)
         finally:
             if layout.marker.exists() and json.loads(layout.marker.read_text()) == marker:
                 layout.marker.unlink()
@@ -220,11 +222,11 @@ def publish_next(manifest_path: Path) -> None:
         active = STATE / "candidate.json"
         release.no_symlinks(active)
         previous = active.read_bytes()
-        release.atomic_file(manifest_path.parent / "previous-candidate.json", previous, 0o600)
+        backup = manifest_path.parent / "previous-candidate.json"
+        release.atomic_file(backup, previous, 0o600)
         release.atomic_file(active, manifest_path.read_bytes(), 0o600)
         release.atomic_file(manifest_path.parent / "activation-receipt.json", release.encoded({
-            "state": "selected_for_new_sessions", "root": manifest["root"],
-            "previous_manifest": str(manifest_path.parent / "previous-candidate.json"),
+            "state": "selected_for_new_sessions", "root": manifest["root"], "previous_manifest": str(backup),
             "preserved_sessions": live_b_sessions(), "shared_runtime_changed": False}), 0o600)
 
 

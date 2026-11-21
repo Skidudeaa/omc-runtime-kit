@@ -32,6 +32,30 @@ def cli_settings(argv):
 
 
 class EventTests(unittest.TestCase):
+    def test_antigravity_counts_completed_tools_and_partial_usage_once(self):
+        events = runner.Events("antigravity")
+        for index, fields in enumerate(({"step_type": "tool", "tool_name": "run_command"},
+                                        {"step_type": "tool", "tool_info": {"name": "replace_file_content"}},
+                                        {"step_type": "write_to_file"}, {"step_type": "agent_response"})):
+            step = {"step_index": index, "conversation_id": "neon", **fields,
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 12}}
+            for state in ("ACTIVE", "DONE", "DONE"):
+                events.feed({"event": "step_update", "step_update": {**step, "state": state}})
+        snapshot = events.snapshot()
+        self.assertEqual(snapshot["activity"], {"commands": 1, "file_changes": 2, "messages": 1})
+        self.assertEqual(snapshot["thinking_tokens"], 48)
+        self.assertEqual(snapshot["tokens"], 480)
+        self.assertFalse(snapshot["usage_complete"])
+
+    def test_antigravity_separate_cache_reads_cannot_erase_the_entire_step(self):
+        # Google's stream example reports cache reads larger than all tokens in this step.
+        events = runner.Events("antigravity")
+        events.feed({"event": "step_update", "step_update": {"conversation_id": "neon", "step_index": 4,
+                    "step_type": "agent_response", "state": "DONE", "usage": {
+                        "input_tokens": 278, "output_tokens": 4, "total_tokens": 282, "cache_read_tokens": 30214}}})
+        self.assertEqual(events.snapshot()["tokens"], 282)
+        self.assertEqual(events.snapshot()["cached_input_tokens"], 30214)
+
     def test_codex_overlapping_usage_streams_are_not_added(self):
         events = runner.Events("codex")
         for response, inputs, outputs, cached in (("a", 100, 10, 50), ("b", 130, 20, 70)):
@@ -124,7 +148,7 @@ class EventTests(unittest.TestCase):
                                         "OMC_PAIR_ACTIVE": "1", "OMC_TEAM_WORKER": "x/y",
                                         "CLAUDECODE": "1", "PATH": "/bin", "USER_SETTING": "kept"})
         self.assertEqual(env, {"PATH": "/bin", "USER_SETTING": "kept"})
-        argv = runner._codex_argv("/codex", Path("/work"), Path("/job"), "gpt-6-astra", False)
+        argv = runner._codex_argv("/codex", Path("/work"), Path("/job"), "gpt-6.2-astra", False)
         self.assertIn('forced_login_method="chatgpt"', argv)
         self.assertIn('model_provider="openai"', argv)
         self.assertIn("workspace-write", argv)
@@ -151,7 +175,7 @@ class EventTests(unittest.TestCase):
             (work / ".git").mkdir()
             before = {path: path.read_bytes() for path in files}
             with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
-                argv = runner._codex_argv("/codex", work, root / "job", "gpt-6-astra", False)
+                argv = runner._codex_argv("/codex", work, root / "job", "gpt-6.2-astra", False)
             settings = cli_settings(argv)
             self.assertEqual(settings["mcp_servers"], {"local": {"enabled": False}, "serena": {"enabled": False}})
             self.assertEqual(settings["plugins"], {"navigation@community": {"mcp_servers": {
@@ -194,7 +218,7 @@ prompt = prompt.rsplit('\\n', 1)[-1]
 pathlib.Path('mode').write_text(prompt)
 pathlib.Path('launch-count').open('a').write('launch\\n')
 print(json.dumps({'type':'thread.started','thread_id':'fixture'}), flush=True)
-print(json.dumps({'type':'turn.started','model':'gpt-6-astra'}), flush=True)
+print(json.dumps({'type':'turn.started','model':'gpt-6.2-astra'}), flush=True)
 if prompt == 'slow':
     time.sleep(120)
 if prompt in ('capacity-once', 'capacity-always'):
@@ -243,10 +267,10 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         return job, descriptor
 
     def test_selected_effort_is_immutable_and_fast_tier_is_disabled(self):
-        defaults = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6-astra", False)
+        defaults = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6.2-astra", False)
         self.assertEqual(cli_settings(defaults)["model_reasoning_effort"], "medium")
         for effort in ("medium", "high", "xhigh"):
-            argv = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6-astra", False, effort)
+            argv = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6.2-astra", False, effort)
             settings = cli_settings(argv)
             self.assertEqual(settings["model_reasoning_effort"], effort)
             self.assertEqual(settings["service_tier"], "default")
@@ -279,7 +303,7 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         result = self.wait(job)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["tokens"], 70)
-        self.assertEqual(result["observed_models"], ["gpt-6-astra"])
+        self.assertEqual(result["observed_models"], ["gpt-6.2-astra"])
         self.assertEqual((self.work / "launch-count").read_text().splitlines(), ["launch"])
         self.assertEqual(result["structured"]["mechanism"], "fixture")
         self.assertEqual((self.work / "received-prompt.txt").read_text(), doctrine.compose("go"))

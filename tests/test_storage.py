@@ -84,7 +84,8 @@ class StorageTests(unittest.TestCase):
         self.assertIn(str(previous), kept)
         (active / 'previous-candidate.json').unlink()
         with self.assertRaisesRegex(ValueError, 'no readable previous manifest'):
-            storage.plan(self.home, self.source)
+            storage.maintain(self.home, self.source, apply=True)
+        self.assertTrue(previous.exists())
 
     def test_unresolved_and_prepared_transactions_and_new_stage_are_not_collected(self):
         for name, state in [('broken', 'recovery-required'), ('busy', 'activating')]:
@@ -96,6 +97,14 @@ class StorageTests(unittest.TestCase):
         os.utime(prepared.parent, (old_time, old_time))
         os.utime(stage.parent, (old_time, old_time))
         self.assertEqual(len(storage.plan(self.home, self.source)['archive']), 2)
+
+    def test_first_activation_records_no_predecessor(self):
+        active = self.runtime('first')
+        self.write(self.pair / 'candidate.json', {'root': str(active / 'candidate')})
+        self.write(active / 'activation-receipt.json', {'state': 'active', 'previous_manifest': None})
+        plan = storage.plan(self.home, self.source)
+        self.assertIsNone(plan['previous_runtime'])
+        self.assertEqual(plan['archive'], [])
 
     def test_invalid_session_json_fails_without_removing_anything(self):
         old = self.runtime('old')

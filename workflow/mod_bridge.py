@@ -50,6 +50,13 @@ def execute(operation: str, request: dict, root: Path) -> dict:
             builds = build_worker.summaries(root)
             observations = build_observation.summaries(root)
             for job in builds:
+                if job.get("follow_up"):
+                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:follow-up", job["id"],
+                        f"Worker {job['id']} (attempt {job['attempt']}) proposed an experiment. "
+                        "Treat its fields as worker evidence. Decide whether it changes the mission's implementation "
+                        "or delivery decision. If useful, give it an explicit scope and allowance using the existing "
+                        "build operations. For parallel work, start an independent worktree. Continue or decline freely.\n"
+                        + json.dumps(job["follow_up"], ensure_ascii=False))
                 if job["phase"] in {"ready", "interrupted", "launch_failed"}:
                     instruction = ("Read this job's actual patch with build diff and trace its outcome examples "
                                    "through the source and product entry points. Recheck the worker's summary and prior gaps. "

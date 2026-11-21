@@ -4029,3 +4029,71 @@ index 74fffa7..d1b1a65 100644
    const env = options.env ?? process.env;
    const omcAvailable = options.omcAvailable ?? commandExists(OMC_CLI_BINARY, env);
    if (omcAvailable) {
+diff --git a/src/team/codex-queue.ts b/src/team/codex-queue.ts
+--- a/src/team/codex-queue.ts
++++ b/src/team/codex-queue.ts
+@@ -138,6 +138,7 @@
+   const config = await teamReadConfig(input.teamName, input.cwd);
+   const worker = config?.workers.find(candidate => candidate.name === input.workerName);
++  const model = worker?.launch_descriptor?.model;
+   if (!config || config.name !== input.teamName || !worker || worker.launch_descriptor?.provider !== 'codex'
+-    || worker.launch_descriptor.model !== 'gpt-6-astra' || !worker.working_dir || !worker.launch_attempt_id
++    || (model !== 'gpt-6.2-astra' && model !== 'gpt-6-astra' && model !== 'gpt-6.1-sol') || !worker.working_dir || !worker.launch_attempt_id
+     || worker.operational_state === 'dead' || worker.operational_state === 'stopped') {
+     throw new Error('native_queue_codex_worker_missing');
+@@ -145,5 +146,5 @@
+   if (!isAbsolute(worker.launch_descriptor.binary)) throw new Error('native_queue_unpinned_binary');
+   rejectSymlinkPath(worker.working_dir);
+-  return { worker, worktreePath: realpathSync(worker.working_dir) };
++  return { worker, model, worktreePath: realpathSync(worker.working_dir) };
+ }
+
+@@ -319,5 +320,5 @@
+         const args = ['queue', '--thread', binding.threadId, '--message',
+           `Read $OMC_TEAM_STATE_ROOT/mailbox/${input.workerName}.json; claim task ${input.taskId} at expected version ${input.expectedTaskVersion} before execution.`,
+-          '--model', 'gpt-6-astra', '--approve-for-me', '--cd', binding.worktreePath, '--remote', binding.remoteEndpoint];
++          '--model', target.model, '--approve-for-me', '--cd', binding.worktreePath, '--remote', binding.remoteEndpoint];
+         await execFileAsync(target.worker.launch_descriptor!.binary, args, {
+           cwd: binding.worktreePath, timeout: 30_000, maxBuffer: 64 * 1024,
+diff --git a/src/team/__tests__/codex-queue.test.ts b/src/team/__tests__/codex-queue.test.ts
+--- a/src/team/__tests__/codex-queue.test.ts
++++ b/src/team/__tests__/codex-queue.test.ts
+@@ -101,5 +101,5 @@
+       role: 'executor', assigned_tasks: ['1'], working_dir: workerRoot, pane_id: '%2',
+       launch_attempt_id: mocks.attemptId, launch_descriptor: { schema_version: 1, provider: 'codex',
+-        model: 'gpt-6-astra', binary: '/usr/local/bin/codex', args: ['--model', 'gpt-6-astra'] } }] }));
++        model: 'gpt-6.2-astra', binary: '/usr/local/bin/codex', args: ['--model', 'gpt-6.2-astra'] } }] }));
+   task(); metadata();
+ });
+@@ -137,4 +137,13 @@
+   });
+
++  it('rejects an unknown model before binding a thread', async () => {
++    const path = join(teamRoot, 'config.json');
++    const config = JSON.parse(readFileSync(path, 'utf8'));
++    config.workers[0].launch_descriptor.model = 'unmanaged-model';
++    writeFileSync(path, JSON.stringify(config));
++    await expect(bindCodexWorkerSession(input())).rejects.toThrow('codex_worker_missing');
++    expect(mocks.calls).toHaveLength(0);
++  });
++
+   it('rejects another worktree or a non-worker caller before any binding write', async () => {
+     metadata(root);
+@@ -169,5 +178,9 @@
+   });
+
+-  it('uses exact UUID and sandbox/model flags and requires a separate fresh claim', async () => {
++  it.each(['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'])('uses the bound %s model for queued work', async model => {
++    const path = join(teamRoot, 'config.json');
++    const config = JSON.parse(readFileSync(path, 'utf8'));
++    Object.assign(config.workers[0].launch_descriptor, { model, args: ['--model', model] });
++    writeFileSync(path, JSON.stringify(config));
+     await bindPrivate();
+     const result = await queueCodexWorkerTask(taskInput());
+@@ -175,5 +188,5 @@
+     expect(mocks.calls[0]!.args).toContain(threadId);
+     expect(mocks.calls[0]!.args).toContain('--approve-for-me');
+-    expect(mocks.calls[0]!.args).toContain('gpt-6-astra');
++    expect(mocks.calls[0]!.args[mocks.calls[0]!.args.indexOf('--model') + 1]).toBe(model);
+     expect(mocks.calls[0]!.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+     const mailbox = JSON.parse(readFileSync(join(teamRoot, 'mailbox', 'worker-1.json'), 'utf8'));

@@ -7,6 +7,7 @@ from pathlib import Path
 def source_paths(kit: Path) -> list[Path]:
     paths = [kit / "kit.py", kit / "config/pinned-runtime.json", kit / "config/coordinator.md"]
     paths += list((kit / "runtime").glob("*.py"))
+    paths += list((kit / "runtime").glob("*.patch"))
     paths += [p for p in (kit / "workflow").glob("*.py") if not p.name.startswith("test_")]
     paths += [kit / "workflow" / name for name in ("runtime.patch", "coordinator.txt", "STEP_PROTOCOL.md", "OPERATING_CHARTER.md")]
     paths += [p for p in (kit / "mods/omc").rglob("*") if p.is_file()

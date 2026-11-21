@@ -1,7 +1,7 @@
 {
   "externalModels": {
     "defaults": {
-      "codexModel": "gpt-6-astra"
+      "codexModel": "gpt-6.2-astra"
     }
   },
   "autopilot": {
@@ -19,62 +19,62 @@
     },
     "roleRouting": {
       "analyst": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "architect": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "code-reviewer": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "code-simplifier": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "critic": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "debugger": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "designer": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "document-specialist": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "executor": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "explore": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "orchestrator": {
         "model": "claude-fable-5-1[1m]"
       },
       "planner": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "security-reviewer": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "test-engineer": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       },
       "writer": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "provider": "codex"
       }
     }

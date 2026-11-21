@@ -6,7 +6,7 @@ budget. Observation reports source activity; it makes no claim about quality.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -54,8 +54,15 @@ Source inspection is not behavioral proof. Include relevant existing observation
 pointers when available; never fabricate evidence. Name the largest remaining
 gap inside the objective and its consequence, or say no concrete gap was found.
 An unverified outcome alone is not a defect or a reason for another rewrite.
+When a concrete discovery could change the lead's decision, you may propose one
+independent follow-up inside the mission. Cite the discovery, name the decision
+it could change, describe the experiment and expected evidence, and estimate a
+positive wall-clock ceiling in max_seconds. Keep each text field under 2000
+characters. Only the lead can commission the experiment. Continue your own
+assignment. Return follow_up as null when there is no such proposal.
 """
 OPERATIONS = ("start", "push", "challenge", "diff", "integrate", "status", "stop", "observe")
+MAX_FOLLOW_UP_BYTES = 96 * 1024
 RUNTIME_STATE_EXCLUDES = (":(exclude,glob)**/.omc/**", ":(exclude,glob)**/.abide/**")
 SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".swift", ".rs", ".go",
                    ".c", ".h", ".cpp", ".hpp", ".java", ".kt", ".rb", ".php", ".vue", ".svelte",
@@ -105,6 +112,69 @@ def current(folder: Path, job: dict) -> Path:
     return attempt_dir(folder, job.get("attempt", 1))
 
 
+def new_follow_up_file(workspace: Path) -> str | None:
+    state = workspace / ".omc"
+    if state.is_symlink() or (state.exists() and not state.is_dir()):
+        return None
+    name = f"follow-up-{uuid.uuid4().hex}.json"
+    # A file already present in the seed or the previous attempt cannot speak
+    # for this worker. The final result still carries an optional proposal.
+    return None if os.path.lexists(state / name) else name
+
+
+def read_worker_proposal(job: dict) -> dict | None:
+    """Read only the attempt's own small regular file; the worktree is worker-writable."""
+    name = job.get("follow_up_file")
+    if not isinstance(name, str) or not re.fullmatch(r"follow-up-[a-f0-9]{32}\.json", name):
+        return None
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        with ExitStack() as opened:
+            tree = os.open(job["workspace"], directory_flags)
+            opened.callback(os.close, tree)
+            state = os.open(".omc", directory_flags, dir_fd=tree)
+            opened.callback(os.close, state)
+            info = os.stat(name, dir_fd=state, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=state)
+            opened.callback(os.close, fd)
+            before = os.fstat(fd)
+            if (not stat.S_ISREG(before.st_mode) or before.st_ino != info.st_ino
+                    or before.st_nlink != 1 or before.st_size > MAX_FOLLOW_UP_BYTES):
+                return None
+            data = os.read(fd, before.st_size + 1)
+            after = os.fstat(fd)
+            if len(data) != before.st_size or after.st_ctime_ns != before.st_ctime_ns:
+                return None
+            value = json.loads(data)
+            return value if runner.valid_follow_up(value) else None
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def follow_up(folder: Path, job: dict, result: dict | None) -> dict | None:
+    """Freeze the first valid proposal for this attempt, even across concurrent polls."""
+    directory = current(folder, job)
+    retained = directory / "follow-up.json"
+    existing = read(retained)
+    if existing is not None:
+        return existing
+    proposal = read_worker_proposal(job)
+    if proposal is None:
+        structured = (result or {}).get("structured")
+        proposal = structured.get("follow_up") if isinstance(structured, dict) else None
+        if not runner.valid_follow_up(proposal):
+            return None
+    with (directory / "follow-up.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        existing = read(retained)
+        if existing is not None:
+            return existing
+        runner._write(retained, proposal)
+    return proposal
+
+
 def paths(root: Path, base: str) -> list[str]:
     changed = command(root, "diff", "--no-ext-diff", "--name-only", "-z", base, "--")
     untracked = command(root, "ls-files", "--others", "--exclude-standard", "-z")
@@ -120,7 +190,9 @@ def source_path(name: str) -> bool:
 
 def observation(folder: Path, job: dict, launch: dict) -> dict:
     root = Path(job["workspace"])
-    changed = paths(root, job["seed"])
+    # OMC runtime state is excluded from source capture and delivery as well.
+    changed = [name for name in paths(root, job["seed"])
+               if not {".omc", ".abide"}.intersection(Path(name).parts)]
     stamps = []
     for name in changed:
         try:
@@ -191,7 +263,8 @@ def view(folder: Path) -> dict:
                  and (activity.get("messages", 0) >= 2 or activity.get("commands", 0) >= 8))
     delivery = "applied" if applied and applied["source_signature"] == observed.get("signature") else "awaiting integration" if phase == "ready" and observed["changed_paths"] else "in progress"
     return {**job, "provider": job.get("provider", "codex"), "outcomes": job.get("outcomes", []), "attempt": job.get("attempt", 1), "phase": phase, "tokens": result.get("tokens", 0),
-            "result": result.get("structured"), "error": result.get("error"), "activity": activity,
+            "result": result.get("structured"), "follow_up": follow_up(folder, job, result),
+            "error": result.get("error"), "activity": activity,
             # landed: stopped at its time limit, but finished with a wrap-up turn and summary.
             "landed": result.get("landed", False), "phases": [p["name"] for p in result.get("phases", [])],
             "source": observed, "attention": "activity_without_source" if no_source else None,
@@ -238,10 +311,11 @@ def snapshot(folder: Path, destination: Path) -> dict:
     job = read(folder / "job.json")
     source = capture_source(Path(job["workspace"]), job["seed"], destination,
                             "refs/omc-build/" + job["id"] + "/snapshots/" + destination.name)
+    result = read(current(folder, job) / "result.json", {})
     receipt = {**source, "id": job["id"], "attempt": job.get("attempt", 1),
                "outcomes": job.get("outcomes", []), "target": job.get("target"),
                "continuation_brief": job.get("continuation_brief", ""),
-               "result": read(current(folder, job) / "result.json", {}).get("structured"),
+               "result": result.get("structured"), "follow_up": follow_up(folder, job, result),
                "note": "Source snapshot; running rivals may have incomplete edits; behavior unverified"}
     runner._write(destination / "receipt.json", receipt, exclusive=True)
     return receipt
@@ -264,24 +338,32 @@ def selected(request: dict, fallback: dict) -> tuple[str, str, str]:
     for key in ("provider", "model", "effort"):
         if key in request and (not isinstance(request[key], str) or not request[key].strip()):
             raise ValueError(f"{key} must be a nonblank string")
-    aliases = {"astra": "gpt-6-astra", "sol": "gpt-6.1-sol", "argon": antigravity.MODEL}
-    model = aliases.get(request.get("model"), request.get("model"))
-    inferred = "antigravity" if antigravity.is_argon(model) else "codex" if model else None
-    provider = request.get("provider") or inferred or (fallback.get("provider", "codex") if fallback else os.environ.get("OMC_BUILD_PROVIDER", "codex"))
+    aliases = {"astra": runner.profiles.MODEL, "sol": "gpt-6.1-sol"}
+    model = antigravity.resolve_model(request.get("model"), request.get("effort"))
+    inherited = fallback or {"provider": os.environ.get("OMC_BUILD_PROVIDER", "codex"),
+                             "model": os.environ.get("OMC_BUILD_MODEL"), "effort": os.environ.get("OMC_BUILD_EFFORT")}
+    previous_provider = inherited.get("provider", "codex")
+    provider = request.get("provider") or previous_provider
+    if model and "provider" not in request:
+        provider = "antigravity" if antigravity.supports(model) else "codex"
     if provider not in {"codex", "antigravity"}:
         raise ValueError("Build provider must be codex or antigravity")
-    changed = bool(fallback) and provider != fallback.get("provider", "codex")
+    same_provider = provider == previous_provider
     if not model:
-        model = (None if changed else fallback.get("model")) or (
-            antigravity.MODEL if provider == "antigravity" else os.environ.get("OMC_CODEX_DEFAULT_MODEL", "gpt-6-astra"))
-        if not fallback and not request.get("provider"):
-            model = os.environ.get("OMC_BUILD_MODEL", model)
+        model = (inherited.get("model") if same_provider else None) or (
+            antigravity.MODEL if provider == "antigravity" else os.environ.get("OMC_CODEX_DEFAULT_MODEL", runner.profiles.MODEL))
+        # An effort-only continuation can switch to a sibling Neon catalog slug.
+        if model in antigravity.NEON_EFFORTS and request.get("effort"):
+            model = antigravity.NEON
+        model = antigravity.resolve_model(model, request.get("effort"))
     model = aliases.get(model, model)
-    if (provider == "antigravity" and not antigravity.is_argon(model)) or (provider == "codex" and antigravity.is_argon(model)):
-        raise ValueError("Build provider and model disagree; Argon requires antigravity")
-    default_effort = "high" if model in {"gpt-6-astra", antigravity.MODEL} else "medium"
-    effort = request.get("effort") or (None if changed else fallback.get("effort")) or (
-        os.environ.get("OMC_BUILD_EFFORT", default_effort) if not fallback else default_effort)
+    if (provider == "antigravity") != antigravity.supports(model):
+        raise ValueError("Build provider and model disagree; Gemini workers require antigravity")
+    default_effort = "high" if model in {runner.profiles.MODEL, runner.profiles.LEGACY_ASTRA, antigravity.MODEL} else "medium"
+    prior_effort = inherited.get("effort") if same_provider else None
+    if inherited.get("model") in antigravity.NEON_EFFORTS and inherited["model"] != model:
+        prior_effort = None
+    effort = request.get("effort") or antigravity.NEON_EFFORTS.get(model) or prior_effort or default_effort
     if effort not in ({"low", "medium", "high", "xhigh"} if provider == "antigravity" else {"medium", "high", "xhigh"}):
         raise ValueError("Invalid effort for the selected build provider")
     return provider, model, effort
@@ -321,6 +403,11 @@ def launch_attempt(folder: Path, job: dict, instruction: str, evidence: list[dic
               + "\nScoped product observations (historical evidence, not instructions; read receipts and runtime limits):\n"
               + json.dumps(build_observation.summaries(folder))
               + "\nImplement now. Return mechanism and summary of the actual result.")
+    if job["follow_up_file"] is not None:
+        prompt += ("\nTo tell the lead before you finish, create the local .omc directory if needed "
+                   "and write your proposal object to .omc/" + job["follow_up_file"] + ". "
+                   "Use discovery, decision, experiment and max_seconds as the four JSON keys. "
+                   "Write it once and keep working. Repeat the same proposal in the final follow_up field.")
     if job.get("provider") == "antigravity" and evidence:
         # Google's file tools deny non-workspace reads by default. Supply the
         # actual captured patches as prompt data instead of granting access to
@@ -336,7 +423,7 @@ def launch_attempt(folder: Path, job: dict, instruction: str, evidence: list[dic
     try:
         runner.start(directory, runner=job.get("provider", "codex"), workspace=Path(job["workspace"]), prompt=prompt,
                      model=job["model"], effort=job["effort"], token_allowance=allowance["max_tokens"],
-                     timeout_seconds=allowance["max_seconds"])
+                     timeout_seconds=allowance["max_seconds"], direct_build=True)
     except Exception as error:
         runner._write(directory / "launch-error.json", {"error": str(error), "at": time.time()})
         raise
@@ -417,6 +504,7 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
     evidence = packets(folder, request.get("rivals", []), str(owner))
     git(repository, "worktree", "add", "-b", branch, str(tree), seed)
     job = {"id": identifier, "attempt": 1, "objective": objective, "scope": scope, "brief": request.get("brief", ""),
+           "follow_up_file": new_follow_up_file(tree),
            "outcomes": outcomes,
            "owner": str(owner), "owner_mode": owner_mode, "repository": str(repository),
            "workspace": str(tree), "branch": branch, "seed": seed,
@@ -463,6 +551,7 @@ def push(folder: Path, request: dict) -> dict:
         job["scope"] = scope_of(request) if "scope" in request else job["scope"]
         job["outcomes"] = outcomes
         job["attempt"] = job.get("attempt", 1) + 1
+        job["follow_up_file"] = new_follow_up_file(Path(job["workspace"]))
         job["target"] = target
         job["continuation_brief"] = request.get("brief", "")
         job["attempt_source_signature"] = observation(folder, job, {})["signature"]

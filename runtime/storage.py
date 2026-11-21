@@ -157,17 +157,19 @@ def plan(home: Path, source: Path) -> dict:
         receipt_path = active_root.parent / 'activation-receipt.json'
         if receipt_path.exists():
             receipt = release.object_at(receipt_path)
-            # Receipts written by the selected_for_new_sessions activation (live sessions
-            # preserved) before 2026-11-03 carry no previous_manifest; that path always saves
-            # the old manifest beside the receipt as previous-candidate.json.
-            named = receipt.get('previous_manifest')
-            backup = Path(named) if named else receipt_path.parent / 'previous-candidate.json'
-            if not backup.is_file():
-                raise ValueError(f'Activation receipt names no readable previous manifest: {receipt_path}')
-            old = release.object_at(backup)
-            if old.get('root'):
-                previous = old['root']
-                if not Path(previous).is_absolute() or not Path(previous).is_dir():
+            # Older live-session publications stored a fixed sibling backup.
+            # A null predecessor denotes first activation on a new installation.
+            sibling = str(receipt_path.with_name('previous-candidate.json'))
+            backup = receipt.get('previous_manifest', sibling)
+            if backup is None and receipt.get('state') != 'active':
+                backup = sibling
+            if backup is not None:
+                if not isinstance(backup, str) or not Path(backup).is_absolute():
+                    raise ValueError(f'Invalid previous manifest in {receipt_path}')
+                if not Path(backup).is_file():
+                    raise ValueError(f'Activation receipt names no readable previous manifest: {receipt_path}')
+                previous = release.object_at(Path(backup)).get('root')
+                if not isinstance(previous, str) or not Path(previous).is_absolute() or not Path(previous).is_dir():
                     raise ValueError(f'Previous runtime is missing: {previous}')
                 protect(Path(previous), 'previous runtime')
     successful = []

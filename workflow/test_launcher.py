@@ -299,9 +299,13 @@ class LauncherTests(unittest.TestCase):
         with mock.patch.object(launcher.sys, "argv", ["omc", "--model", model, "--check"]), \
              mock.patch.object(launcher.release, "object_at", return_value={}), \
              mock.patch.object(launcher, "verify_candidate"), \
-             mock.patch.object(launcher, "inspect_shared_runtime", return_value={"lock_values": {"config": {"lead_model": model}}}) as inspect:
+             mock.patch.object(launcher, "inspect_shared_runtime", return_value={"lock_values": {
+                 "paths": {"codex_worker": "/pinned/codex"}, "config": {"lead_model": model}}}) as inspect, \
+             mock.patch.object(launcher.profiles, "require_chatgpt_login"), \
+             mock.patch.object(launcher.profiles, "require_model_available") as catalog:
             self.assertEqual(launcher.main(), 0)
             inspect.assert_called_once_with(model)
+            catalog.assert_called_once_with("/pinned/codex", mock.ANY, "gpt-6.2-astra")
 
     def test_worker_model_and_lead_options_combine_in_either_order(self):
         for options in (["--worker-model", "sol", "--model", "claude-opus-5-5[1m]"],
@@ -317,11 +321,23 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(launcher.main(), 1)
                 start.assert_not_called()
 
+    def test_neon_alias_and_worker_policy_resolve_in_either_order(self):
+        for options in (["--worker-model", "neon", "--worker-policy", "high-first"],
+                        ["--worker-policy", "high-first", "--worker-model", "neon"]):
+            with mock.patch.object(launcher.sys, "argv", ["omc", *options, "build feature"]), \
+                 mock.patch.object(launcher, "launch_b", return_value=0) as launch:
+                self.assertEqual(launcher.main(), 0)
+                launch.assert_called_once_with(["build feature"], "high-first", worker_model_override="gemini-4-neon-high")
+        with mock.patch.object(launcher.sys, "argv", ["omc", "--worker-model", "neon", "build feature"]), \
+             mock.patch.object(launcher, "launch_b", return_value=0) as launch:
+            self.assertEqual(launcher.main(), 0)
+            launch.assert_called_once_with(["build feature"], worker_model_override="gemini-4-neon-xhigh")
+
     def test_review_model_and_deep_policy_reach_launch(self):
         with mock.patch.object(launcher.sys, "argv", ["omc", "--review-model", "astra", "--worker-policy", "deep-first", "--worker-model", "sol", "build feature"]), \
              mock.patch.object(launcher, "launch_b", return_value=0) as start:
             self.assertEqual(launcher.main(), 0)
-            start.assert_called_once_with(["build feature"], "deep-first", worker_model_override="gpt-6.1-sol", review_model_override="gpt-6-astra")
+            start.assert_called_once_with(["build feature"], "deep-first", worker_model_override="gpt-6.1-sol", review_model_override="gpt-6.2-astra")
 
     def test_review_only_sol_check_refuses_missing_model_without_launch(self):
         facts = {"lock_values": {"config": {"lead_model": "claude-fable-5-1[1m]"}, "paths": {"codex_worker": "/pinned/codex"}}}
@@ -330,10 +346,10 @@ class LauncherTests(unittest.TestCase):
              mock.patch.object(launcher, "verify_candidate"), \
              mock.patch.object(launcher, "inspect_shared_runtime", return_value=facts), \
              mock.patch.object(launcher.profiles, "require_chatgpt_login"), \
-             mock.patch.object(launcher.profiles, "require_model_available", side_effect=ValueError("Sol unavailable")) as catalog, \
+             mock.patch.object(launcher.profiles, "require_model_available", side_effect=[None, ValueError("Sol unavailable")]) as catalog, \
              mock.patch.object(launcher, "launch_b") as start:
             self.assertEqual(launcher.main(), 1)
-            self.assertEqual(catalog.call_args.args[2], "gpt-6.1-sol")
+            self.assertEqual([call.args[2] for call in catalog.call_args_list], ["gpt-6.2-astra", "gpt-6.1-sol"])
             start.assert_not_called()
 
     def test_sol_check_refuses_unavailable_catalog_without_launch(self):
@@ -427,8 +443,8 @@ class LauncherTests(unittest.TestCase):
                 if args == [str(launcher.HOME / ".local/bin/omc-check"), "--json"]:
                     model = kwargs.get("env", {}).get("ANTHROPIC_MODEL", "opus[1m]")
                     facts = {"ok": True, "lock_values": {"paths": {"codex_worker": "/pinned/codex"}, "config": {
-                        "roles": {"executor": {"provider": "codex", "model": "gpt-6-astra"},
-                                  "code-reviewer": {"provider": "codex", "model": "gpt-6-astra"},
+                        "roles": {"executor": {"provider": "codex", "model": "gpt-6.2-astra"},
+                                  "code-reviewer": {"provider": "codex", "model": "gpt-6.2-astra"},
                                   "orchestrator": {"model": "claude-fable-5-1[1m]"}}, "lead_model": model, "worker_profile_efforts":
                         {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}}}}
                     return subprocess.CompletedProcess(args, 0, stdout=json.dumps(facts))
@@ -498,11 +514,11 @@ class LauncherTests(unittest.TestCase):
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
-                    self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-5[1m]", "gpt-6.1-sol", "gpt-6-astra"), 0)
+                    self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-5[1m]", "gpt-6.1-sol", "gpt-6.2-astra"), 0)
                     second = attached[-1]
                     record = json.loads((root / "state/sessions" / (second + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "xhigh")
-                    self.assertEqual(record["review_model"], "gpt-6-astra")
+                    self.assertEqual(record["review_model"], "gpt-6.2-astra")
                     self.assertEqual(record["lead_model"], "claude-opus-5-5[1m]")
                     self.assertEqual(record["worker_model"], "gpt-6.1-sol")
                     second_launch = (root / "state/sessions" / (second + ".sh")).read_text()
@@ -511,7 +527,7 @@ class LauncherTests(unittest.TestCase):
                     role_env = next(arg for arg in second_argv if arg.startswith("OMC_TEAM_ROLE_OVERRIDES="))
                     self.assertEqual(json.loads(role_env.split("=", 1)[1]),
                                      {"executor": {"provider": "codex", "model": "gpt-6.1-sol"},
-                                      "code-reviewer": {"provider": "codex", "model": "gpt-6-astra"}})
+                                      "code-reviewer": {"provider": "codex", "model": "gpt-6.2-astra"}})
                     self.assertNotEqual(first, second)
                     self.assertEqual({p.session for p in snapshot().panes}, {first, second})
                     current[0] = projects[0]
@@ -524,7 +540,7 @@ class LauncherTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "already running"):
                         launcher.launch_b([], worker_model_override="gpt-6.1-sol")
                     with self.assertRaisesRegex(ValueError, "already running"):
-                        launcher.launch_b([], review_model_override="gpt-6-astra")
+                        launcher.launch_b([], review_model_override="gpt-6.2-astra")
                     with self.assertRaisesRegex(ValueError, "Finish B"):
                         launcher.baseline([])
                     self.assertFalse(baseline_calls)
@@ -639,6 +655,17 @@ class LauncherTests(unittest.TestCase):
                 receipt = json.loads((staged.parent / "activation-receipt.json").read_text())
                 self.assertEqual(json.loads(Path(receipt["previous_manifest"]).read_text())["root"], "previous")
                 self.assertFalse(layout.marker.exists())
+                active.unlink()
+                build_candidate.activate_candidate(staged)
+                receipt = json.loads((staged.parent / "activation-receipt.json").read_text())
+                self.assertIsNone(receipt["previous_manifest"])
+                second = root / "next" / "candidate.json"
+                second.parent.mkdir()
+                second.write_text('{"root":"published"}')
+                with mock.patch.object(build_candidate, "live_b_sessions", return_value=[]):
+                    build_candidate.publish_next(second)
+                receipt = json.loads((second.parent / "activation-receipt.json").read_text())
+                self.assertEqual(json.loads(Path(receipt["previous_manifest"]).read_text())["root"], "new")
 
     def test_candidate_prompt_is_independent_of_working_copy(self):
         with tempfile.TemporaryDirectory() as directory:

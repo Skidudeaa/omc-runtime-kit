@@ -328,7 +328,7 @@ def control(operation, request, session_root=None):
                     journal(run).append("created", id=request["id"], contract=c, started_at=time.time(),
                         slots=request["slots"], max_launches=request["max_launches"], max_tokens=request["max_tokens"],
                         max_seconds=request["max_seconds"], runner="codex",
-                        model=request.get("model") or os.environ.get("OMC_CODEX_DEFAULT_MODEL", "gpt-6-astra"),
+                        model=request.get("model") or os.environ.get("OMC_CODEX_DEFAULT_MODEL", koth_runner.profiles.MODEL),
                         effort=effort, referee=request.get("referee", True), token=token,
                         champion_ref=f"refs/omc/koth/{request['id']}-{token}/champion",
                         notice_root=str(session_root) if session_root else None)

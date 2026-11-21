@@ -29,6 +29,56 @@ spec.loader.exec_module(profiles)
 
 
 class KitTests(unittest.TestCase):
+    def test_legacy_queue_overlay_stages_and_reinstalls_idempotently(self):
+        targets = ("dist/team/codex-queue.js", "bridge/cli.cjs")
+        pins = kit.read_json(kit.ROOT / "config/pinned-runtime.json")["integrity"]["omc_runtime_sha256"]
+        index = kit.read_json(kit.ROOT / "vendor/files.json")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            archive = root / "queue.tar.gz"
+            source = kit.ROOT / "vendor/omc-npm-5.4.0.tar.gz"
+            with tarfile.open(source) as original, tarfile.open(archive, "w:gz", compresslevel=1) as subset:
+                for name in targets:
+                    member = original.getmember(name)
+                    subset.addfile(member, original.extractfile(member))
+            records = {name: index["npm"][name] for name in targets}
+            queue_pins = {name: pins[f"npm/{name}"] for name in targets}
+            installed = root / "installed"
+            self.assertEqual(kit.stage_vendor_runtime(archive, installed, root / "empty", records, queue_pins),
+                             set(targets))
+            for name in targets:
+                self.assertEqual(kit.release.sha256((installed / name).read_bytes()), pins[f"plugin/{name}"])
+            self.assertEqual(kit.stage_vendor_runtime(archive, root / "second", installed, records, queue_pins), set())
+            (installed / targets[0]).unlink()
+            self.assertEqual(kit.stage_vendor_runtime(archive, root / "repair", installed, records, queue_pins),
+                             {targets[0]})
+
+    def test_worker_model_is_consistent_across_packaged_and_generated_routes(self):
+        config = kit.ROOT / "config"
+        expected = "gpt-6.2-astra"
+        locked = kit.read_json(config / "pinned-runtime.json")["config"]
+        routing = kit.read_json(config / "omc-routing.json")
+        self.assertEqual(profiles.MODEL, expected)
+        self.assertEqual(checker.WORKER_MODEL, expected)
+        self.assertEqual(kit.read_json(kit.ROOT / "manifest.json")["defaults"]["worker"], expected)
+        self.assertEqual(locked["worker_model"], expected)
+        for roles in (locked["roles"], routing["team"]["roleRouting"]):
+            self.assertEqual({r["model"] for r in roles.values() if r.get("provider") == "codex"}, {expected})
+        for name in profiles.PROFILES:
+            profile = tomllib.loads((config / f"{name}.config.toml").read_text())
+            self.assertEqual(profile["model"], expected)
+        self.assertEqual(profiles.requested_model([]), expected)
+        self.assertEqual(profiles.requested_model(["--model", "gpt-6-astra"]), "gpt-6-astra")
+
+    def test_install_migrates_the_claude_env_route_that_overrides_native_routing(self):
+        key = "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL"
+        old = {"model": "custom-lead", "env": {key: "gpt-6-astra", "UNRELATED": "preserve"}}
+        staged = kit.merge_settings(old, kit.read_json(kit.ROOT / "config/claude-settings.json"))
+        env = checker.effective_settings_env(staged, {key: "gpt-6-astra"})
+        self.assertEqual(env[key], profiles.MODEL)
+        self.assertEqual(env["UNRELATED"], "preserve")
+        self.assertEqual(staged["model"], "custom-lead")
+
     def test_sol_worker_uses_same_subscription_and_sandbox_pins(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -37,7 +87,7 @@ class KitTests(unittest.TestCase):
             with mock.patch.object(profiles, "worker_state_root", return_value=[]):
                 argv, child = profiles.launch_args(root, root, env, ["--model", "gpt-6.1-sol", "--version"])
                 for rejected in (["--model", "claude-opus-5-5"], ["--model", "gpt-6-sol"],
-                                 ["--model", "gpt-6.1-sol", "-m", "gpt-6-astra"],
+                                 ["--model", "gpt-6.1-sol", "-m", "gpt-6.2-astra"],
                                  ["--model", "gpt-6.1-sol", "-c", 'forced_login_method="api"']):
                     with self.assertRaises(ValueError):
                         profiles.launch_args(root, root, env, rejected)
@@ -48,7 +98,7 @@ class KitTests(unittest.TestCase):
                         'service_tier="default"', 'features.fast_mode=false'):
                 self.assertIn(pin, argv)
             self.assertNotIn("OPENAI_API_KEY", child)
-            self.assertEqual(tomllib.loads((root / "omc-review.config.toml").read_text())["model"], "gpt-6-astra")
+            self.assertEqual(tomllib.loads((root / "omc-review.config.toml").read_text())["model"], "gpt-6.2-astra")
 
     def test_model_catalog_inspection_is_paginated_and_never_requests_inference(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -63,7 +113,7 @@ class KitTests(unittest.TestCase):
                 " row=json.loads(line);log.write(json.dumps(row)+'\\n')\n" +
                 " if 'id' not in row:continue\n" +
                 " assert row['method'] in ('initialize','model/list')\n" +
-                " page={'data':[{'model':'gpt-6-astra'}],'nextCursor':'page2'}\n" +
+                " page={'data':[{'model':'gpt-6.2-astra'}],'nextCursor':'page2'}\n" +
                 " if row.get('params',{}).get('cursor'):page={'data':[{'model':os.environ['CATALOG_MODEL']}],'nextCursor':None}\n" +
                 " print(json.dumps({'id':row['id'],'result':{} if row['method']=='initialize' else page}),flush=True)\n")
             recorder.chmod(0o700)
@@ -121,7 +171,7 @@ class KitTests(unittest.TestCase):
 
     def test_personal_codex_default_is_advisory_but_worker_route_is_strict(self):
         saved = {'versions': {'codex_npm': 'codex-cli 1.2.3', 'codex_worker': 'codex-cli 1.2.3'},
-                 'config': {'direct_codex_model': 'gpt-6-astra', 'worker_model': 'gpt-6-astra'}}
+                 'config': {'direct_codex_model': 'gpt-6.2-astra', 'worker_model': 'gpt-6.2-astra'}}
         observed = copy.deepcopy(saved)
         observed['config']['direct_codex_model'] = 'gpt-6-sol'
         drift, notices = checker.runtime_differences(saved, observed)
@@ -271,6 +321,31 @@ class KitTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'integrity differs'):
                     profiles.launch_args(root, root, env, ['--version'], '/pinned/codex')
 
+    def test_mac_worker_captures_signed_bundle_layout_and_verifies_every_companion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            package = root / "app"
+            home = root / "home"
+            companions = kit.MAC_BUNDLE_EXECUTABLES | kit.MAC_BUNDLE_METADATA
+            for name in companions | {kit.MAC_BUNDLE_MAIN}:
+                f = package / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(name.encode())
+                f.chmod(0o644 if name in kit.MAC_BUNDLE_METADATA else 0o755)
+            checksum = kit.release.sha256(kit.MAC_BUNDLE_MAIN.encode())
+            pins = {"integrity": {"codex_worker_sha256": checksum,
+                "codex_worker_companions_sha256": {key: kit.release.sha256(key.encode()) for key in companions}}}
+            source = package / kit.MAC_BUNDLE_MAIN
+            cached = kit.mac_worker(home, pins, capture=True, source=source)
+            package.rename(root / "removed-app")
+            self.assertEqual(kit.mac_worker(home, pins), cached)
+            self.assertEqual(cached.name, "codex")
+            helper = cached.parents[3] / "bin/codex-exec-server"
+            helper.chmod(0o755)
+            helper.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "reviewed pin"):
+                kit.mac_worker(home, pins)
+
     def test_mac_worker_survives_app_update_and_rejects_cache_tampering(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()
@@ -360,10 +435,10 @@ class KitTests(unittest.TestCase):
 
     def test_packaged_codex_readiness_ignores_historical_loading_banner(self) -> None:
         cases = [
-            ("model: loading\nAsk Codex\nmodel: gpt-6-astra high\nAsk Codex", False),
-            ("model: gpt-6-astra high\nmodel: loading\nAsk Codex", True),
+            ("model: loading\nAsk Codex\nmodel: gpt-6.2-astra high\nAsk Codex", False),
+            ("model: gpt-6.2-astra high\nmodel: loading\nAsk Codex", True),
             ("connecting to provider", True),
-            ("│ model: gpt-6-astra high │\nAsk Codex", False),
+            ("│ model: gpt-6.2-astra high │\nAsk Codex", False),
         ]
         for kind in ("npm", "plugin"):
             checked = 0
@@ -550,9 +625,11 @@ class KitTests(unittest.TestCase):
                     profiles.clean_args(override, name)
 
     def test_worker_isolation_uses_effective_codex_outputs(self) -> None:
-        for catalogs, enabled in [(0, []), (1, ["t"])]:
+        guidance = 'Skills appear under "### Available skills" when the catalog is enabled.'
+        mounted = "<skills_instructions>\n## Skills\n### Available skills\n- sample: fixture\n</skills_instructions>"
+        for catalogs, enabled, text in [(0, [], guidance), (1, ["t"], mounted), (1, [], "### Available skills")]:
             prompt = [{"type": "message", "role": "developer", "content": [
-                {"type": "input_text", "text": "### Available skills" if catalogs else "Worker context"}]}]
+                {"type": "input_text", "text": text}]}]
             servers = [{"name": "t", "enabled": bool(enabled)}]
             with mock.patch.object(checker, "run", side_effect=[json.dumps(prompt), json.dumps(servers)]) as run:
                 result = checker.inspect_worker_isolation(Path("/codex"), ["-c", "features.plugins=false", "--version"], {})
@@ -598,7 +675,7 @@ class KitTests(unittest.TestCase):
         result = kit.deep_merge(base, kit.read_json(kit.ROOT / "config/omc-routing.json"))
         self.assertEqual(result["custom"], [1, 2])
         self.assertTrue(result["team"]["ops"]["unrelated"])
-        self.assertEqual(result["team"]["roleRouting"]["executor"]["model"], "gpt-6-astra")
+        self.assertEqual(result["team"]["roleRouting"]["executor"]["model"], "gpt-6.2-astra")
 
     def test_routing_repairs_missing_and_drifted_autopilot(self) -> None:
         patch = kit.read_json(kit.ROOT / "config/omc-routing.json")
@@ -675,7 +752,8 @@ class KitTests(unittest.TestCase):
                  mock.patch.object(kit, "verify", return_value={"contentDigest": "0" * 64}), \
                  mock.patch.object(kit, "context", return_value=ctx), \
                  mock.patch.object(kit, "render", return_value=b"rendered"), \
-                 mock.patch.object(kit, "unpack_payload"), \
+                 mock.patch.object(kit, "mac_worker", return_value=root / "codex"), \
+                 mock.patch.object(kit, "stage_vendor_runtime", return_value=set()), \
                  mock.patch.object(kit, "launcher_entry", return_value="#!/bin/sh\n"), \
                  mock.patch.object(kit, "installation_lead_model", return_value="model"), \
                  mock.patch.object(kit, "installation_direct_codex_model", return_value=None), \
@@ -691,7 +769,8 @@ class KitTests(unittest.TestCase):
     def test_bundle_configuration_contains_only_exported_runtime_policy(self) -> None:
         settings = kit.read_json(kit.ROOT / "config/claude-settings.json")
         self.assertEqual(set(settings), {"model", "env", "enabledPlugins", "hooks"})
-        self.assertEqual(settings["env"], {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"})
+        self.assertEqual(settings["env"], {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+                                           "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL": profiles.MODEL})
         text = (kit.ROOT / "config/coordinator.md").read_text()
         self.assertNotIn("imported-from", text)
         self.assertNotIn("## CLINICAL", text)
@@ -842,7 +921,7 @@ class RuntimeCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self.saved = {"omc_version": "5.4.0", "versions": {
             "omc_cli": "5.4.0", "codex_npm": "codex-cli 0.154.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
-            "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6-astra"}}
+            "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6.2-astra"}}
 
     def check(self, observed: dict, failures: list[str] | None = None,
               accept: bool = False) -> tuple[int, dict]:

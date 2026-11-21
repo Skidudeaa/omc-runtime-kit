@@ -18,8 +18,9 @@ from typing import Any
 from observer_session import SESSION_ENV, descriptor as observer_descriptor
 
 
-MODEL = "gpt-6-astra"
-MODELS = (MODEL, "gpt-6.1-sol")
+MODEL = "gpt-6.2-astra"
+LEGACY_ASTRA = "gpt-6-astra"
+MODELS = (MODEL, "gpt-6.1-sol", LEGACY_ASTRA)
 PROFILES = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 DEFAULT_PROFILE = "omc-worker"
 PROFILE_ENV = "OMC_CODEX_WORKER_PROFILE"
@@ -60,6 +61,10 @@ def require_chatgpt_login(real: str, env: dict[str, str]) -> None:
                             text=True, timeout=25)
     if result.returncode or "Logged in using ChatGPT" not in (result.stdout + result.stderr):
         raise ValueError("OMC requires a ChatGPT login; API-key or missing authentication is refused. Run codex login outside OMC.")
+
+
+class ModelUnavailable(ValueError):
+    """The authenticated catalog was read successfully and did not list the model."""
 
 
 def require_model_available(real: str, env: dict[str, str], model: str) -> None:
@@ -106,7 +111,7 @@ def require_model_available(real: str, env: dict[str, str], model: str) -> None:
             cursor = page.get("nextCursor")
             if not cursor:
                 break
-        raise ValueError(f"{model} is absent from the pinned Codex client's account catalog; update the managed client or choose Astra. No worker launched and no fallback was selected.")
+        raise ModelUnavailable(f"{model} is absent from the pinned Codex client's account catalog; update the managed client or choose an available model. No worker launched and no fallback was selected.")
     finally:
         selector.close()
         child.terminate()

@@ -30,48 +30,33 @@ and keeps the project directory, Git index and history unchanged. No project
 `git init` or baseline commit is required. Folder rivals reuse the original
 snapshot; integration refuses to overwrite paths changed since that snapshot.
 Defaults per job: selected model and
-effort (Astra high and Sol medium otherwise), 30 minutes and 2 million raw tokens. Jobs retain
+effort (Astra 6.2 high, Neon xhigh, Argon high or Sol medium), 30 minutes and 2 million allowance-charged tokens. Jobs retain
 source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
-### Argon workers through Antigravity
+### Subscription-backed workers
 
-Google Gemini 4 Argon is an opt-in direct build provider. Install the official
-Antigravity CLI (`agy`), sign in interactively with an account entitled to Argon,
-and keep AI Credit Overages disabled. OMC checks the exact model against
-`agy models`, rejects a configured API provider or enabled `useG1Credits`, and
-removes Google API keys, endpoint overrides and ADC environment variables from
-managed runner children. These are launch controls, not proof of provider billing.
-Native tool permission rules remain enabled; terminal sandboxing is requested.
-A permission denial stays a denial, without a bypass or provider fallback.
-
-Select it for a new build session:
+New direct builds default to GPT-6.2 Astra at high effort through the ChatGPT-backed Codex CLI. Select Gemini 4 Neon XHigh with `neon`. OMC runs the signed-in Antigravity CLI (`agy`) from the job's isolated worktree. It checks the requested model in the account catalog, requires AI Credit Overages to be disabled and rejects a configured API provider. The worker's source, observations and delivery use the same build operations as Codex.
 
 ```sh
-omc --worker-model argon "Implement the connected feature"
+omc --worker-model neon "Implement the requested feature"
+omc build challenge --input '{"id":"navigation","model":"neon","target":"Implement the alternative the runtime trace suggests"}'
 ```
 
-Or select it on one existing job's independent implementation:
+Use the first command for a fresh session or the second for an existing job. `start`, `push` and `challenge` accept provider and model overrides. Omitting them on push or challenge retains the job's selection. Neon resolves to the catalog slug `gemini-4-neon-xhigh`. Exact Neon effort slugs are supported when listed by the signed-in account. The existing `argon` and `sol` options remain available. Antigravity is a direct-build worker. Managed teams and hill runs have their own routing.
 
-```sh
-omc build challenge --input '{"id":"navigation","model":"argon","target":"Implement a stronger navigation mechanism"}'
-```
+### Deploy on the MacBook and DigitalOcean
 
-Build `start`, `push` and `challenge` accept `provider: "antigravity"` with
-`model: "argon"` or the exact Argon slug from `agy models`. An explicit model
-infers its provider; an explicitly conflicting provider is rejected. Push and
-challenge inherit the source job's provider/model/effort when omitted. Switching
-provider explicitly resets inherited model/effort to that provider's defaults,
-unless supplied. Existing jobs without a provider remain Codex jobs. Astra
-remains the default for ordinary sessions. Managed teams, reviewer roles and
-hill scoring remain on their existing Codex/Claude paths.
+From the Mac's kit checkout, run `./deploy-mac-and-droplet.command` in Terminal. It targets the current Mac installation and the existing `digitalocean` SSH host with its checkout at `/root/omc`. Each machine builds and tests its own candidate. Shared-profile installation and candidate activation require an idle OMC runtime on that host.
 
-Each Argon attempt uses the existing isolated source worktree, process owner,
-allowance, cancellation, source delivery and durable completion receipts. Google
-stream events are decoded independently of Codex events. Step and final usage
-are overlapping views, not additive; incomplete accounting reserves the
-unreported allowance. A zero exit without a successful terminal event and a
-valid structured implementation result is not completion. Live account access,
-editing and permissions must be exercised separately from fixture tests.
+Each host uses its own signed-in clients. If the droplet needs Google authorization, run `ssh -t digitalocean '~/.local/bin/agy'`, open the displayed URL on the Mac with the Google AI Ultra account, and paste the returned code into that SSH terminal. [Google's remote sign-in instructions](https://antigravity.google/docs/install?tab=cli)
+
+On either host, `omc --check` checks Astra against the managed Codex client's model catalog. `omc --worker-model neon --check` checks the signed-in Antigravity catalog for the exact XHigh slug. Both operations run without inference.
+
+### Worker-proposed follow-ups
+
+During a direct build either worker can tell the lead what it discovered, which decision it could change, what experiment would settle it and how many seconds it proposes to spend. The lead sees the proposal in job status and the native OMC view. A useful proposal can be commissioned through the ordinary build controls within the authorized scope and budget. Workers continue their original assignment while the lead considers the proposal.
+
+Use separate `start` jobs with the same committed seed for an independent comparison. Use `challenge` to give a new worker the current patch as evidence, `push` to continue a stopped writer in its original worktree, or `observe` to run a project-specific check.
 
 ### Push an implementation further
 
@@ -238,7 +223,7 @@ Replace the quoted description with your task. You can also omit that last quote
 | Part of the command | What it chooses |
 | --- | --- |
 | `--model 'claude-fable-5-1[1m]'` | Fable as the lead |
-| `--worker-model astra` | Astra to implement the work |
+| `--worker-model astra` | GPT-6.2 Astra to implement the work |
 | `--worker-policy high-first` | High reasoning effort for implementation |
 | `--review-model sol` | Reviewer selection for an explicitly selected managed workflow |
 
@@ -269,7 +254,7 @@ Use these changes when starting a new session:
 | Xhigh implementation for a particularly difficult task | Replace `high-first` with `deep-first` |
 | Medium implementation effort | Replace `high-first` with `medium-first` |
 
-Astra defaults to high implementation effort; Sol defaults to medium when no worker policy is supplied. Explicit managed-mode review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; the implemented worker pool is Astra and Sol.
+Astra defaults to high implementation effort; Sol defaults to medium when no worker policy is supplied. Explicit managed-mode review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; managed teams use Astra and Sol. Direct builds additionally support Neon and Argon through Antigravity.
 
 ## Give it a useful task
 

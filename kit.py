@@ -169,37 +169,70 @@ def run(argv: list[str], cwd: Path | None = None) -> str:
     return result.stdout.strip()
 
 
+def stage_vendor_runtime(archive: Path, payload: Path, installed: Path, records: dict[str, Any],
+                         queue_pins: dict[str, str]) -> set[str]:
+    """Verify the captured archive, then stage only missing or changed installed bytes."""
+    needed = {name for name, record in records.items()
+              if release.file_state(installed / release.relative_path(name)) != {"exists": True, **record,
+                                                         "sha256": queue_pins.get(name, record["sha256"])}}
+    patch_queue = bool(needed.intersection(queue_pins))
+    unpack_payload(archive, payload, records, needed.union(queue_pins) if patch_queue else needed)
+    if patch_queue:
+        # Both compiled entry points come from the verified original archive. The
+        # reviewed post-patch digests are also the expected live integrity pins.
+        run(["patch", "-f", "-s", "-p1", "-i", str(ROOT / "runtime/codex-queue-model.patch")], cwd=payload)
+        for name, checksum in queue_pins.items():
+            if release.sha256((payload / name).read_bytes()) != checksum:
+                raise ValueError(f"Patched native Codex queue differs from the reviewed pin: {name}")
+    return needed
+
+
+MAC_BUNDLE_MAIN = "CodexCLI.app/Contents/MacOS/codex"
+MAC_BUNDLE_EXECUTABLES = {"bin/codex", "bin/codex-code-mode-host", "bin/codex-exec-server", "codex-path/rg"}
+MAC_BUNDLE_METADATA = {"CodexCLI.app/Contents/Info.plist", "CodexCLI.app/Contents/CodeResources",
+                       "CodexCLI.app/Contents/_CodeSignature/CodeResources", "CodexCLI.app/Contents/embedded.provisionprofile",
+                       "codex-package.json"}
+
+
 def mac_worker(home: Path, pinned: dict[str, Any], *, capture: bool = False,
-               source: Path = Path("/Applications/ChatGPT.app/Contents/Resources/codex")) -> Path:
-    """Resolve or capture the reviewed Mac worker; reject changed bytes, including same-version updates."""
+               source: Path | None = None) -> Path:
+    """Resolve or capture reviewed Mac worker bytes, preserving the signed app layout."""
     expected = pinned["integrity"]["codex_worker_sha256"]
     companions = pinned["integrity"]["codex_worker_companions_sha256"]
     if not isinstance(expected, str) or not release.SHA256.fullmatch(expected):
         raise ValueError("Invalid Mac worker SHA256 pin")
-    if set(companions) != {"codex-code-mode-host"}:
-        raise ValueError("Mac worker requires its reviewed code-mode host")
-    target = home / ".local/share/omc-runtime-kit/workers" / expected / "codex"
+    if set(companions) == {"codex-code-mode-host"}:
+        main = "codex"
+        executables = {main, "codex-code-mode-host"}
+        source_root = source.parent if source else Path("/Applications/ChatGPT.app/Contents/Resources")
+    elif set(companions) == MAC_BUNDLE_EXECUTABLES | MAC_BUNDLE_METADATA:
+        main = MAC_BUNDLE_MAIN
+        executables = MAC_BUNDLE_EXECUTABLES | {main}
+        source_root = source.parents[3] if source else Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli")
+    else:
+        raise ValueError("Mac worker requires its complete reviewed companion set")
+    if source and main == MAC_BUNDLE_MAIN and source != source_root / main:
+        raise ValueError("Mac worker source must match the reviewed binary layout")
+    cache = home / ".local/share/omc-runtime-kit/workers" / expected
     pending = []
-    for name, checksum in {"codex": expected, **companions}.items():
+    for name, checksum in {main: expected, **companions}.items():
         if not isinstance(checksum, str) or not release.SHA256.fullmatch(checksum):
             raise ValueError("Invalid Mac worker companion SHA256 pin")
-        destination = target.with_name(name)
+        destination = cache / name
         release.no_symlinks(destination)
-        candidate = destination if destination.exists() else (source if name == "codex" else source.with_name(name))
+        candidate = destination if destination.exists() else (source if source and name == main else source_root / name)
         release.no_symlinks(candidate)
         data = candidate.read_bytes()
         if release.sha256(data) != checksum:
             raise ValueError(f"Mac worker bytes differ from the reviewed pin: {candidate}")
-        if not os.access(candidate, os.X_OK):
+        if name in executables and not os.access(candidate, os.X_OK):
             raise ValueError(f"Mac worker is not executable: {candidate}")
-        pending.append((destination, candidate, data))
-    # Validate the whole bundle before writing any file. Distinct inodes survive
-    # app replacement, and exact pins prevent mixing an updated host with Codex.
+        pending.append((destination, candidate, data, 0o555 if name in executables else 0o444))
     if capture:
-        for destination, candidate, data in pending:
+        for destination, candidate, data, mode in pending:
             if candidate != destination:
-                release.atomic_file(destination, data, 0o555)
-        return target
+                release.atomic_file(destination, data, mode)
+        return cache / main
     return pending[0][1]
 
 
@@ -219,15 +252,15 @@ def context(python_override: str | None = None) -> dict[str, Any]:
         pinned["integrity"].pop("process_helper_sha256", None)
         pinned["integrity"].pop("codex_worker_sha256", None)
         pinned["integrity"].pop("codex_worker_companions_sha256", None)
-        binary = layout.npm.parent / "@openai/codex/bin/codex.js"
+        import linux_worker
+        direct_binary = layout.npm.parent / "@openai/codex/bin/codex.js"
+        binary = linux_worker.selected(layout.home, direct_binary)
         saved_legacy = layout.home / ".local/bin/omc-legacy"
         entry = str(saved_legacy) if saved_legacy.exists() else shutil.which("omc")
         if not entry or release.sha256(Path(entry).read_bytes()) != linux["omc_entry_sha256"]:
             raise ValueError("Linux OMC launcher differs from the reviewed root-compatible launcher")
     if sys.platform == "darwin":
         binary = mac_worker(layout.home, pinned)
-    else:
-        direct_binary = binary
     node = shutil.which("node")
     if not node:
         raise ValueError("Node.js is required")
@@ -337,9 +370,11 @@ def prepare(project: Path, python_override: str | None = None) -> tuple[release.
     files = read_json(ROOT / "vendor/files.json")
     artifacts: list[dict[str, Any]] = []
     for target in ("npm", "plugin"):
-        needed = {relative for relative, record in files[target].items()
-                  if release.file_state(layout.target({"target": target, "path": relative})) != {"exists": True, **record}}
-        unpack_payload(ROOT / manifest["archives"][target]["file"], payload / target, files[target], needed)
+        queue_pins = {name: ctx["pinned"]["integrity"]["omc_runtime_sha256"][f"{target}/{name}"]
+                      for name in ("bridge/cli.cjs", "dist/team/codex-queue.js")}
+        installed = layout.npm if target == "npm" else layout.plugin
+        needed = stage_vendor_runtime(ROOT / manifest["archives"][target]["file"], payload / target,
+                                      installed, files[target], queue_pins)
         for relative, record in files[target].items():
             item = {"source": f"payload/{target}/{relative}", "target": target, "path": relative, "mode": record["mode"]}
             if relative in needed:

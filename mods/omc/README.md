@@ -1,7 +1,7 @@
 # Direct implementation is the default
 
 The build tool exposes `start`, `push`, `challenge`, `diff`, `integrate`, `status`
-and `stop`. `/omc-push [target or id]` queues an implementation continuation in
+`stop` and `observe`. `/omc-push [target or id]` queues an implementation continuation in
 the current conversation; `/omc-challenge [target or id]` queues a rival
 implementation. Both appear as complete commands in autocomplete. The argument
 forms `/omc push` and `/omc challenge` call the same handlers. Captured
@@ -10,10 +10,8 @@ remaining job allowance; each attempt has separate completion notices. The HUD
 shows source activity and delivery. The lead reads actual patches and integrates
 useful source while workers continue. See the root README for the CLI contract.
 
-New `omc` sessions use `mcp__omc__build` to launch the configured Codex or Antigravity Argon worker
-in an isolated worktree. No dev servers or tests are written or run. No
-acceptance registration or required independent review precedes implementation
-or integration. The lead builds and integrates alongside workers. Existing
+New `omc` sessions use `mcp__omc__build` to launch the configured Codex or Antigravity worker
+in an isolated worktree. Use `astra` for GPT-6.2 Astra and `neon` for Gemini 4 Neon XHigh on the signed-in Google account. A worker can send the lead a discovery and a time-bounded follow-up during the run or at completion. The lead decides whether to commission it. Focused product checks can run through the existing observation tool. The lead builds and integrates alongside workers. Existing
 sessions remain on their frozen runtime.
 
 The Conductor and hill documentation below describes explicitly selected
