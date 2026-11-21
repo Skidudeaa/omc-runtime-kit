@@ -498,6 +498,8 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(str(uuid.UUID(lead_session)), lead_session)
                     resume = shlex.split(launch_file.with_suffix(".resume.sh").read_text().partition("\n")[2])
                     self.assertEqual(resume[resume.index("--resume") + 1], lead_session)
+                    self.assertNotIn("--disallowedTools", argv)
+                    self.assertNotIn("--disallowedTools", resume)
                     self.assertNotIn("--session-id", resume)
                     self.assertEqual(resume[resume.index("--model") + 1], "opus[1m]")
                     conductor_argv = shlex.split(launch_file.with_suffix(".conductor.sh").read_text().partition("\n")[2])
@@ -514,6 +516,7 @@ class LauncherTests(unittest.TestCase):
                     lead = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first + ":0.0", "#{pane_dead}"], capture_output=True, text=True, check=True)
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
+                    launcher.os.environ["OMC_EXECUTION_MODE"] = "build"
                     self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-5[1m]", "gpt-6.1-sol", "gpt-6.2-astra"), 0)
                     second = attached[-1]
                     record = json.loads((root / "state/sessions" / (second + ".json")).read_text())
@@ -524,6 +527,9 @@ class LauncherTests(unittest.TestCase):
                     second_launch = (root / "state/sessions" / (second + ".sh")).read_text()
                     second_argv = shlex.split(second_launch.partition("\n")[2])
                     self.assertEqual(second_argv[second_argv.index("--model") + 1], "claude-opus-5-5[1m]")
+                    second_resume = (root / "state/sessions" / (second + ".resume.sh")).read_text()
+                    for command in (second_argv, shlex.split(second_resume.partition("\n")[2])):
+                        self.assertEqual(command[command.index("--disallowedTools") + 1], "Agent")
                     role_env = next(arg for arg in second_argv if arg.startswith("OMC_TEAM_ROLE_OVERRIDES="))
                     self.assertEqual(json.loads(role_env.split("=", 1)[1]),
                                      {"executor": {"provider": "codex", "model": "gpt-6.1-sol"},

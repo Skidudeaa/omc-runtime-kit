@@ -56,6 +56,23 @@ class OutcomeContinuationTests(unittest.TestCase):
                          ("codex", "gpt-6.1-sol", "medium"))
         self.assertEqual(switched["seed"], first["seed"])
 
+    def test_research_delegates_to_selected_worker_and_delivers_cited_notes(self):
+        with mock.patch.dict(os.environ, {"OMC_BUILD_PROVIDER": "codex", "OMC_BUILD_MODEL": "gpt-6.2-astra",
+                                         "OMC_BUILD_EFFORT": "high"}):
+            job = self.build("start", workspace=str(self.owner), objective="Measure the river",
+                             assignment="research", scope=["river.md"])
+        self.assertEqual((job["provider"], job["model"], job["effort"]), ("codex", "gpt-6.2-astra", "high"))
+        prompt = (build_worker.job_path(job["id"]) / "runner/prompt.txt").read_text()
+        self.assertIn("Cite direct links", prompt)
+        self.assertNotIn("Implement now", prompt)
+        (Path(job["workspace"]) / "river.md").write_text("Fixture measurement with a source pointer.")
+        patch = self.build("diff", id=job["id"])
+        self.assertIn("Fixture measurement", Path(patch["patch"]).read_text())
+        self.build("integrate", id=job["id"])
+        self.assertIn("source pointer", (self.owner / "river.md").read_text())
+        self.assertEqual(self.build("push", id=job["id"], target="Verify the gauge date")["assignment"], "research")
+        self.assertEqual(self.build("challenge", id=job["id"])["assignment"], "research")
+
     def test_google_settings_cannot_be_delivered_as_product_source(self):
         job = self.build("start", workspace=str(self.owner), objective="Connected search", scope=["search.py"], model="argon")
         settings = Path(job["workspace"]) / ".gemini/settings.json"

@@ -71,6 +71,9 @@ def execute(operation: str, request: dict, root: Path) -> dict:
                                    "consequential competing mechanism. Continue your own implementation alongside it. "
                                    "Do not turn completion into another planning or review assignment. "
                                    "Finish when the original objective is delivered, reporting what is unverified.\n")
+                    if job.get("assignment") == "research":
+                        instruction = ("Read the findings with build diff. Check their cited sources and limits before using them. "
+                                       "Use the evidence in the current task and integrate the files if they belong in the project.\n")
                     mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:{job['phase']}", job["id"],
                                           instruction + "Build evidence: " + json.dumps(job, ensure_ascii=False))
                 elif job.get("attention"):

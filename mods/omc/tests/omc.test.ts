@@ -128,6 +128,7 @@ describe("omc", () => {
     expect(w.registered).toEqual(["build", "mission"]);
     expect(w.schemas.build.properties.operation.enum).toContain("observe");
     const fields = w.schemas.build.properties.request.properties;
+    expect(fields.assignment.enum).toContain("research");
     expect(fields.outcome.pattern).toBe("\\S");
     expect(fields.argv.minItems).toBe(1);
     expect(fields.timeout_seconds.minimum).toBe(1);

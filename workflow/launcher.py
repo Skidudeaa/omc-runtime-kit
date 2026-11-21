@@ -434,6 +434,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     def lead_command(session_flag: list[str], prompt: list[str]) -> str:
         return shlex.join([
             *session_env, str(CLAUDE), *lead_permissions(), *session_flag, "--model", lead_model, "--effort", "high",
+            *(["--disallowedTools", "Agent"] if workflow == "build" else []),
             "--plugin-dir", str(root / "mods/omc"),
             # MCP bootstrap commands can source credentials after env scrubbing.
             # OMC uses its native CLI and subscription-backed built-in lead tools.

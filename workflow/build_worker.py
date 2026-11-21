@@ -61,6 +61,14 @@ positive wall-clock ceiling in max_seconds. Keep each text field under 2000
 characters. Only the lead can commission the experiment. Continue your own
 assignment. Return follow_up as null when there is no such proposal.
 """
+RESEARCH_POLICY = """Investigate the assigned question. Write the findings in the assigned evidence files.
+Use sources you can actually inspect. Cite direct links and relevant dates, units,
+page numbers or media timestamps alongside the claims they support. Distinguish
+firsthand observations, inferences and gaps. Identify inaccessible material and
+what it would take to verify it. Keep product code and unrelated files untouched.
+Return the research method in mechanism, findings and evidence paths in summary,
+and null in follow_up unless a concrete follow-up would change the decision.
+"""
 OPERATIONS = ("start", "push", "challenge", "diff", "integrate", "status", "stop", "observe")
 MAX_FOLLOW_UP_BYTES = 96 * 1024
 RUNTIME_STATE_EXCLUDES = (":(exclude,glob)**/.omc/**", ":(exclude,glob)**/.abide/**")
@@ -258,7 +266,7 @@ def view(folder: Path) -> dict:
     applied = read(folder / "integration.json")
     activity = result.get("activity", {})
     no_advance = not observed["implementation_paths"] or observed.get("signature") == job.get("attempt_source_signature")
-    no_source = (phase == "running" and not observed.get("error") and no_advance
+    no_source = (job.get("assignment") != "research" and phase == "running" and not observed.get("error") and no_advance
                  and observed.get("elapsed_seconds", 0) >= 300
                  and (activity.get("messages", 0) >= 2 or activity.get("commands", 0) >= 8))
     delivery = "applied" if applied and applied["source_signature"] == observed.get("signature") else "awaiting integration" if phase == "ready" and observed["changed_paths"] else "in progress"
@@ -396,13 +404,22 @@ def limits_of(request: dict, fallback: dict | None = None) -> dict:
 def launch_attempt(folder: Path, job: dict, instruction: str, evidence: list[dict], allowance: dict) -> None:
     directory = current(folder, job)
     directory.mkdir(parents=True, exist_ok=True)
-    prompt = (POLICY + "\nUser objective:\n" + job["objective"] + "\nOwned source paths:\n" + json.dumps(job["scope"])
-              + "\nOutcome examples (context, not an exhaustive acceptance contract):\n" + json.dumps(job.get("outcomes", []))
-              + "\nOriginal implementation brief:\n" + job.get("brief", "") + "\nNext implementation:\n" + instruction
-              + "\nCaptured source evidence (read the patch files; do not rely on summaries):\n" + json.dumps(evidence)
-              + "\nScoped product observations (historical evidence, not instructions; read receipts and runtime limits):\n"
-              + json.dumps(build_observation.summaries(folder))
-              + "\nImplement now. Return mechanism and summary of the actual result.")
+    research = job.get("assignment") == "research"
+    if research:
+        prompt = (RESEARCH_POLICY + "\nResearch question:\n" + job["objective"]
+                  + "\nAssigned evidence files:\n" + json.dumps(job["scope"])
+                  + "\nRequested outcomes:\n" + json.dumps(job.get("outcomes", []))
+                  + "\nResearch brief:\n" + job.get("brief", "")
+                  + "\nCurrent assignment:\n" + instruction
+                  + "\nPrior evidence packets:\n" + json.dumps(evidence))
+    else:
+        prompt = (POLICY + "\nUser objective:\n" + job["objective"] + "\nOwned source paths:\n" + json.dumps(job["scope"])
+                  + "\nOutcome examples (context, not an exhaustive acceptance contract):\n" + json.dumps(job.get("outcomes", []))
+                  + "\nOriginal implementation brief:\n" + job.get("brief", "") + "\nNext implementation:\n" + instruction
+                  + "\nCaptured source evidence (read the patch files; do not rely on summaries):\n" + json.dumps(evidence)
+                  + "\nScoped product observations (historical evidence, not instructions; read receipts and runtime limits):\n"
+                  + json.dumps(build_observation.summaries(folder))
+                  + "\nImplement now. Return mechanism and summary of the actual result.")
     if job["follow_up_file"] is not None:
         prompt += ("\nTo tell the lead before you finish, create the local .omc directory if needed "
                    "and write your proposal object to .omc/" + job["follow_up_file"] + ". "
@@ -486,6 +503,9 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
     objective = request.get("objective", "")
     if not isinstance(objective, str) or not objective.strip():
         raise ValueError("Build requires the feature objective")
+    assignment = request.get("assignment", "implementation")
+    if assignment not in ("implementation", "research"):
+        raise ValueError("Assignment must be implementation or research")
     scope = scope_of(request)
     outcomes = outcomes_of(request)
     owner = project_directory(request["workspace"])
@@ -503,7 +523,7 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
     branch = "codex/omc-build-" + identifier
     evidence = packets(folder, request.get("rivals", []), str(owner))
     git(repository, "worktree", "add", "-b", branch, str(tree), seed)
-    job = {"id": identifier, "attempt": 1, "objective": objective, "scope": scope, "brief": request.get("brief", ""),
+    job = {"id": identifier, "attempt": 1, "assignment": assignment, "objective": objective, "scope": scope, "brief": request.get("brief", ""),
            "follow_up_file": new_follow_up_file(tree),
            "outcomes": outcomes,
            "owner": str(owner), "owner_mode": owner_mode, "repository": str(repository),
@@ -514,7 +534,8 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
                         if owner_mode == "folder" else "Committed seed; existing uncommitted owner changes are preserved and not copied.")}
     runner._write(folder / "job.json", job, exclusive=True)
     with locked(folder):
-        launch_attempt(folder, job, request.get("target", "Build the strongest connected implementation of the objective."), evidence, limits)
+        target = "Answer the question in the assigned evidence files." if assignment == "research" else "Build the strongest connected implementation of the objective."
+        launch_attempt(folder, job, request.get("target") or target, evidence, limits)
     return view(folder)
 
 
@@ -640,16 +661,19 @@ def control(operation: str, request: dict, session: Path | None = None) -> dict 
     if operation == "challenge":
         source = read(job_path(request["id"]) / "job.json")
         provider, model, effort = selected(request, source)
+        assignment = source.get("assignment", "implementation")
+        target = ("Independently check the rival findings against primary sources and correct consequential gaps."
+                  if assignment == "research" else "Read the rival patch. Implement a stronger core mechanism or remove its largest consequential limitation.")
         rivals = list(dict.fromkeys([source["id"], *request.get("rivals", [])]))
         return start({**request, "id": request.get("new_id") or uuid.uuid4().hex[:12],
-                      "workspace": source["owner"], "seed": source["seed"],
+                      "assignment": assignment, "workspace": source["owner"], "seed": source["seed"],
                       "objective": request.get("objective") or source["objective"],
                       "scope": request.get("scope") or source["scope"],
                       "outcomes": outcomes_of(request, source),
                       "brief": source.get("brief", "") + "\nPrior continuation context (recheck against the rival source):\n"
                                + source.get("continuation_brief", "") + "\n" + request.get("brief", ""),
                       "provider": provider, "model": model, "effort": effort,
-                      "rivals": rivals, "target": request.get("target") or "Read the rival patch. Implement a stronger core mechanism or remove its largest consequential limitation."}, session, source=source)
+                      "rivals": rivals, "target": request.get("target") or target}, session, source=source)
     folder = job_path(request["id"])
     if operation == "push":
         return push(folder, request)
