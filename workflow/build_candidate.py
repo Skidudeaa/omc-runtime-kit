@@ -59,7 +59,8 @@ PINNED = [
     *KOTH_MODULES,
     "mods/omc/.claude-plugin/plugin.json", "mods/omc/hooks/hooks.json", "mods/omc/hooks/omc.mjs", "mods/omc/types/index.d.ts",
 ]
-BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p and p not in {"src/team/verification-receipts.ts", "src/team/__tests__/verification-receipts.test.ts", "src/cli/__tests__/multi-team-admission.test.ts"}]
+# Kit-only sources come from SOURCE_ARCHIVE; installed plugins (e.g. the droplet's) may lack them.
+BASELINE_PINNED = [p for p in PINNED if p.startswith(("src/", "skill-bodies/")) and "team-cleanup-archive" not in p and "team-evidence-archive" not in p and "pair-startup" not in p and p not in {"src/team/verification-receipts.ts", "src/team/__tests__/verification-receipts.test.ts", "src/cli/__tests__/multi-team-admission.test.ts", "src/team/codex-queue.ts", "src/team/__tests__/codex-queue.test.ts"}]
 VITEST = [
     "src/cli/__tests__/multi-team-admission.test.ts", "src/cli/__tests__/team.test.ts",
     "src/cli/commands/__tests__/team.test.ts", "src/team/__tests__/governance-enforcement.test.ts",
