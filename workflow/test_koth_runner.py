@@ -238,6 +238,8 @@ if prompt == 'error-then-token-stop':
     print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
     time.sleep(120)
 result = {'mechanism':'fixture','summary':'owned edit'}
+if prompt == 'zero-follow-up':
+    result['follow_up'] = {'discovery':'Done','decision':'Deliver','experiment':'None required','max_seconds':0}
 pathlib.Path('candidate.txt').write_text('fixture')
 print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(result)}}), flush=True)
 print(json.dumps({'type':'turn.completed','usage':{'input_tokens':100,'cached_input_tokens':40,'output_tokens':10}}), flush=True)
@@ -254,7 +256,7 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         self.patch.stop()
         self.temp.cleanup()
 
-    def launch(self, prompt="go", allowance=1000, timeout=10, effort="medium", policy=None):
+    def launch(self, prompt="go", allowance=1000, timeout=10, effort="medium", policy=None, direct_build=False):
         job = self.root / f"job-{len(self.jobs)}"
         self.jobs.append(job)
         # The end-of-run policy is frozen at admission (in-process), so tests can
@@ -263,7 +265,7 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         with mock.patch.object(runner, "_binary", return_value=str(self.fake)), \
              mock.patch.object(runner.profiles, "validate_subscription_provider"), frozen:
             descriptor = runner.start(job, runner="codex", workspace=self.work, prompt=prompt,
-                                      token_allowance=allowance, timeout_seconds=timeout, effort=effort)
+                                      token_allowance=allowance, timeout_seconds=timeout, effort=effort, direct_build=direct_build)
         return job, descriptor
 
     def test_selected_effort_is_immutable_and_fast_tier_is_disabled(self):
@@ -310,6 +312,15 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         self.assertEqual((job / "prompt.txt").read_text(), doctrine.compose("go"))
         with self.assertRaisesRegex(ValueError, "different launch inputs"):
             runner.start(job, runner="codex", workspace=self.work, prompt="different", token_allowance=1000, timeout_seconds=10)
+
+    def test_empty_optional_experiment_preserves_completed_assignment(self):
+        job, _ = self.launch("zero-follow-up", direct_build=True)
+        result = self.wait(job)
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(result["structured"]["follow_up"])
+        self.assertEqual(result["structured"]["summary"], "owned edit")
+        self.assertIn("follow-up", result["follow_up_warning"])
+        self.assertEqual(json.loads((job / "last-message.json").read_text())["follow_up"]["max_seconds"], 0)
 
     def test_cancel_stops_owned_descendants_before_receipt(self):
         job, descriptor = self.launch("hold")

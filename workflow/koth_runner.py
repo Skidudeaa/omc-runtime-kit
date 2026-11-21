@@ -922,6 +922,13 @@ def _supervise_owned(job: Path) -> int:
                 "transport_retries": sum(len(p["events"].retries) for p in phases),
                 "thread_id": next((p["events"].thread_id for p in phases if p["events"].thread_id), None)}
     structured = snapshot["structured"]
+    if (launch.get("direct_build") and isinstance(structured, dict)
+            and structured.get("follow_up") is not None and not valid_follow_up(structured["follow_up"])):
+        # A follow-up is optional and independently validated. The provider's
+        # original response stays in the event log and last-message file.
+        structured = {**structured, "follow_up": None}
+        snapshot["structured"] = structured
+        snapshot["follow_up_warning"] = "Ignored an invalid optional follow-up proposal"
     shape_ok = isinstance(structured, dict)
     if shape_ok and launch["referee"]:
         shape_ok = set(structured) == {"winner", "reason"} and structured.get("winner") in {"candidate", "champion"} and isinstance(structured.get("reason"), str) and bool(structured["reason"].strip())
