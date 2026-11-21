@@ -297,15 +297,16 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     if sys.platform == "darwin":
         integrity["codex_worker_sha256"] = digest(worker_target)
         if worker_target.parts[-4:] == ("CodexCLI.app", "Contents", "MacOS", "codex"):
-            package = worker_target.parents[3]
+            # Distinct name: `package` is the OMC npm root used below for runtime pins and paths.
+            worker_package = worker_target.parents[3]
             companions = {}
-            for path in package.rglob("*"):
+            for path in worker_package.rglob("*"):
                 if path.is_symlink():
                     raise CheckFailure("Linked file or directory in pinned Mac worker package")
                 if path != worker_target and path.is_file():
-                    companions[str(path.relative_to(package))] = digest(path)
+                    companions[str(path.relative_to(worker_package))] = digest(path)
             integrity["codex_worker_companions_sha256"] = companions
-            helpers = [package / "bin/codex-code-mode-host", package / "bin/codex-exec-server"]
+            helpers = [worker_package / "bin/codex-code-mode-host", worker_package / "bin/codex-exec-server"]
         else:
             host = worker_target.with_name("codex-code-mode-host")
             integrity["codex_worker_companions_sha256"] = {host.name: digest(host)}
