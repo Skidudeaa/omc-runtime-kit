@@ -284,6 +284,74 @@ class OutcomeContinuationTests(unittest.TestCase):
         edited = build_worker.capture_source(self.owner, seed, self.root / "edited", "refs/omc-build/t/edited")
         self.assertEqual(git("diff", "--name-only", seed, edited["tree"]), "search.py")
 
+    def finished_job(self, identifier):
+        def git(*args):
+            return build_worker.command(self.owner, *args).decode().strip()
+        if not (self.owner / ".git").exists():
+            git("init", "-q")
+            (self.owner / ".gitignore").write_text("scratch/\n")
+            git("add", "-A")
+            git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "seed")
+        job = self.build("start", id=identifier, workspace=str(self.owner), objective="Connected search",
+                         scope=["search.py"])
+        tree = Path(job["workspace"])
+        (tree / "search.py").write_text("def search():\n    return ['edited']\n")
+        (tree / "caller.py").write_text("import search\n")
+        (tree / "scratch").mkdir()
+        (tree / "scratch/render.bin").write_bytes(b"x" * 4096)
+        return job, tree
+
+    def test_idle_finished_job_retires_its_worktree_and_restores_the_same_source(self):
+        job, tree = self.finished_job("idle")
+        held = self.build("retire")
+        self.assertEqual(held["held"], [{"id": "idle", "reason": "active within the grace period"}])
+        self.assertTrue(tree.is_dir())
+        self.assertEqual(self.build("retire", older_than_seconds=0, dry_run=True)["eligible"][0]["id"], "idle")
+        self.assertTrue(tree.is_dir())
+
+        report = self.build("retire", older_than_seconds=0)
+        self.assertEqual([item["id"] for item in report["retired"]], ["idle"])
+        self.assertEqual(report["errors"], [])
+        self.assertGreater(report["bytes_freed"], 4096)
+        self.assertFalse(tree.exists())
+        self.assertNotIn(str(tree), build_worker.git(self.owner, "worktree", "list"))
+        status = self.build("status", id="idle")
+        self.assertEqual(status["delivery"], "retired")
+        self.assertIn("edited", Path(status["retired"]["patch"]).read_text())
+        self.assertIn("caller.py", Path(status["retired"]["patch"]).read_text())
+        # History survives: the job still lists, and its receipts are intact.
+        self.assertEqual([row["id"] for row in self.build("status")], ["idle"])
+        self.assertEqual(self.build("retire", older_than_seconds=0)["held"],
+                         [{"id": "idle", "reason": "already retired"}])
+        for operation, extra in (("diff", {}), ("integrate", {}), ("push", {"target": "Wire the caller"}),
+                                 ("observe", {"outcome": "runs", "argv": ["true"]})):
+            with self.assertRaisesRegex(ValueError, "build restore"):
+                self.build(operation, id="idle", **extra)
+
+        restored = self.build("restore", id="idle")
+        self.assertIsNone(restored["retired"])
+        self.assertEqual((tree / "search.py").read_text(), "def search():\n    return ['edited']\n")
+        self.assertEqual((tree / "caller.py").read_text(), "import search\n")
+        self.assertFalse((tree / "scratch").exists())
+        # Unstaged edit plus untracked file, as the worker left them (git() strips the leading space).
+        self.assertEqual(build_worker.git(tree, "status", "--porcelain"), "M search.py\n?? caller.py")
+        self.assertEqual(self.build("push", id="idle", target="Wire the caller")["attempt"], 2)
+        self.build("integrate", id="idle")
+        self.assertIn("edited", (self.owner / "search.py").read_text())
+
+    def test_retirement_holds_running_and_locked_jobs(self):
+        job, tree = self.finished_job("busy")
+        result = self.jobs / "busy/runner/result.json"
+        finished = result.read_text()
+        result.write_text(json.dumps({"done": False, "writers_stopped": False}))
+        self.assertEqual(self.build("retire", older_than_seconds=0)["held"],
+                         [{"id": "busy", "reason": "writers not proven stopped"}])
+        result.write_text(finished)
+        with build_worker.locked(self.jobs / "busy"):
+            self.assertEqual(self.build("retire", older_than_seconds=0)["held"],
+                             [{"id": "busy", "reason": "job lock held"}])
+        self.assertTrue((tree / "scratch/render.bin").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

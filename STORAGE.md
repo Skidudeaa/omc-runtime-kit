@@ -31,6 +31,23 @@ A dedicated storage lock serializes builds, install preparation, rollback, reten
 
 Expanded runtime/transaction storage is bounded by rollback and recovery references. Compressed historical evidence grows in one indexed archive; it is not silently deleted to meet a disk quota. A session stops pinning its runtime only when matching native archives show stopped teams, all native tasks are terminal, no live native team remains, and the durable SQLite ledger is entirely terminal without pending transitions. That positive proof and the original session record are saved in `archive/retired-sessions.json` before collection. Original session files remain untouched. Unknown/no-work sessions remain protected; age or process disappearance never retires them.
 
+## Build-job worktrees
+
+`~/.local/share/omc-build/jobs/<id>/tree` is a Git worktree a worker fills with ignored build output; these were never collected and filled the Mac's disk (2026-11-24). A finished job now gives its worktree up after three idle days. Job history, receipts, evidence and the `codex/omc-build-<id>` branch stay.
+
+```
+omc build retire --input '{"dry_run": true}'              # list eligible jobs, change nothing
+omc build retire                                          # sweep; report in omc-build/retire-last.json
+omc build retire --input '{"id": "<id>", "older_than_seconds": 0}'
+omc build restore --input '{"id": "<id>"}'                # worktree back on its branch, same source
+```
+
+- Every `build start` launches the sweep detached; no timer is installed.
+- Retired only when every launched attempt records `done` and `writers_stopped`, the job and runner locks are free, and nothing under the job changed for `RETIRE_AFTER_SECONDS`. Never-launched jobs without a launch error are held.
+- Before removal the Git-visible source (edits and untracked, non-ignored files) is captured to `refs/omc-build/<id>/snapshots/retire-*` and `evidence/retire-*/source.patch`, recorded in `retired.json`. Ignored files and `.omc`/`.abide` state are dropped.
+- Untracked files a project forgot to ignore are captured into the owner's object store, so ignore build caches in the project.
+- `push`, `diff`, `integrate`, `observe` and rival capture refuse a retired job and name `restore`. Status reports `delivery: retired`.
+
 ## Documented external installation targets
 
 These are integration targets, not competing source checkouts:

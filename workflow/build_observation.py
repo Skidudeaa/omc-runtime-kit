@@ -198,6 +198,7 @@ def observe(request: dict, session: Path | None = None) -> dict:
         if job_folder and not job:
             raise ValueError("Observation job does not exist")
         if job:
+            build.require_worktree(job_folder, job)
             build.require_stopped(job_folder, job)
             remaining = build.budget(job_folder, job)["seconds_remaining"]
             if remaining < 1:

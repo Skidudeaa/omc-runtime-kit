@@ -69,7 +69,11 @@ what it would take to verify it. Keep product code and unrelated files untouched
 Return the research method in mechanism, findings and evidence paths in summary,
 and null in follow_up unless a concrete follow-up would change the decision.
 """
-OPERATIONS = ("start", "push", "challenge", "diff", "integrate", "status", "stop", "observe")
+OPERATIONS = ("start", "push", "challenge", "diff", "integrate", "status", "stop", "observe", "retire", "restore")
+# Grace for push, challenge and integration before a finished job gives up its worktree.
+RETIRE_AFTER_SECONDS = 3 * 86400
+# Worktrees holding gigabytes of ignored worker output outlast the interactive Git ceiling.
+RETIRE_GIT_SECONDS = 900
 MAX_FOLLOW_UP_BYTES = 96 * 1024
 RUNTIME_STATE_EXCLUDES = (":(exclude,glob)**/.omc/**", ":(exclude,glob)**/.abide/**")
 SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".swift", ".rs", ".go",
@@ -77,11 +81,11 @@ SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".swift"
                    ".css", ".scss", ".html", ".sql", ".sh", ".ex", ".exs", ".dart", ".cs", ".m"}
 
 
-def command(root: Path, *args: str, env=None, input=None) -> bytes:
+def command(root: Path, *args: str, env=None, input=None, timeout: float = 25) -> bytes:
     if env is None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     result = subprocess.run(["git", *args], cwd=root, env=env, input=input,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if result.returncode:
         raise ValueError(result.stderr.decode(errors="replace").strip() or "Git operation failed")
     return result.stdout
@@ -248,6 +252,7 @@ def budget(folder: Path, job: dict) -> dict:
 
 def view(folder: Path) -> dict:
     job = read(folder / "job.json")
+    retired = read(folder / "retired.json")
     directory = current(folder, job)
     launch = read(directory / "launch.json", {})
     result = read(directory / "result.json") or read(directory / "recovered.json")
@@ -259,24 +264,28 @@ def view(folder: Path) -> dict:
     else:
         result = read(directory / "launch-error.json", {})
         phase = "launch_failed" if result else "starting"
-    try:
-        observed = observation(folder, job, launch)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        observed = {"error": str(error), "changed_paths": [], "implementation_paths": []}
+    if retired:
+        # Captured source stays addressable through the receipt; there is no live tree to read.
+        observed = {"retired": True, "changed_paths": [], "implementation_paths": []}
+    else:
+        try:
+            observed = observation(folder, job, launch)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            observed = {"error": str(error), "changed_paths": [], "implementation_paths": []}
     applied = read(folder / "integration.json")
     activity = result.get("activity", {})
     no_advance = not observed["implementation_paths"] or observed.get("signature") == job.get("attempt_source_signature")
     no_source = (job.get("assignment") != "research" and phase == "running" and not observed.get("error") and no_advance
                  and observed.get("elapsed_seconds", 0) >= 300
                  and (activity.get("messages", 0) >= 2 or activity.get("commands", 0) >= 8))
-    delivery = "applied" if applied and applied["source_signature"] == observed.get("signature") else "awaiting integration" if phase == "ready" and observed["changed_paths"] else "in progress"
+    delivery = "retired" if retired else "applied" if applied and applied["source_signature"] == observed.get("signature") else "awaiting integration" if phase == "ready" and observed["changed_paths"] else "in progress"
     return {**job, "provider": job.get("provider", "codex"), "outcomes": job.get("outcomes", []), "attempt": job.get("attempt", 1), "phase": phase, "tokens": result.get("tokens", 0),
             "result": result.get("structured"), "follow_up": follow_up(folder, job, result),
             "error": result.get("error"), "activity": activity,
             # landed: stopped at its time limit, but finished with a wrap-up turn and summary.
             "landed": result.get("landed", False), "phases": [p["name"] for p in result.get("phases", [])],
             "source": observed, "attention": "activity_without_source" if no_source else None,
-            "delivery": delivery, "integration": applied, "budget": budget(folder, job),
+            "delivery": delivery, "integration": applied, "retired": retired, "budget": budget(folder, job),
             "receipt": str(directory / "result.json"),
             "observations": build_observation.summaries(folder),
             "verification": "See scoped observations; source application is not behavioral acceptance"}
@@ -291,23 +300,25 @@ def summaries(session: Path | None = None) -> list[dict]:
     return sorted(rows, key=lambda row: row["id"])
 
 
-def capture_source(root: Path, seed: str, destination: Path, ref: str, context: tuple = ()) -> dict:
+def capture_source(root: Path, seed: str, destination: Path, ref: str, context: tuple = (),
+                   timeout: float = 25) -> dict:
     """Capture Git-visible bytes with a temporary index; never commit or stage WIP."""
     destination.mkdir(parents=True, exist_ok=False)
     index = destination / "index"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_INDEX_FILE"] = str(index)
     try:
-        command(root, *context, "read-tree", seed, env=env)
+        command(root, *context, "read-tree", seed, env=env, timeout=timeout)
         # OMC/Abide hooks rewrite these on every tool call. Projects that do not
         # ignore them would otherwise never capture a stable tree (observation
         # reports source changed) and would deliver hook state on integrate.
         # Entries already in the seed keep their seed bytes from read-tree.
-        command(root, *context, "add", "-A", "--", ".", *RUNTIME_STATE_EXCLUDES, env=env)
-        tree = command(root, *context, "write-tree", env=env).decode().strip()
+        command(root, *context, "add", "-A", "--", ".", *RUNTIME_STATE_EXCLUDES, env=env, timeout=timeout)
+        tree = command(root, *context, "write-tree", env=env, timeout=timeout).decode().strip()
     finally:
         index.unlink(missing_ok=True)
-    patch = command(root, *context, "diff", "--no-ext-diff", "--no-textconv", "--binary", seed, tree, "--")
+    patch = command(root, *context, "diff", "--no-ext-diff", "--no-textconv", "--binary", seed, tree, "--",
+                    timeout=timeout)
     (destination / "source.patch").write_bytes(patch)
     command(root, *context, "update-ref", ref, tree)
     return {"seed": seed, "tree": tree, "workspace": str(root), "ref": ref,
@@ -315,8 +326,15 @@ def capture_source(root: Path, seed: str, destination: Path, ref: str, context: 
             "patch_sha256": hashlib.sha256(patch).hexdigest()}
 
 
+def require_worktree(folder: Path, job: dict) -> None:
+    if (folder / "retired.json").exists():
+        raise ValueError("Build " + job["id"] + " gave up its worktree after finishing. Run build restore with this id, "
+                         "then repeat the operation. Its captured source is in the retired receipt shown by status.")
+
+
 def snapshot(folder: Path, destination: Path) -> dict:
     job = read(folder / "job.json")
+    require_worktree(folder, job)
     source = capture_source(Path(job["workspace"]), job["seed"], destination,
                             "refs/omc-build/" + job["id"] + "/snapshots/" + destination.name)
     result = read(current(folder, job) / "result.json", {})
@@ -651,6 +669,118 @@ def integrate(folder: Path) -> dict:
     return view(folder)
 
 
+def last_activity(folder: Path, job: dict) -> float:
+    """Newest receipt or worktree-root change; a status poll alone rewrites nothing."""
+    watched = [folder, Path(job["workspace"]), current(folder, job)]
+    stamps = [path.stat().st_mtime for path in watched if path.exists()]
+    for directory in (folder, current(folder, job)):
+        if directory.is_dir():
+            stamps += [entry.stat().st_mtime for entry in directory.iterdir() if entry.is_file()]
+    return max(stamps)
+
+
+def retire_job(folder: Path, older_than: float, dry_run: bool) -> dict:
+    """Capture a finished job's Git-visible source, then remove its worktree.
+
+    Returns {"id", "state": "retired" | "eligible" | "held", ...}. Job history,
+    receipts, evidence and the job branch stay. Ignored worker output is dropped.
+    Raises BlockingIOError when the job or one of its runners is locked.
+    """
+    with ExitStack() as stack:
+        stack.enter_context(locked(folder))
+        job = read(folder / "job.json")
+        held = lambda reason: {"id": job["id"], "state": "held", "reason": reason}
+        tree = Path(job["workspace"])
+        if (folder / "retired.json").exists():
+            return held("already retired")
+        if not tree.is_dir():
+            return held("no worktree")
+        launched = False
+        for number in range(1, job.get("attempt", 1) + 1):
+            directory = attempt_dir(folder, number)
+            if not (directory / "launch.json").exists():
+                continue
+            launched = True
+            result = read(directory / "result.json") or read(directory / "recovered.json") or {}
+            if result.get("done") is not True or result.get("writers_stopped") is not True:
+                return held("writers not proven stopped")
+            handle = stack.enter_context((directory / "execution.lock").open("a+"))
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A job that never launched has no writer receipt to prove the tree idle.
+        if not launched and not (folder / "runner/launch-error.json").exists():
+            return held("unknown launch")
+        idle = time.time() - last_activity(folder, job)
+        if idle < older_than:
+            return held("active within the grace period")
+        if dry_run:
+            return {"id": job["id"], "state": "eligible", "idle_seconds": int(idle)}
+        size = int(subprocess.check_output(["du", "-sk", str(tree)], timeout=RETIRE_GIT_SECONDS).split()[0]) * 1024
+        name = "retire-" + uuid.uuid4().hex[:8]
+        source = capture_source(tree, job["seed"], folder / "evidence" / name,
+                                "refs/omc-build/" + job["id"] + "/snapshots/" + name, timeout=RETIRE_GIT_SECONDS)
+        command(Path(job.get("repository", job["owner"])), "worktree", "remove", "--force", str(tree),
+                timeout=RETIRE_GIT_SECONDS)
+        receipt = {**source, "id": job["id"], "branch": job["branch"], "retired_at": time.time(), "bytes_freed": size,
+                   "note": "Worktree removed after capture. Git-visible source is the tree above; ignored files "
+                           "and .omc/.abide state were not kept. build restore recreates the worktree."}
+        runner._write(folder / "retired.json", receipt, exclusive=True)
+        return {"id": job["id"], "state": "retired", "bytes_freed": size, "tree": source["tree"]}
+
+
+def retire(request: dict) -> dict:
+    """Retire one job by id, or every eligible job. Per-job failures are reported, not raised."""
+    older_than = request.get("older_than_seconds", RETIRE_AFTER_SECONDS)
+    if type(older_than) not in (int, float) or older_than < 0:
+        raise ValueError("older_than_seconds must be a non-negative number")
+    dry_run = request.get("dry_run", False)
+    if type(dry_run) is not bool:
+        raise ValueError("dry_run must be a boolean")
+    folders = [job_path(request["id"])] if request.get("id") else sorted(p.parent for p in jobs_root().glob("*/job.json"))
+    report = {"at": time.time(), "dry_run": dry_run, "older_than_seconds": older_than,
+              "retired": [], "eligible": [], "held": [], "errors": []}
+    jobs_root().parent.mkdir(parents=True, exist_ok=True)
+    with (jobs_root().parent / "retire.lock").open("a+") as sweep:
+        try:
+            fcntl.flock(sweep, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another retirement sweep is running") from None
+        for folder in folders:
+            try:
+                outcome = retire_job(folder, older_than, dry_run)
+                report[outcome.pop("state")].append(outcome)
+            except BlockingIOError:
+                report["held"].append({"id": folder.name, "reason": "job lock held"})
+            except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                report["errors"].append({"id": folder.name, "error": str(error)})
+        report["bytes_freed"] = sum(item["bytes_freed"] for item in report["retired"])
+        if not dry_run:
+            runner._write(jobs_root().parent / "retire-last.json", report)
+    return report
+
+
+def restore(folder: Path) -> dict:
+    """Recreate a retired job's worktree on its branch with the captured Git-visible bytes."""
+    with locked(folder):
+        job = read(folder / "job.json")
+        retired = read(folder / "retired.json")
+        if retired is None:
+            raise ValueError("Build " + job["id"] + " is not retired")
+        tree = Path(job["workspace"])
+        command(Path(job.get("repository", job["owner"])), "worktree", "add", str(tree), job["branch"],
+                timeout=RETIRE_GIT_SECONDS)
+        # The branch supplies the index; the capture supplies every file, so edits and
+        # untracked files return exactly as the worker left them.
+        command(tree, "restore", "--source=" + retired["tree"], "--worktree", "--", ".", timeout=RETIRE_GIT_SECONDS)
+        (folder / "retired.json").rename(Path(retired["patch"]).with_name("retired.json"))
+    return view(folder)
+
+
+def sweep_in_background() -> None:
+    """Retire eligible jobs from a detached process so starting a build never waits on disk work."""
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "retire"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def control(operation: str, request: dict, session: Path | None = None) -> dict | list:
     if operation == "observe":
         return build_observation.observe(request, session)
@@ -674,7 +804,11 @@ def control(operation: str, request: dict, session: Path | None = None) -> dict 
                                + source.get("continuation_brief", "") + "\n" + request.get("brief", ""),
                       "provider": provider, "model": model, "effort": effort,
                       "rivals": rivals, "target": request.get("target") or target}, session, source=source)
+    if operation == "retire":
+        return retire(request)
     folder = job_path(request["id"])
+    if operation == "restore":
+        return restore(folder)
     if operation == "push":
         return push(folder, request)
     if operation == "diff":
@@ -698,6 +832,8 @@ def main() -> int:
         request = json.load(sys.stdin) if args.input == "-" else json.loads(args.input)
         session = os.environ.get("OMC_MOD_SESSION")
         result = control(args.operation, request, Path(session) if session else None)
+        if args.operation == "start":
+            sweep_in_background()
         print(json.dumps({"ok": True, "data": result}))
         return 0
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:

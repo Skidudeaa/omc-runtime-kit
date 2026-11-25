@@ -139,6 +139,9 @@ def main() -> int:
         if not isinstance(request, dict):
             raise ValueError("request must be an object")
         result = execute(sys.argv[1], request, Path(os.environ["OMC_MOD_SESSION"]))
+        if sys.argv[1] == "build" and request.get("operation") == "start":
+            # Each new job pays for its disk by retiring finished ones.
+            build_worker.sweep_in_background()
     except Exception as error:
         result = {"ok": False, "error": str(error)}
     print(json.dumps(result))
