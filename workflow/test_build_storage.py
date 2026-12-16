@@ -28,6 +28,16 @@ class BuildStorageTests(unittest.TestCase):
         self.assertTrue(folder.is_symlink())
         self.assertEqual((self.physical / "example/proof").read_text(), "source")
 
+    def test_local_volume_keeps_space_for_recovery(self):
+        usage = mock.Mock(total=100 * 1024**3, free=4 * 1024**3)
+        with mock.patch.object(build_storage, "configuration", return_value=None), \
+             mock.patch.object(build_storage.shutil, "disk_usage", return_value=usage):
+            with self.assertRaisesRegex(ValueError, "insufficient free space"):
+                build_storage.create(self.jobs / "refused")
+            self.assertFalse((self.jobs / "refused").exists())
+            usage.free = 6 * 1024**3
+            self.assertFalse(build_storage.low_space(self.jobs))
+
     def test_missing_mount_refuses_without_allocating_on_root(self):
         config = self.root / "config.json"
         config.write_text(json.dumps({"volume": str(self.physical), "directory": str(self.physical / "jobs")}))

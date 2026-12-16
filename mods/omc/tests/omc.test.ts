@@ -157,6 +157,21 @@ describe("omc", () => {
     expect(instructions).not.toContain("No writing or running tests");
   });
 
+  test("an Astra checkpoint reaches the lead prompt and accepts a correlated decision", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    w.builds([{ id: "search", attempt: 2, phase: "running", provider: "codex", model: "gpt-6.3-astra",
+      effort: "high", checkpoint: { id: "checkpoint-one", state: "parked" } }]);
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    const prompt = await $.prompt.compose({ model: "claude-fable-5-1", promptModel: "claude-fable-5-1",
+      surfaces: ["terminal"], tools: [], outputStyle: null, traits: [] });
+    expect(prompt.sections.find(s => s.id === "omc:mission").text).toContain("search attempt 2 checkpoint checkpoint-one (parked)");
+    expect(w.schemas.build.properties.request.properties.checkpoint_id.type).toBe("string");
+    const request = { id: "search", attempt: 2, checkpoint_id: "checkpoint-one", action: "redirect",
+      target: "Use the caller's lookup", brief: "search.py duplicates the existing lookup" };
+    const reply = await $.tool.call({ tool: "mcp__omc__build", operation: "steer", request } as any);
+    expect(JSON.parse(reply.result as string).data).toEqual({ operation: "steer", request });
+  });
+
   test("a failed observation closes its stream and returns the backend error", async ($, on) => {
     const w = world(on, { mode: "build", streamFailure: "observation interrupted" });
     await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });

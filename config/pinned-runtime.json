@@ -6,78 +6,78 @@
       ],
       "execution": "team"
     },
-    "direct_codex_model": "gpt-6.2-astra",
+    "direct_codex_model": "gpt-6.3-astra",
     "lead_effort_default": "high",
     "lead_model": "claude-fable-5-1[1m]",
     "roles": {
       "analyst": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "architect": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "code-reviewer": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "code-simplifier": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "critic": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "debugger": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "designer": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "document-specialist": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "executor": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "explore": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "orchestrator": {
         "model": "claude-fable-5-1[1m]"
       },
       "planner": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "security-reviewer": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "test-engineer": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       },
       "writer": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "provider": "codex"
       }
     },
-    "worker_effort_default": "medium",
-    "worker_model": "gpt-6.2-astra",
+    "worker_effort_default": "xhigh",
+    "worker_model": "gpt-6.3-astra",
     "worker_profile_efforts": {
       "omc-deep": "xhigh",
       "omc-pair": "medium",
       "omc-review": "xhigh",
       "omc-routine": "high",
-      "omc-worker": "medium"
+      "omc-worker": "xhigh"
     },
     "worker_provider": "codex",
     "worktree_mode": "branch"
@@ -104,7 +104,7 @@
       "plugin/skill-bodies/team/SKILL.md": "19cc85be891e61b3e453b610bc57e5644f5dbfbbd41ea82f87622bce24174532"
     },
     "omc_runtime_sha256": {
-      "npm/bridge/cli.cjs": "e5986e2a682e4507a86245a50732522b442c09eebf02a8ae3002218b72ec8233",
+      "npm/bridge/cli.cjs": "97c5caa02e17a8da5431ea0e27039c8d4fc48a6175ec6dd8503eb42dd151f46c",
       "npm/bridge/mcp-server.cjs": "cfa1629abe8a5a3e65f9994d061429451dd5136afc41b95c7e3502fc24166f38",
       "npm/bridge/runtime-cli.cjs": "617f13e87c2f0a19dc85e667f2b9988a78f267984dc5756299135cf462807add",
       "npm/bridge/team-bridge.cjs": "a6b8e9779069d84df2d044fc3295e468906b9e917ac4be55c8cdab0e0397f28e",
@@ -115,7 +115,7 @@
       "npm/dist/cli/launch.js": "3fe46fecb682fc4b30009e4d16b557c451543b1dc531bb76d51eb519e25e3d33",
       "npm/dist/hud/mission-board.js": "6437701d8f737c4d8aeb992868c92b606bf3b129040b71ebfa5f7ea1880f71a8",
       "npm/dist/lib/worktree-paths.js": "ea6fa6eff98486d1d6bab2e1e6a144d625060d5baba778a53adb6e74d40862fe",
-      "npm/dist/team/codex-queue.js": "7e17987402e7ea447e320cc2117cdb7f650d218cf87626743a6ecc0c3ebcaa39",
+      "npm/dist/team/codex-queue.js": "d156657b3c34760ad2697d6860f718804e634fe142a5f9faf296809e6c42492e",
       "npm/dist/team/model-contract.js": "af780f6bceeec0c281f65335350590868db8aaa936ebabe4f11317e88f5eacbc",
       "npm/dist/team/state-paths.js": "43beb94d9f22c7cb9399fe973fe8207627abcf732c683b638e1a78dffe4f0e43",
       "npm/dist/team/tmux-session.js": "403ec08c245ba3b816c4965ebcab88460d6ea5236d3f557eb726b473074c7acd",
@@ -123,7 +123,7 @@
       "npm/dist/team/worker-bootstrap.js": "17e4f2d77dcd7608789c0130111c5f20bf18edae718c4401ab40906a16cb3ae3",
       "npm/dist/utils/config-dir.js": "8733a708c33f0094cc7eeba2715bf5bba395f50b2d0eabd2d0a2218103128f60",
       "npm/dist/utils/encode-project-path.js": "64f98faf7c006ba6b00d38b8622c2fac371793ae6b6bd70a67f40c5fabc219a2",
-      "plugin/bridge/cli.cjs": "e5986e2a682e4507a86245a50732522b442c09eebf02a8ae3002218b72ec8233",
+      "plugin/bridge/cli.cjs": "97c5caa02e17a8da5431ea0e27039c8d4fc48a6175ec6dd8503eb42dd151f46c",
       "plugin/bridge/mcp-server.cjs": "cfa1629abe8a5a3e65f9994d061429451dd5136afc41b95c7e3502fc24166f38",
       "plugin/bridge/runtime-cli.cjs": "617f13e87c2f0a19dc85e667f2b9988a78f267984dc5756299135cf462807add",
       "plugin/bridge/team-bridge.cjs": "a6b8e9779069d84df2d044fc3295e468906b9e917ac4be55c8cdab0e0397f28e",
@@ -134,7 +134,7 @@
       "plugin/dist/cli/launch.js": "3fe46fecb682fc4b30009e4d16b557c451543b1dc531bb76d51eb519e25e3d33",
       "plugin/dist/hud/mission-board.js": "6437701d8f737c4d8aeb992868c92b606bf3b129040b71ebfa5f7ea1880f71a8",
       "plugin/dist/lib/worktree-paths.js": "ea6fa6eff98486d1d6bab2e1e6a144d625060d5baba778a53adb6e74d40862fe",
-      "plugin/dist/team/codex-queue.js": "7e17987402e7ea447e320cc2117cdb7f650d218cf87626743a6ecc0c3ebcaa39",
+      "plugin/dist/team/codex-queue.js": "d156657b3c34760ad2697d6860f718804e634fe142a5f9faf296809e6c42492e",
       "plugin/dist/team/model-contract.js": "af780f6bceeec0c281f65335350590868db8aaa936ebabe4f11317e88f5eacbc",
       "plugin/dist/team/state-paths.js": "43beb94d9f22c7cb9399fe973fe8207627abcf732c683b638e1a78dffe4f0e43",
       "plugin/dist/team/tmux-session.js": "403ec08c245ba3b816c4965ebcab88460d6ea5236d3f557eb726b473074c7acd",

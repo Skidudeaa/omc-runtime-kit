@@ -20,7 +20,7 @@
   "defaults": {
     "effort": "high",
     "lead": "claude-fable-5-1[1m]",
-    "worker": "gpt-6.2-astra"
+    "worker": "gpt-6.3-astra"
   },
   "knownIssues": [
     "Native single-worker Linux task and leader integration passed; full two-worker Mac certification remains pending.",

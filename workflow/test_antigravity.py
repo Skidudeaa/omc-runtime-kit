@@ -49,7 +49,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_defaults_explicit_cross_provider_selection_and_legacy_push(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(build_worker.selected({}, {}), ("codex", "gpt-6.2-astra", "high"))
+            self.assertEqual(build_worker.selected({}, {}), ("codex", "gpt-6.3-astra", "xhigh"))
             old = {"model": "gpt-6-astra", "effort": "xhigh"}
             self.assertEqual(build_worker.selected({"model": "argon"}, old), ("antigravity", antigravity.MODEL, "high"))
             google = {"provider": "antigravity", "model": antigravity.MODEL, "effort": "high"}
@@ -119,7 +119,11 @@ class RunnerTests(unittest.TestCase):
         self.fake.write_text("#!" + sys.executable + "\n" + '''import json, os, pathlib, subprocess, sys, time
 assert 'GEMINI_API_KEY' not in os.environ
 assert 'GOOGLE_GEMINI_BASE_URL' not in os.environ
-if sys.argv[1:] == ['models']:
+if sys.argv[-1] == 'models':
+    if len(sys.argv) > 2:
+        assert sys.argv[1] == '--settings' and json.loads(sys.argv[2])['useG1Credits'] is False
+    elif (pathlib.Path.home()/'.gemini/antigravity-cli/settings.json').exists():
+        assert not json.loads((pathlib.Path.home()/'.gemini/antigravity-cli/settings.json').read_text()).get('useG1Credits')
     print('gemini-4-argon   Gemini 4 Argon')
     print('gemini-4-neon-xhigh   Gemini 4 Neon (XHigh)')
     raise SystemExit(0)
@@ -167,6 +171,9 @@ else:
         self.fail("Supervisor did not complete")
 
     def test_neon_fixture_edit_uses_exact_subscription_slug_and_effort(self):
+        settings = self.root / ".gemini/antigravity-cli/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"useG1Credits":true}')
         job = self.launch(model="gemini-4-neon-xhigh", effort="xhigh")
         result = self.wait(job)
         self.assertTrue(result["ok"], result)
@@ -176,6 +183,7 @@ else:
         self.assertEqual(argv[argv.index("--effort") + 1], "xhigh")
         self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-xhigh")
         self.assertIs(json.loads(argv[argv.index("--settings") + 1])["useG1Credits"], False)
+        self.assertEqual(settings.read_text(), '{"useG1Credits":true}')
 
     def test_real_child_edits_and_receipts_then_idempotent_replay(self):
         job = self.launch()
@@ -239,6 +247,9 @@ else:
             before = path.read_bytes()
             with self.assertRaises(ValueError):
                 self.launch()
+            if "modelProvider" in config:
+                with self.assertRaises(ValueError):
+                    self.launch(model="gemini-4-neon-xhigh", effort="xhigh")
             self.assertEqual(before, path.read_bytes())
         path.write_text('{}')
         with self.assertRaisesRegex(ValueError, "absent"):

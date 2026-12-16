@@ -42,9 +42,11 @@ omc build retire --input '{"id": "<id>", "older_than_seconds": 0}'
 omc build restore --input '{"id": "<id>"}'                # worktree back on its branch, same source
 ```
 
-- Every `build start` launches the sweep detached; no timer is installed.
+- Every `build start` launches a detached sweep. `python3 tools/install_retirement.py` also schedules `omc build retire` through the installed launcher every six hours. On the Mac the LaunchAgent runs at login and at intervals while logged in. The droplet uses a persistent systemd timer. Both honor the same locks, three-day grace period and evidence checks. The most recent sweep replaces `retire-last.json`. Inspect it for holds and errors.
+- Direct builds check free space at admission and every five seconds while running. Below the greater of 2 GiB or 5% of the build volume, OMC refuses new work there or stops the current writer with `disk_space_limit`. The worktree stays available for recovery. This is a sampled limit. A burst can cross the reserve between checks.
+- A changed branch, unexpected worktree location or unresolved evidence holds the job. Markdown headings and query parameters stay on the saved link. OMC captures literal template static assets and CSS dependencies, and records unrendered template variables as source references. These bundles preserve evidence without guaranteeing a runnable server application.
 - Retired only when every launched attempt records `done` and `writers_stopped`, the job and runner locks are free, and nothing under the job changed for `RETIRE_AFTER_SECONDS`. Never-launched jobs without a launch error are held.
-- Before removal the Git-visible source (edits and untracked, non-ignored files) is captured to `refs/omc-build/<id>/snapshots/retire-*` and `evidence/retire-*/source.patch`, recorded in `retired.json`. Ignored files and `.omc`/`.abide` state are dropped.
+- Before removal the Git-visible source (edits and untracked, non-ignored files) is captured to `refs/omc-build/<id>/snapshots/retire-*` and `evidence/retire-*/source.patch`, recorded in `retired.json`. Cited files are captured with their declared local assets before removal. Missing or unverifiable citations hold that job. Other ignored files and runtime state are dropped.
 - Untracked files a project forgot to ignore are captured into the owner's object store, so ignore build caches in the project.
 - `push`, `diff`, `integrate`, `observe` and rival capture refuse a retired job and name `restore`. Status reports `delivery: retired`.
 

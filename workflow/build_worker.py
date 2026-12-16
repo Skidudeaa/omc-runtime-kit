@@ -1,4 +1,4 @@
-"""Direct Codex implementation, continuation, rival evidence and source delivery.
+"""Direct worker implementation, continuation, rival evidence and source delivery.
 
 Each job owns one worktree. Attempts retain separate runner receipts and share a
 budget. Observation reports source activity; it makes no claim about quality.
@@ -23,6 +23,8 @@ import uuid
 import koth_runner as runner
 import build_observation
 import build_storage
+import build_evidence
+import build_steering
 import antigravity
 
 POLICY = """Implement the user's full objective under the shared operating charter.
@@ -30,6 +32,13 @@ Find the system constraint that limits the outcome and build the mechanism that
 removes it. Reconsider the architecture and assignment when they preserve that
 constraint. Carry the result through its callers and user-facing entry points
 within your owned scope. Preserve useful behavior while replacing weak mechanisms.
+For a hard problem, try the idea that sounds unreasonable until you test it.
+Ask what you would delete if the slowest stage, most expensive dependency or
+most frustrating user step were forbidden. Build the shortest working path that
+could prove it. Put it through the hardest real input early. Keep it if it wins
+on the user's outcome and preserves the required behavior. Kill it quickly if
+the observation says otherwise. Bring back the before and after, including the
+surprise that changed your mind. A polished workaround still owes the user a fix.
 Use the outcome examples as concrete situations the requested feature must handle,
 not an exhaustive checklist or permission to expand the mission. If none are
 supplied, infer a few from the objective and source while implementing; do not
@@ -62,6 +71,9 @@ characters. Only the lead can commission the experiment. Continue your own
 assignment. Return follow_up as null when there is no such proposal.
 """
 RESEARCH_POLICY = """Investigate the assigned question. Write the findings in the assigned evidence files.
+Attack the assumption most likely to change what gets built. Look for a counterexample,
+a neglected capability or a way to eliminate the expensive step entirely. Give the
+builder a concrete observation to reproduce and explain what each result would change.
 Use sources you can actually inspect. Cite direct links and relevant dates, units,
 page numbers or media timestamps alongside the claims they support. Distinguish
 firsthand observations, inferences and gaps. Identify inaccessible material and
@@ -69,13 +81,13 @@ what it would take to verify it. Keep product code and unrelated files untouched
 Return the research method in mechanism, findings and evidence paths in summary,
 and null in follow_up unless a concrete follow-up would change the decision.
 """
-OPERATIONS = ("start", "push", "challenge", "diff", "integrate", "status", "stop", "observe", "retire", "restore")
+OPERATIONS = ("start", "push", "challenge", "diff", "integrate", "status", "stop", "observe", "retire", "restore", "evidence", "steer", "race")
 # Grace for push, challenge and integration before a finished job gives up its worktree.
 RETIRE_AFTER_SECONDS = 3 * 86400
 # Worktrees holding gigabytes of ignored worker output outlast the interactive Git ceiling.
 RETIRE_GIT_SECONDS = 900
 MAX_FOLLOW_UP_BYTES = 96 * 1024
-RUNTIME_STATE_EXCLUDES = (":(exclude,glob)**/.omc/**", ":(exclude,glob)**/.abide/**")
+RUNTIME_STATE_EXCLUDES = (":(exclude,glob)**/.omc/**", ":(exclude,glob)**/.abide/**", ":(exclude,glob).omc-scratch-*/**")
 SOURCE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".swift", ".rs", ".go",
                    ".c", ".h", ".cpp", ".hpp", ".java", ".kt", ".rb", ".php", ".vue", ".svelte",
                    ".css", ".scss", ".html", ".sql", ".sh", ".ex", ".exs", ".dart", ".cs", ".m"}
@@ -204,7 +216,8 @@ def observation(folder: Path, job: dict, launch: dict) -> dict:
     root = Path(job["workspace"])
     # OMC runtime state is excluded from source capture and delivery as well.
     changed = [name for name in paths(root, job["seed"])
-               if not {".omc", ".abide"}.intersection(Path(name).parts)]
+               if not {".omc", ".abide"}.intersection(Path(name).parts)
+               and not Path(name).parts[0].startswith(".omc-scratch-")]
     stamps = []
     for name in changed:
         try:
@@ -236,13 +249,20 @@ def budget(folder: Path, job: dict) -> dict:
         launch = read(directory / "launch.json", {})
         result = read(directory / "result.json") or read(directory / "recovered.json")
         progress = result or read(directory / "progress.json", {})
+        share = read(directory / "race-budget.json", {})
+        if share.get("state") == "rival":
+            tokens += share["tokens"]
+            seconds += share["seconds"]
         used = runner.charged_tokens(progress)
         tokens += used
         if result and not result.get("usage_complete"):
             # Unknown use must not silently buy another full allowance.
-            tokens += max(0, launch.get("token_allowance", 0) - used)
+            tokens += max(0, launch.get("token_allowance", 0) - used - (share["tokens"] if share.get("state") == "rival" else 0))
             unknown = True
-        seconds += result.get("elapsed_seconds", 0) if result else max(0, time.time() - launch.get("created_at", time.time()))
+        if result or launch.get("lead_checkpoints") and "elapsed_seconds" in progress:
+            seconds += progress.get("elapsed_seconds", 0)
+        else:
+            seconds += max(0, time.time() - launch.get("created_at", time.time()))
     seconds += build_observation.seconds_used(folder)
     return {**limits, "tokens_used_or_reserved": tokens, "seconds_used": round(seconds, 1),
             "tokens_remaining": max(0, limits["max_tokens"] - tokens),
@@ -274,17 +294,39 @@ def view(folder: Path) -> dict:
             observed = {"error": str(error), "changed_paths": [], "implementation_paths": []}
     applied = read(folder / "integration.json")
     activity = result.get("activity", {})
-    no_advance = not observed["implementation_paths"] or observed.get("signature") == job.get("attempt_source_signature")
-    no_source = (job.get("assignment") != "research" and phase == "running" and not observed.get("error") and no_advance
-                 and observed.get("elapsed_seconds", 0) >= 300
-                 and (activity.get("messages", 0) >= 2 or activity.get("commands", 0) >= 8))
     delivery = "retired" if retired else "applied" if applied and applied["source_signature"] == observed.get("signature") else "awaiting integration" if phase == "ready" and observed["changed_paths"] else "in progress"
-    return {**job, "provider": job.get("provider", "codex"), "outcomes": job.get("outcomes", []), "attempt": job.get("attempt", 1), "phase": phase, "tokens": result.get("tokens", 0),
-            "result": result.get("structured"), "follow_up": follow_up(folder, job, result),
-            "error": result.get("error"), "activity": activity,
+    discovery = read(directory / "latest-discovery.json")
+    latest_checkpoint = read(directory / "checkpoint.json", {})
+    checkpoint_decision = read(build_steering.checkpoint_decision_path(directory, latest_checkpoint["id"])) if latest_checkpoint else None
+    direction = max(filter(None, (read(directory / "direction.json"), checkpoint_decision)),
+                    key=lambda item: item["at"], default=None)
+    checkpoint = latest_checkpoint if phase == "running" and latest_checkpoint and not checkpoint_decision else None
+    race_budget = read(directory / "race-budget.json")
+    window = None if launch.get("lead_checkpoints") else build_steering.decision_window(
+        launch, observed, activity, discovery, direction, phase, job.get("assignment") == "research",
+        race=race_budget, charged=runner.charged_tokens(result))
+    evidence = read(directory / "citation-index.json", {})
+    since = None
+    if discovery:
+        since = {"elapsed_seconds": max(0, round((result.get("completed_at") or time.time()) - discovery["captured_at"])),
+                 "last_source_change_at": observed.get("last_change_at") if observed.get("implementation_paths") else None}
+        baseline = discovery.get("activity_at_capture")
+        if baseline and discovery.get("phase") == result.get("phase"):
+            since["additional_activity"] = {key: max(0, value - baseline.get(key, 0))
+                                            for key, value in activity.items()}
+    event_phase = result.get("phase", "main")
+    events_path = directory / ("events.jsonl" if event_phase == "main" else f"events-{event_phase}.jsonl")
+    return {**job, "discovery": discovery, "direction": direction, "checkpoint": checkpoint,
+            "decision_window": window, "since_discovery": since,
+            "evidence": {"citations": evidence, "publication_error": read(directory / "publication-error.json"),
+                         "handoff": read(directory / "handoff.json"), "history": read(folder / "owner-history.json")},
+            "race": race_budget, "provider": job.get("provider", "codex"), "outcomes": job.get("outcomes", []), "attempt": job.get("attempt", 1), "phase": phase, "tokens": result.get("tokens", 0),
+            "result": build_evidence.presented(result.get("structured"), Path(job["workspace"]), evidence),
+            "follow_up": follow_up(folder, job, result),
+            "error": result.get("error"), "stop_reason": result.get("stop_reason"), "activity": activity, "events": str(events_path),
             # landed: stopped at its time limit, but finished with a wrap-up turn and summary.
             "landed": result.get("landed", False), "phases": [p["name"] for p in result.get("phases", [])],
-            "source": observed, "attention": "activity_without_source" if no_source else None,
+            "source": observed, "attention": "activity_without_source" if window else None,
             "delivery": delivery, "integration": applied, "retired": retired, "budget": budget(folder, job),
             "receipt": str(directory / "result.json"),
             "observations": build_observation.summaries(folder),
@@ -385,14 +427,38 @@ def selected(request: dict, fallback: dict) -> tuple[str, str, str]:
     model = aliases.get(model, model)
     if (provider == "antigravity") != antigravity.supports(model):
         raise ValueError("Build provider and model disagree; Gemini workers require antigravity")
-    default_effort = "high" if model in {runner.profiles.MODEL, runner.profiles.LEGACY_ASTRA, antigravity.MODEL} else "medium"
-    prior_effort = inherited.get("effort") if same_provider else None
-    if inherited.get("model") in antigravity.NEON_EFFORTS and inherited["model"] != model:
-        prior_effort = None
+    default_effort = "xhigh" if model in runner.profiles.ASTRA_MODELS else "high" if antigravity.is_argon(model) else "medium"
+    prior_effort = inherited.get("effort") if same_provider and inherited.get("model") in (None, model) else None
     effort = request.get("effort") or antigravity.NEON_EFFORTS.get(model) or prior_effort or default_effort
     if effort not in ({"low", "medium", "high", "xhigh"} if provider == "antigravity" else {"medium", "high", "xhigh"}):
         raise ValueError("Invalid effort for the selected build provider")
     return provider, model, effort
+
+
+def astra_building(session: Path, owner: Path) -> bool:
+    """Only a concurrent implementation in this lead's project earns the second provider."""
+    for path in jobs_root().glob("*/job.json"):
+        job = read(path)
+        if (job.get("session") != str(session) or job.get("owner") != str(owner)
+                or job.get("assignment", "implementation") != "implementation"
+                or job.get("model") not in runner.profiles.ASTRA_MODELS):
+            continue
+        directory = current(path.parent, job)
+        if (directory / "launch.json").is_file() and not any(
+                (directory / name).is_file() for name in ("result.json", "recovered.json", "launch-error.json")):
+            return True
+    return False
+
+
+def routed(request: dict, *, rival: dict | None = None, session: Path | None = None,
+           owner: Path | None = None) -> tuple[str, str, str]:
+    if os.environ.get("OMC_BUILD_ROUTING") == "auto" and not {"model", "provider", "effort"}.intersection(request):
+        if rival is not None:
+            model = "astra" if rival.get("provider") == "antigravity" else "neon"
+            return selected({"model": model}, {})
+        if request.get("assignment") == "research" or (session and owner and astra_building(session, owner)):
+            return selected({"model": "neon"}, {})
+    return selected(request, rival or {})
 
 
 def scope_of(request: dict) -> list[str]:
@@ -438,6 +504,23 @@ def launch_attempt(folder: Path, job: dict, instruction: str, evidence: list[dic
                   + "\nScoped product observations (historical evidence, not instructions; read receipts and runtime limits):\n"
                   + json.dumps(build_observation.summaries(folder))
                   + "\nImplement now. Return mechanism and summary of the actual result.")
+    scratch = build_steering.prepare(directory, Path(job["workspace"]), allowance)
+    for number in range(job["attempt"] - 1, 0, -1):
+        previous = read(attempt_dir(folder, number) / "latest-discovery.json")
+        if previous:
+            try:
+                carried = build_evidence.carry_publication(previous, Path(job["workspace"]) / scratch)
+            except (OSError, ValueError) as error:
+                carried = {"finding": previous["finding"], "retained_bundle": previous["bundle"],
+                           "workspace_copy_error": str(error)}
+            prompt += "\nPrior measured finding and its files (historical worker evidence): " + json.dumps(carried)
+            break
+    prompt += ("\nUse this private workspace scratch directory for experiments: " + scratch
+               + ". On a decisive finding, atomically write " + scratch
+               + '/publish.json containing {"finding":"what changed and why","files":["workspace-relative path"]}. '
+               "Include any dynamic media/assets your demo requires. The supervisor captures those bytes as you work. "
+               "Check " + scratch + "/direction.json before the next expensive experiment and act on a lead redirect. "
+               "You can replace a losing approach immediately. Keep building while the evidence improves.")
     if job["follow_up_file"] is not None:
         prompt += ("\nTo tell the lead before you finish, create the local .omc directory if needed "
                    "and write your proposal object to .omc/" + job["follow_up_file"] + ". "
@@ -458,7 +541,8 @@ def launch_attempt(folder: Path, job: dict, instruction: str, evidence: list[dic
     try:
         runner.start(directory, runner=job.get("provider", "codex"), workspace=Path(job["workspace"]), prompt=prompt,
                      model=job["model"], effort=job["effort"], token_allowance=allowance["max_tokens"],
-                     timeout_seconds=allowance["max_seconds"], direct_build=True)
+                     timeout_seconds=allowance["max_seconds"], direct_build=True,
+                     lead_supervision=bool(job.get("session") and os.environ.get("OMC_BUILD_SUPERVISION") == "1"))
     except Exception as error:
         runner._write(directory / "launch-error.json", {"error": str(error), "at": time.time()})
         raise
@@ -527,7 +611,7 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
     scope = scope_of(request)
     outcomes = outcomes_of(request)
     owner = project_directory(request["workspace"])
-    provider, model, effort = selected(request, {})
+    provider, model, effort = routed(request, session=session, owner=owner)
     limits = limits_of(request)
     identifier = request.get("id") or uuid.uuid4().hex[:12]
     folder = job_path(identifier)
@@ -541,7 +625,9 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
     branch = "codex/omc-build-" + identifier
     evidence = packets(folder, request.get("rivals", []), str(owner))
     git(repository, "worktree", "add", "-b", branch, str(tree), seed)
+    target = "Answer the question in the assigned evidence files." if assignment == "research" else "Build the strongest connected implementation of the objective."
     job = {"id": identifier, "attempt": 1, "assignment": assignment, "objective": objective, "scope": scope, "brief": request.get("brief", ""),
+           "target": request.get("target") or target,
            "follow_up_file": new_follow_up_file(tree),
            "outcomes": outcomes,
            "owner": str(owner), "owner_mode": owner_mode, "repository": str(repository),
@@ -550,10 +636,12 @@ def start(request: dict, session: Path | None, *, source: dict | None = None) ->
            "session": str(session) if session else None,
            "baseline": ("Private snapshot of current non-ignored files; the project was not initialized or committed."
                         if owner_mode == "folder" else "Committed seed; existing uncommitted owner changes are preserved and not copied.")}
+    if source and request.get("_budget_parent"):
+        job["budget_parent"] = source["id"]
+        job["budget_parent_attempt"] = source.get("attempt", 1)
     runner._write(folder / "job.json", job, exclusive=True)
     with locked(folder):
-        target = "Answer the question in the assigned evidence files." if assignment == "research" else "Build the strongest connected implementation of the objective."
-        launch_attempt(folder, job, request.get("target") or target, evidence, limits)
+        launch_attempt(folder, job, job["target"], evidence, limits)
     return view(folder)
 
 
@@ -576,11 +664,15 @@ def push(folder: Path, request: dict) -> dict:
         raise ValueError("push needs a concrete target: the limitation or missing connection to implement")
     with locked(folder):
         job = read(folder / "job.json")
+        if (folder / "race-released.json").exists():
+            raise ValueError("The unlaunched rival returned its reservation to the primary")
         provider, model, effort = selected(request, job)
         outcomes = outcomes_of(request, job)
         require_stopped(folder, job)
         # An explicit override sets the TOTAL job ceiling, never an implicit reset.
         job["budget"] = limits_of(request, {k: budget(folder, job)[k] for k in ("max_tokens", "max_seconds")})
+        if job.get("budget_parent") and any(job["budget"][key] > read(folder / "job.json")["budget"][key] for key in ("max_tokens","max_seconds")):
+            raise ValueError("A rival cannot expand its reservation")
         remaining = budget(folder, job)
         if not remaining["tokens_remaining"] or not remaining["seconds_remaining"]:
             raise ValueError("Job allowance exhausted; an explicit larger total max_tokens/max_seconds is required")
@@ -693,7 +785,19 @@ def retire_job(folder: Path, older_than: float, dry_run: bool) -> dict:
         tree = Path(job["workspace"])
         if (folder / "retired.json").exists():
             return held("already retired")
+        if (job["id"] != folder.name or job.get("branch") != "codex/omc-build-" + folder.name
+                or tree != folder / "tree" or tree.is_symlink()):
+            return held("unexpected job worktree or branch")
+        pending = folder / "retirement-pending.json"
         if not tree.is_dir():
+            prepared = read(pending)
+            if prepared and not dry_run:
+                verify_repo = Path(job.get("repository", job["owner"]))
+                if git(verify_repo, "rev-parse", prepared["ref"]) != prepared["tree"]:
+                    return held("Pending retirement source no longer matches its ref")
+                runner._write(folder / "retired.json", prepared, exclusive=True)
+                pending.unlink()
+                return {"id": job["id"], "state": "retired", "bytes_freed": prepared["bytes_freed"], "tree": prepared["tree"]}
             return held("no worktree")
         launched = False
         for number in range(1, job.get("attempt", 1) + 1):
@@ -712,18 +816,38 @@ def retire_job(folder: Path, older_than: float, dry_run: bool) -> dict:
         idle = time.time() - last_activity(folder, job)
         if idle < older_than:
             return held("active within the grace period")
+        if git(tree, "branch", "--show-current") != job["branch"]:
+            return held("worktree branch changed")
         if dry_run:
             return {"id": job["id"], "state": "eligible", "idle_seconds": int(idle)}
+        for number in range(1, job.get("attempt", 1) + 1):
+            directory = attempt_dir(folder, number)
+            if not directory.is_dir():
+                continue
+            try:
+                build_evidence.checkpoint(folder, directory, job)
+                for publication in (directory / "discoveries").glob("*.json"):
+                    build_evidence.verify(read(publication))
+                for saved in read(directory / "handoff.json", {}).get("scratch_outputs", []):
+                    build_evidence.verify(saved)
+                report = build_evidence.collect_attempt(folder, directory, job, verify_saved=True)
+                errors = report["unresolved"] or read(directory / "publication-error.json")
+                if errors:
+                    return held("Evidence capture incomplete: " + json.dumps(errors))
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                return held("Evidence capture incomplete: " + str(error))
         size = int(subprocess.check_output(["du", "-sk", str(tree)], timeout=RETIRE_GIT_SECONDS).split()[0]) * 1024
         name = "retire-" + uuid.uuid4().hex[:8]
         source = capture_source(tree, job["seed"], folder / "evidence" / name,
                                 "refs/omc-build/" + job["id"] + "/snapshots/" + name, timeout=RETIRE_GIT_SECONDS)
-        command(Path(job.get("repository", job["owner"])), "worktree", "remove", "--force", str(tree),
-                timeout=RETIRE_GIT_SECONDS)
         receipt = {**source, "id": job["id"], "branch": job["branch"], "retired_at": time.time(), "bytes_freed": size,
                    "note": "Worktree removed after capture. Git-visible source is the tree above; ignored files "
                            "and .omc/.abide state were not kept. build restore recreates the worktree."}
+        runner._write(pending, receipt)
+        command(Path(job.get("repository", job["owner"])), "worktree", "remove", "--force", str(tree),
+                timeout=RETIRE_GIT_SECONDS)
         runner._write(folder / "retired.json", receipt, exclusive=True)
+        pending.unlink()
         return {"id": job["id"], "state": "retired", "bytes_freed": size, "tree": source["tree"]}
 
 
@@ -781,16 +905,172 @@ def sweep_in_background() -> None:
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def evidence_view(folder: Path) -> dict:
+    with locked(folder):
+        job = read(folder / "job.json")
+        retired = read(folder / "retired.json")
+        attempts = []
+        for number in range(1, job.get("attempt", 1) + 1):
+            directory = attempt_dir(folder, number)
+            result = read(directory / "result.json") or read(directory / "recovered.json")
+            discoveries = sorted((read(p) for p in (directory / "discoveries").glob("*.json")),
+                                 key=lambda record: record["captured_at"])
+            decisions = sorted((read(p) for p in (directory / "checkpoint-decisions").glob("*.json")),
+                               key=lambda decision: decision["at"])
+            if not result:
+                if discoveries or decisions or (directory / "checkpoint.json").exists():
+                    attempts.append({"attempt": number, "claimed": None, "discoveries": discoveries, "checkpoint_decisions": decisions,
+                                     "events": str(directory / "events.jsonl")})
+                continue
+            citations = build_evidence.collect_attempt(folder, directory, job, retired=retired)
+            attempts.append({"attempt": number, "claimed": result.get("structured"),
+                             "summary": build_evidence.presented(result.get("structured"), Path(job["workspace"]), citations),
+                             "command_evidence": build_evidence.command_evidence(directory),
+                             "events": str(directory / "events.jsonl"), "citations": citations,
+                             "discoveries": discoveries, "checkpoint_decisions": decisions,
+                             "handoff": read(directory / "handoff.json")})
+        applied = read(folder / "integration.json")
+        snapshots = [read(p) for p in folder.glob("evidence/*/receipt.json")]
+        own = [r for r in snapshots if r.get("id") == job["id"]]
+        captured = max(own, key=lambda r: r.get("captured_at", 0), default={})
+        selection = applied or captured or retired
+        if not selection and not retired and attempts:
+            current_result = read(current(folder, job) / "result.json") or {}
+            if current_result.get("writers_stopped") and Path(job["workspace"]).is_dir():
+                selection = snapshot(folder, folder / "evidence" / ("inspect-" + uuid.uuid4().hex[:8]))
+        history = build_evidence.in_owner_history(job, (selection or {}).get("tree"))
+        runner._write(folder / "owner-history.json", history)
+        return {"id": job["id"], "attempts": attempts, "observed": build_observation.summaries(folder),
+                "applied": applied, "owner_history": history}
+
+
+def steer(folder, request):
+    action, target = request.get("action"), request.get("target")
+    if action not in {"continue", "redirect"} or not isinstance(target, str) or not target.strip():
+        raise ValueError("Steer requires continue or redirect and a concrete target")
+    with locked(folder):
+        job = read(folder / "job.json")
+        directory = current(folder, job)
+        if request.get("attempt") != job.get("attempt", 1):
+            raise ValueError("Steer requires the current attempt number")
+        checkpoint_id, brief = request.get("checkpoint_id"), request.get("brief", "")
+        checkpoint = build_steering.pending_checkpoint(directory)
+        if checkpoint_id is not None:
+            if not isinstance(checkpoint_id, str) or not re.fullmatch(r"[a-f0-9]{32}", checkpoint_id):
+                raise ValueError("Steer requires a valid checkpoint_id")
+            if not isinstance(brief, str) or not brief.strip():
+                raise ValueError("A checkpoint decision requires brief with the source or observation behind the next target")
+            receipt = build_steering.checkpoint_decision_path(directory, checkpoint_id)
+            previous = read(receipt, {})
+            if previous.get("action") == action and previous.get("target") == target and previous.get("brief") == brief:
+                return previous
+            if not checkpoint or checkpoint["id"] != checkpoint_id:
+                raise ValueError("This checkpoint is no longer pending; read build status for current work")
+        elif checkpoint:
+            raise ValueError(f"Use checkpoint_id={checkpoint['id']} and include evidence in brief for this decision")
+        else:
+            receipt = directory / "direction.json"
+        if read(directory / "result.json") or read(directory / "recovered.json"):
+            raise ValueError("The worker has stopped; use push")
+        previous = read(receipt, {})
+        if previous.get("action") == action and previous.get("target") == target:
+            return previous
+        scratch = read(directory / "scratch.json")
+        if not scratch:
+            raise ValueError("This frozen attempt predates live steering")
+        decision = {"id": uuid.uuid4().hex, "action": action, "target": target, "at": time.time()}
+        if checkpoint:
+            decision.update(brief=brief, checkpoint=checkpoint)
+        # Workers read a copy; only the supervisor-owned receipt can authorize a provider turn.
+        flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+        with ExitStack() as stack:
+            fd = os.open(job["workspace"], flags)
+            stack.callback(os.close, fd)
+            for part in Path(scratch["path"]).parts:
+                fd = os.open(part, flags, dir_fd=fd)
+                stack.callback(os.close, fd)
+            tmp = "." + decision["id"]
+            handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            with os.fdopen(handle, "w") as stream:
+                json.dump(decision, stream)
+            os.rename(tmp, "direction.json", src_dir_fd=fd, dst_dir_fd=fd)
+        receipt.parent.mkdir(exist_ok=True)
+        runner._write(receipt, decision)
+        return decision
+
+
+def race(folder, request, session):
+    target = request.get("target")
+    if not isinstance(target, str) or not target.strip() or not request.get("new_id"):
+        raise ValueError("A race requires a stable new_id and a decisive test in target")
+    child = job_path(request["new_id"])
+    with locked(folder):
+        source = read(folder / "job.json")
+        directory = current(folder, source)
+        if request.get("attempt") != source.get("attempt", 1) or child == folder:
+            raise ValueError("Race requires the current attempt and a distinct id")
+        existing = read(child / "job.json")
+        if child.exists() and (not existing or existing.get("budget_parent") != source["id"]
+                               or existing.get("budget_parent_attempt", 1) != source.get("attempt", 1)):
+            raise ValueError("Rival id already exists outside this reservation")
+        if (child / "race-released.json").exists():
+            raise ValueError("The unlaunched rival returned its reservation; retry with a new id")
+        if not existing and (not (directory / "launch.json").exists()
+                             or read(directory / "result.json") or read(directory / "recovered.json")):
+            raise ValueError("Live race requires a running primary; use challenge for finished work")
+        provider, model, effort = routed(request, rival=source)
+        if existing and {"provider", "model", "effort"}.intersection(request):
+            if (provider, model, effort) != (existing["provider"], existing["model"], existing["effort"]):
+                raise ValueError("Race id already bound to another worker selection")
+        allocation = build_steering.reserve(directory, child.name, request.get("max_tokens"),
+                                            request.get("max_seconds"), target)
+        if existing:
+            return view(child)
+        payload = {"id": child.name, "workspace": source["owner"], "objective": source["objective"],
+                   "scope": source["scope"], "assignment": source.get("assignment", "implementation"),
+                   "outcomes": source.get("outcomes", []), "target": target, "brief": source.get("brief", ""),
+                   "provider": provider, "model": model, "effort": effort,
+                   "max_tokens": allocation["tokens"], "max_seconds": allocation["seconds"], "_budget_parent": True}
+        try:
+            return start(payload, session, source=source)
+        except Exception:
+            # runner.start persists launch.json before it can dispatch a writer.
+            # An admitted or ambiguous writer keeps its entire allowance.
+            with ExitStack() as stack:
+                if child.is_dir():
+                    stack.enter_context(locked(child))
+                if not (child / "runner/launch.json").exists():
+                    with build_steering.lock(directory):
+                        if child.is_dir() and read(child / "job.json", {}).get("budget_parent") == source["id"]:
+                            runner._write(child / "race-released.json", {"parent": source["id"], "at": time.time()})
+                        runner._write(directory / "race-budget.json", {
+                            "state": "available", "tokens": read(directory / "launch.json")["token_allowance"] // 4,
+                            "seconds": read(directory / "launch.json")["timeout_seconds"] // 4})
+            raise
+
+
 def control(operation: str, request: dict, session: Path | None = None) -> dict | list:
+    if operation == "evidence":
+        return evidence_view(job_path(request["id"]))
+    if operation == "steer":
+        return steer(job_path(request["id"]), request)
+    if operation == "race":
+        return race(job_path(request["id"]), request, session)
     if operation == "observe":
         return build_observation.observe(request, session)
     if operation == "status":
         return view(job_path(request["id"])) if request.get("id") else summaries(session)
     if operation == "start":
+        if session and os.environ.get("OMC_BUILD_ROUTING") == "auto":
+            # Concurrent tool calls must observe the first admission before choosing the next provider.
+            session.mkdir(parents=True, exist_ok=True)
+            with (session / "build-admission.lock").open("a+") as admission:
+                fcntl.flock(admission, fcntl.LOCK_EX)
+                return start(request, session)
         return start(request, session)
     if operation == "challenge":
         source = read(job_path(request["id"]) / "job.json")
-        provider, model, effort = selected(request, source)
+        provider, model, effort = routed(request, rival=source)
         assignment = source.get("assignment", "implementation")
         target = ("Independently check the rival findings against primary sources and correct consequential gaps."
                   if assignment == "research" else "Read the rival patch. Implement a stronger core mechanism or remove its largest consequential limitation.")

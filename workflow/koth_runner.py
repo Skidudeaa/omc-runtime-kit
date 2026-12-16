@@ -27,6 +27,9 @@ import threading
 from typing import Any
 import uuid
 import antigravity
+import build_steering
+import build_evidence
+import build_storage
 
 try:
     import worker_profiles as profiles
@@ -243,7 +246,7 @@ def _workspace(path: Path) -> Path:
 
 
 def _codex_argv(real: str, workspace: Path, job: Path, model: str, read_only: bool,
-                effort: str = "medium") -> list[str]:
+                effort: str = "xhigh") -> list[str]:
     if not model or not re.fullmatch(r"[A-Za-z0-9_.:/-]+", model):
         raise ValueError("Invalid Codex model")
     if effort not in {"medium", "high", "xhigh"}:
@@ -314,7 +317,7 @@ def _claude_argv(real: str, job: Path) -> list[str]:
 
 def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str,
            token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool, effort: str,
-           direct_build: bool = False) -> dict:
+           direct_build: bool = False, lead_supervision: bool = False) -> dict:
     if type(token_allowance) is not int or token_allowance <= 0 or type(timeout_seconds) is not int or timeout_seconds <= 0:
         raise ValueError("Runner token allowance and timeout must be positive integers")
     if effort not in ({"low", "medium", "high", "xhigh"} if runner == "antigravity" else {"medium", "high", "xhigh"}):
@@ -326,6 +329,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     from doctrine import compose
     prompt = compose(prompt)
     workspace = _workspace(workspace)
+    if direct_build and build_storage.low_space(workspace):
+        raise ValueError("Build storage has insufficient free space. Run omc build retire before resuming.")
     job = job_dir.expanduser().resolve()
     if job == workspace or job.is_relative_to(workspace):
         raise ValueError("Runner receipts must be outside the writable challenger worktree")
@@ -333,9 +338,11 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     expected = {"runner": runner, "model": model, "effort": effort, "workspace": str(workspace),
                 "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(), "token_allowance": token_allowance,
                 "timeout_seconds": timeout_seconds, "read_only": read_only, "referee": referee}
+    supervised = direct_build and lead_supervision and runner == "codex" and model in profiles.ASTRA_MODELS
     if (job / "launch.json").exists():
         previous = _read(job / "launch.json")
         if (previous.get("direct_build", False) != direct_build
+                or bool(previous.get("lead_checkpoints")) != supervised
                 or any(previous.get(key, "high" if key == "effort" else None) != value for key, value in expected.items())):
             raise ValueError("Cannot reuse a runner job with different launch inputs")
         if (job / "result.json").exists():
@@ -386,6 +393,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
               "token_allowance": token_allowance, "timeout_seconds": timeout_seconds,
               "read_only": read_only, "referee": referee, "direct_build": direct_build, "created_at": time.time(),
               "resilience": _resilience(runner, referee, timeout_seconds)}
+    if supervised:
+        launch["lead_checkpoints"] = build_steering.LEAD_CHECKPOINT_POLICY
     _write(job / "launch.json", launch, exclusive=True)
     return _dispatch(job, launch, env)
 
@@ -411,13 +420,13 @@ def _start(job_dir: Path, **kwargs) -> dict:
 
 
 def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = profiles.MODEL,
-          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "medium",
-          direct_build: bool = False) -> dict:
+          token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "xhigh",
+          direct_build: bool = False, lead_supervision: bool = False) -> dict:
     if runner not in {"codex", "antigravity"}:
         raise ValueError("Build runner must be codex or antigravity")
     return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,
                   token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False,
-                  effort=effort, direct_build=direct_build)
+                  effort=effort, direct_build=direct_build, lead_supervision=lead_supervision)
 
 
 def start_referee(job_dir: Path, *, workspace: Path, prompt: str, timeout_seconds: int,
@@ -678,6 +687,14 @@ def _retry_prompt(failure: str) -> str:
             "allowance still apply. Return your mechanism and summary when done.")
 
 
+def _direction_prompt(decision):
+    if not decision.get("brief"):
+        return decision["target"]
+    return ("Continue the original assignment in this worktree and keep its objective and scope.\n"
+            f"Lead decision ({decision['action']}): {decision['target']}\n"
+            f"Evidence for this decision: {decision['brief']}")
+
+
 def _transient(events: "Events", exit_code: int | None, reason: str | None) -> str | None:
     """Return the failure text when one retry can plausibly succeed, else None.
 
@@ -713,18 +730,21 @@ def _merge_usage(phases: list[dict]) -> dict:
 
 
 def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], stdin: Path, events: "Events",
-           begun: float, prior: dict, resumed: bool, soft_deadline: float | None, cancelled) -> tuple:
+           begun: float, prior: dict, resumed: bool, soft_deadline: float | None, checkpoints, cancelled) -> tuple:
     """Run one provider turn to its end; return (exit_code, reason, safe).
 
     reason is a stop the runner imposed (cancelled, model_mismatch,
-    wall_clock_limit, token_limit) or "landing_due" when soft_deadline passed with
-    a resumable thread. The first turn writes provider.json, so a restarted
+    wall_clock_limit, token_limit), "checkpoint_due" for a missing lead decision,
+    or "landing_due" at the soft deadline. The first turn writes provider.json, so a restarted
     supervisor never launches again; later turns leave provider-<name>.json.
     """
     suffix = "" if name == "main" else "-" + name
     reason, safe, exit_code = None, True, None
     if launch["runner"] == "antigravity":
-        antigravity.check_settings(Path.home())
+        antigravity.check_settings(Path.home(), launch["model"])
+        overrides = antigravity.session_settings(launch["model"])
+        if overrides and (argv[1:3] != overrides or argv.count("--settings") != 1):
+            raise ValueError("Missing Neon subscription-only settings on provider launch")
     with stdin.open("rb") as incoming:
         child = subprocess.Popen(argv, cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
                                  stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
@@ -742,20 +762,57 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
         return tokens if resumed and events.usage_observed else prior["tokens"] + tokens
 
     try:
-        last_snapshot = 0.0
+        last_snapshot = last_capture = 0.0
+        next_space_check = 0.0
+        controlled = (job / "scratch.json").is_file() and launch.get("direct_build")
+        folder = job.parents[2] if job.parent.parent.name == "attempts" else job.parent
+        build = build_steering.read(folder / "job.json", {}) if controlled else {}
         while True:
-            if cancelled():
-                reason = "cancelled"
-            elif issue := events.model_issue(launch["model"]):
-                reason = issue
-            elif time.monotonic() - begun >= launch["timeout_seconds"]:
-                reason = "wall_clock_limit"
-            elif charged_now() >= launch["token_allowance"]:
-                reason = "token_limit"
-            elif soft_deadline is not None and time.monotonic() >= soft_deadline and events.thread_id:
-                reason = "landing_due"
-            if reason:
-                safe = _stop_members(mine["group"], exclude=mine["pid"])
+            now = time.monotonic()
+            elapsed = now - begun
+            usage = charged_now()
+            tokens, seconds = launch["token_allowance"], launch["timeout_seconds"]
+            direction = {}
+            checkpoint_overdue = False
+            phase_deadline = soft_deadline
+            if controlled and not reason:
+                tokens, seconds = build_steering.limits(job, launch, elapsed, usage)
+                if soft_deadline and build_steering.read(job / "race-budget.json", {}).get("state") == "rival":
+                    reserve = _resilience(launch["runner"], False, seconds)["landing_reserve_seconds"]
+                    phase_deadline = begun + seconds - reserve if reserve else None
+                if now - last_capture >= 2:
+                    build_evidence.checkpoint(folder, job, build)
+                    last_capture = now
+                direction = build_steering.read(job / "direction.json", {})
+                if name != "landing" and child.poll() is None:
+                    remaining = min(seconds - elapsed, phase_deadline - now) if phase_deadline else seconds - elapsed
+                    checkpoint_overdue = checkpoints.overdue(elapsed, remaining)
+                    if checkpoints.direction.get("at", 0) > direction.get("at", 0):
+                        direction = checkpoints.direction
+            if not reason:
+                if cancelled():
+                    reason = "cancelled"
+                elif controlled and now >= next_space_check and build_storage.low_space(job):
+                    reason = "disk_space_limit"
+                elif issue := events.model_issue(launch["model"]):
+                    reason = issue
+                elif elapsed >= seconds:
+                    reason = "wall_clock_limit"
+                elif usage >= tokens:
+                    reason = "token_limit"
+                elif (direction.get("action") == "redirect" and name != "landing" and events.thread_id
+                      and (launch["runner"] == "codex" or events.usage_observed)
+                      and not (job / ("provider-redirect-" + direction["id"] + ".json")).exists()):
+                    reason = "redirect:" + direction["id"]
+                    _write(job / (reason.replace(":", "-") + ".json"), direction)
+                elif checkpoint_overdue:
+                    reason = "checkpoint_due"
+                elif phase_deadline is not None and time.monotonic() >= phase_deadline and events.thread_id:
+                    reason = "landing_due"
+                if reason:
+                    safe = _stop_members(mine["group"], exclude=mine["pid"])
+                if now >= next_space_check:
+                    next_space_check = now + 5
             for key, _ in selector.select(.1):
                 stream = key.data
                 chunk = os.read(key.fileobj.fileno(), 65536)
@@ -832,6 +889,7 @@ def _supervise_owned(job: Path) -> int:
     signal.signal(signal.SIGINT, request_cancel)
     events = _recover_events(job, launch["runner"])
     phases = [{"name": "main", "events": events, "resumed": False, "exit_code": None, "reason": None}]
+    checkpoints = build_steering.LeadCheckpoints(job, launch.get("lead_checkpoints"))
     begun = time.monotonic()
     reason = None
     safe = True
@@ -860,14 +918,49 @@ def _supervise_owned(job: Path) -> int:
         soft_deadline = begun + launch["timeout_seconds"] - reserve if reserve else None
         exit_code, reason, safe = _phase(job, launch, mine, name="main", argv=launch["argv"], stdin=incoming_path,
                                          events=events, begun=begun, prior=_merge_usage([]), resumed=False,
-                                         soft_deadline=soft_deadline, cancelled=cancelled)
+                                         soft_deadline=soft_deadline, checkpoints=checkpoints, cancelled=cancelled)
         phases[0].update(exit_code=exit_code, reason=reason)
         retried = False
         while safe:
             failure = None
             current = phases[-1]["events"]
             remaining = launch["timeout_seconds"] - (time.monotonic() - begun)
-            if reason == "landing_due":
+            if reason == "checkpoint_due":
+                elapsed = time.monotonic() - begun
+                # Update the parked budget from the drained stream before publishing the hold.
+                _write(job / "progress.json", {**current.snapshot(), **_merge_usage(phases),
+                       "done": False, "ok": False, "job_id": launch["job_id"], "phase": phases[-1]["name"],
+                       "elapsed_seconds": elapsed})
+                decision, waited = checkpoints.wait(elapsed, cancelled)
+                begun += waited
+                if soft_deadline is not None:
+                    soft_deadline += waited
+                if cancelled() or not decision:
+                    reason = "cancelled" if cancelled() else "lead_checkpoint_expired"
+                    break
+                resumed_thread = current.thread_id
+                if not resumed_thread:
+                    reason = "checkpoint_resume_unavailable"
+                    break
+                used = _merge_usage(phases)["tokens"]
+                tokens, seconds = build_steering.limits(job, launch, elapsed, used)
+                if used >= tokens or elapsed >= seconds:
+                    reason = "token_limit" if used >= tokens else "wall_clock_limit"
+                    break
+                name, text = "checkpoint-" + decision["checkpoint"]["id"], _direction_prompt(decision)
+                next_deadline = soft_deadline
+                if decision["action"] == "redirect":
+                    # The resumed turn already carries this direction.
+                    _write(job / ("provider-redirect-" + decision["id"] + ".json"), decision, exclusive=True)
+            elif reason and reason.startswith("redirect:") and current.thread_id and not cancelled():
+                key = reason.split(":", 1)[1]
+                decision = _read(job / ("redirect-" + key + ".json"))
+                name, text, resumed_thread = "redirect-" + key, _direction_prompt(decision), current.thread_id
+                next_deadline = soft_deadline
+                if launch["runner"] == "antigravity" and not current.usage_complete:
+                    reason = "redirect_usage_unknown"
+                    break
+            elif reason == "landing_due":
                 # The worker hit its soft deadline mid-turn. Resume the same
                 # conversation once with the reserve, so the run ends coherent
                 # and summarized instead of killed mid-edit.
@@ -891,17 +984,24 @@ def _supervise_owned(job: Path) -> int:
                 break
             argv = _codex_resume_argv(launch["argv"], resumed_thread) if resumed_thread and launch["runner"] == "codex" else launch["argv"]
             stdin = job / f"followup-{name}.txt"
-            if argv is launch["argv"]:
+            if name.startswith("redirect-") and launch["runner"] == "antigravity":
+                # A fresh turn gets the existing workspace and a measured prior charge.
+                # Never assume the interrupted process left a resumable Gemini conversation.
+                _write(stdin, {"event": "user", "message": {"content": prompt.decode() +
+                    "\nLead redirect (takes precedence over the prior approach):\n" + text}})
+            elif argv is launch["argv"]:
                 stdin = incoming_path  # No resumable conversation: relaunch the admitted prompt unchanged.
             else:
                 with stdin.open("x") as handle:
                     handle.write(text)
             phase_events = Events(launch["runner"])
             phases.append({"name": name, "events": phase_events, "resumed": argv is not launch["argv"],
-                           "exit_code": None, "reason": None, "after": failure or "soft deadline"})
+                           "exit_code": None, "reason": None, "after": failure or (
+                               "lead checkpoint" if name.startswith("checkpoint-") else
+                               "lead redirect" if name.startswith("redirect-") else "soft deadline")})
             exit_code, reason, safe = _phase(job, launch, mine, name=name, argv=argv, stdin=stdin, events=phase_events,
                                              begun=begun, prior=_merge_usage(phases[:-1]), resumed=phases[-1]["resumed"],
-                                             soft_deadline=next_deadline, cancelled=cancelled)
+                                             soft_deadline=next_deadline, checkpoints=checkpoints, cancelled=cancelled)
             phases[-1].update(exit_code=exit_code, reason=reason)
             if name == "landing" and reason in (None, "landing_due"):
                 reason = "wall_clock_limit"  # The job still ended at its time allowance, now with a landed summary.
@@ -959,6 +1059,30 @@ def _supervise_owned(job: Path) -> int:
             result["cooldown_until"] = note_rate_limit("antigravity", result)
         except (ValueError, OSError) as error:
             result["cooldown_error"] = str(error)
+    if launch.get("direct_build") and (job / "scratch.json").is_file() and safe:
+        import build_worker
+        folder = job.parents[2] if job.parent.parent.name == "attempts" else job.parent
+        metadata = _read(folder / "job.json")
+        handoff = {"stop_reason": reason, "worker_claim": structured, "events": str(job / "events.jsonl"),
+                   "uncertainty": "Behavior beyond the retained measurements remains unverified."}
+        try:
+            build_evidence.checkpoint(folder, job, metadata)
+            handoff["discovery"] = build_steering.read(job / "latest-discovery.json")
+            if not result["ok"]:
+                handoff["last_worker_statement"] = str(final.result or "")[-3000:]
+                handoff["scratch_outputs"] = build_evidence.salvage(folder, job, Path(metadata["workspace"]))
+                ref = "interrupted-" + launch["job_id"]
+                handoff["source"] = build_worker.capture_source(Path(metadata["workspace"]), metadata["seed"],
+                    folder / "evidence" / ref, "refs/omc-build/" + metadata["id"] + "/snapshots/" + ref)
+            citations = build_evidence.collect_attempt(folder, job, metadata, result=result)
+            if not result["ok"]:
+                handoff["open_evidence"] = {"requested_outcomes": metadata.get("outcomes", []),
+                    "unresolved_citations": citations["unresolved"],
+                    "publication_error": build_steering.read(job / "publication-error.json"),
+                    "provider_usage_complete": result["usage_complete"]}
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            handoff["capture_error"] = str(error)
+        _write(job / "handoff.json", handoff)
     _write(job / "result.json", result, exclusive=True)
     return 0 if result["ok"] else 1
 

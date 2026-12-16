@@ -50,6 +50,11 @@ def execute(operation: str, request: dict, root: Path) -> dict:
             builds = build_worker.summaries(root)
             observations = build_observation.summaries(root)
             for job in builds:
+                discovery = job.get("discovery")
+                if discovery:
+                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:discovery:{discovery['id']}",
+                                          job["id"], "Worker published a finding and retained its files. "
+                                          "Use steer or race if this changes the best approach. " + json.dumps(discovery))
                 if job.get("follow_up"):
                     mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:follow-up", job["id"],
                         f"Worker {job['id']} (attempt {job['attempt']}) proposed an experiment. "
@@ -71,18 +76,43 @@ def execute(operation: str, request: dict, root: Path) -> dict:
                                    "consequential competing mechanism. Continue your own implementation alongside it. "
                                    "Do not turn completion into another planning or review assignment. "
                                    "Finish when the original objective is delivered, reporting what is unverified.\n")
-                    if job.get("assignment") == "research":
+                    if job["phase"] == "launch_failed":
+                        instruction = (f"{job['provider']}/{job['model']} launch failed. Read the recorded error below and "
+                                       "report the subscription, quota, or runtime blocker if it persists. "
+                                       "Any change of provider needs an explicit decision. Continue the rest of the mission.\n")
+                    elif job.get("stop_reason") == "disk_space_limit":
+                        instruction = ("Build storage is below its free-space reserve. The worktree is retained. "
+                                       "Run omc build retire and inspect the storage report before resuming. "
+                                       "Do not restart a large experiment until it fits.\n")
+                    elif job.get("stop_reason") == "lead_checkpoint_expired":
+                        instruction = ("The lead checkpoint expired and the worker is stopped. Inspect its retained diff "
+                                       "against the objective and scope. Preserve useful source and act on the biggest "
+                                       "remaining gap using the existing allowance.\n")
+                    elif job.get("assignment") == "research":
                         instruction = ("Read the findings with build diff. Check their cited sources and limits before using them. "
                                        "Use the evidence in the current task and integrate the files if they belong in the project.\n")
                     mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:{job['phase']}", job["id"],
                                           instruction + "Build evidence: " + json.dumps(job, ensure_ascii=False))
+                elif checkpoint := job.get("checkpoint"):
+                    state = ("The writer is parked until you record a decision." if checkpoint["state"] == "parked" else
+                             "The writer parks if this checkpoint goes unanswered by the recorded deadline.")
+                    evidence = {key: job.get(key) for key in ("id", "attempt", "model", "objective", "target", "scope", "outcomes", "checkpoint", "events", "direction")}
+                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:checkpoint:{checkpoint['id']}:{checkpoint['state']}",
+                        job["id"], f"Astra checkpoint. {state} Confirm it is current with build status. Read the actual patch "
+                        "with build diff, or the recent worker events when the patch is empty. Check the approach against the "
+                        "original objective, owned paths and next expected result. Use build steer with id, attempt, "
+                        "checkpoint_id, action continue or redirect, a concrete next target, and brief citing what you found. "
+                        "Use build stop if the assignment should end. Record the decision before returning to other work.\n"
+                        + json.dumps(evidence, ensure_ascii=False))
                 elif job.get("attention"):
-                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:no-source", job["id"],
+                    mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:no-source:{job.get('decision_window', 'first')}", job["id"],
                         "Source observation: this worker has provider activity but no observed implementation advance. "
                         "Inspect its raw evidence; source activity alone does not measure progress or the value of an architectural investigation. "
                         "Continue investigation that can change the central design. Redirect a pursuit that no longer advances the mission "
                         "toward the system bottleneck or stronger mechanism the original objective needs. "
-                        "Do not start a second writer in its worktree. No automatic cancellation occurred.\n"
+                        "Use steer with the attempt number and action continue or redirect to record a decision; use race "
+                        "with a stable new_id and the decisive test to fund an isolated rival from the same allowance. "
+                        "No automatic cancellation occurred.\n"
                         + json.dumps(job, ensure_ascii=False))
             for item in observations + [item for job in builds for item in job.get("observations", [])]:
                 if item.get("status") == "running":

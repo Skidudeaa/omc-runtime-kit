@@ -55,7 +55,7 @@ class KitTests(unittest.TestCase):
 
     def test_worker_model_is_consistent_across_packaged_and_generated_routes(self):
         config = kit.ROOT / "config"
-        expected = "gpt-6.2-astra"
+        expected = "gpt-6.3-astra"
         locked = kit.read_json(config / "pinned-runtime.json")["config"]
         routing = kit.read_json(config / "omc-routing.json")
         self.assertEqual(profiles.MODEL, expected)
@@ -87,7 +87,7 @@ class KitTests(unittest.TestCase):
             with mock.patch.object(profiles, "worker_state_root", return_value=[]):
                 argv, child = profiles.launch_args(root, root, env, ["--model", "gpt-6.1-sol", "--version"])
                 for rejected in (["--model", "claude-opus-5-5"], ["--model", "gpt-6-sol"],
-                                 ["--model", "gpt-6.1-sol", "-m", "gpt-6.2-astra"],
+                                 ["--model", "gpt-6.1-sol", "-m", "gpt-6.3-astra"],
                                  ["--model", "gpt-6.1-sol", "-c", 'forced_login_method="api"']):
                     with self.assertRaises(ValueError):
                         profiles.launch_args(root, root, env, rejected)
@@ -98,7 +98,7 @@ class KitTests(unittest.TestCase):
                         'service_tier="default"', 'features.fast_mode=false'):
                 self.assertIn(pin, argv)
             self.assertNotIn("OPENAI_API_KEY", child)
-            self.assertEqual(tomllib.loads((root / "omc-review.config.toml").read_text())["model"], "gpt-6.2-astra")
+            self.assertEqual(tomllib.loads((root / "omc-review.config.toml").read_text())["model"], "gpt-6.3-astra")
 
     def test_model_catalog_inspection_is_paginated_and_never_requests_inference(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -113,7 +113,7 @@ class KitTests(unittest.TestCase):
                 " row=json.loads(line);log.write(json.dumps(row)+'\\n')\n" +
                 " if 'id' not in row:continue\n" +
                 " assert row['method'] in ('initialize','model/list')\n" +
-                " page={'data':[{'model':'gpt-6.2-astra'}],'nextCursor':'page2'}\n" +
+                " page={'data':[{'model':'gpt-6.3-astra'}],'nextCursor':'page2'}\n" +
                 " if row.get('params',{}).get('cursor'):page={'data':[{'model':os.environ['CATALOG_MODEL']}],'nextCursor':None}\n" +
                 " print(json.dumps({'id':row['id'],'result':{} if row['method']=='initialize' else page}),flush=True)\n")
             recorder.chmod(0o700)
@@ -171,7 +171,7 @@ class KitTests(unittest.TestCase):
 
     def test_personal_codex_default_is_advisory_but_worker_route_is_strict(self):
         saved = {'versions': {'codex_npm': 'codex-cli 1.2.3', 'codex_worker': 'codex-cli 1.2.3'},
-                 'config': {'direct_codex_model': 'gpt-6.2-astra', 'worker_model': 'gpt-6.2-astra'}}
+                 'config': {'direct_codex_model': 'gpt-6.3-astra', 'worker_model': 'gpt-6.3-astra'}}
         observed = copy.deepcopy(saved)
         observed['config']['direct_codex_model'] = 'gpt-6-sol'
         drift, notices = checker.runtime_differences(saved, observed)
@@ -267,7 +267,7 @@ class KitTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "OMC_PAIR_JOURNAL"):
                         profiles.worker_state_root({**env, "OMC_PAIR_JOURNAL": bad})
 
-    def test_medium_default_preserves_explicit_profiles_and_rejects_overrides(self) -> None:
+    def test_xhigh_default_preserves_explicit_profiles_and_rejects_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             found = {"mcp_servers": [], "plugins": {}}
@@ -275,7 +275,7 @@ class KitTests(unittest.TestCase):
                 (root / f"{name}.config.toml").write_text("\n".join(profiles.assignments(profiles.profile_settings(name, found))) + "\n")
             with mock.patch.object(profiles, "inventory", return_value=found), \
                  mock.patch.object(profiles, "worker_state_root", return_value=[]):
-                for name, effort in {"omc-worker": "medium", "omc-pair": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh"}.items():
+                for name, effort in {"omc-worker": "xhigh", "omc-pair": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh"}.items():
                     env = {"PATH": "/usr/bin", "OMC_CODEX_WORKER_PROFILE": name}
                     argv, _ = profiles.launch_args(root, root, env, ["--version"])
                     self.assertIn(f'model_reasoning_effort="{effort}"', argv)
@@ -288,7 +288,7 @@ class KitTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "override is not allowed"):
                         profiles.launch_args(root, root, env, ["-c", 'model_reasoning_effort="max"'])
                 argv, _ = profiles.launch_args(root, root, {"PATH": "/usr/bin"}, ["--version"])
-                self.assertIn('model_reasoning_effort="medium"', argv)
+                self.assertIn('model_reasoning_effort="xhigh"', argv)
                 path = root / "omc-pair.config.toml"
                 path.write_text(path.read_text().replace('effort="medium"', 'effort="high"'))
                 with self.assertRaisesRegex(ValueError, "differs from the enforced"):
@@ -435,10 +435,10 @@ class KitTests(unittest.TestCase):
 
     def test_packaged_codex_readiness_ignores_historical_loading_banner(self) -> None:
         cases = [
-            ("model: loading\nAsk Codex\nmodel: gpt-6.2-astra high\nAsk Codex", False),
-            ("model: gpt-6.2-astra high\nmodel: loading\nAsk Codex", True),
+            ("model: loading\nAsk Codex\nmodel: gpt-6.3-astra high\nAsk Codex", False),
+            ("model: gpt-6.3-astra high\nmodel: loading\nAsk Codex", True),
             ("connecting to provider", True),
-            ("│ model: gpt-6.2-astra high │\nAsk Codex", False),
+            ("│ model: gpt-6.3-astra high │\nAsk Codex", False),
         ]
         for kind in ("npm", "plugin"):
             checked = 0
@@ -675,7 +675,7 @@ class KitTests(unittest.TestCase):
         result = kit.deep_merge(base, kit.read_json(kit.ROOT / "config/omc-routing.json"))
         self.assertEqual(result["custom"], [1, 2])
         self.assertTrue(result["team"]["ops"]["unrelated"])
-        self.assertEqual(result["team"]["roleRouting"]["executor"]["model"], "gpt-6.2-astra")
+        self.assertEqual(result["team"]["roleRouting"]["executor"]["model"], "gpt-6.3-astra")
 
     def test_routing_repairs_missing_and_drifted_autopilot(self) -> None:
         patch = kit.read_json(kit.ROOT / "config/omc-routing.json")
@@ -921,7 +921,7 @@ class RuntimeCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self.saved = {"omc_version": "5.4.0", "versions": {
             "omc_cli": "5.4.0", "codex_npm": "codex-cli 0.154.0", "codex_worker": "codex-cli 0.154.0-alpha.6.2"},
-            "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6.2-astra"}}
+            "integrity": {"worker_wrapper_sha256": "original"}, "config": {"worker_model": "gpt-6.3-astra"}}
 
     def check(self, observed: dict, failures: list[str] | None = None,
               accept: bool = False) -> tuple[int, dict]:

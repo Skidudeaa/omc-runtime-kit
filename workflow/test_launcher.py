@@ -305,7 +305,7 @@ class LauncherTests(unittest.TestCase):
              mock.patch.object(launcher.profiles, "require_model_available") as catalog:
             self.assertEqual(launcher.main(), 0)
             inspect.assert_called_once_with(model)
-            catalog.assert_called_once_with("/pinned/codex", mock.ANY, "gpt-6.2-astra")
+            catalog.assert_called_once_with("/pinned/codex", mock.ANY, "gpt-6.3-astra")
 
     def test_worker_model_and_lead_options_combine_in_either_order(self):
         for options in (["--worker-model", "sol", "--model", "claude-opus-5-5[1m]"],
@@ -337,7 +337,7 @@ class LauncherTests(unittest.TestCase):
         with mock.patch.object(launcher.sys, "argv", ["omc", "--review-model", "astra", "--worker-policy", "deep-first", "--worker-model", "sol", "build feature"]), \
              mock.patch.object(launcher, "launch_b", return_value=0) as start:
             self.assertEqual(launcher.main(), 0)
-            start.assert_called_once_with(["build feature"], "deep-first", worker_model_override="gpt-6.1-sol", review_model_override="gpt-6.2-astra")
+            start.assert_called_once_with(["build feature"], "deep-first", worker_model_override="gpt-6.1-sol", review_model_override="gpt-6.3-astra")
 
     def test_review_only_sol_check_refuses_missing_model_without_launch(self):
         facts = {"lock_values": {"config": {"lead_model": "claude-fable-5-1[1m]"}, "paths": {"codex_worker": "/pinned/codex"}}}
@@ -349,7 +349,7 @@ class LauncherTests(unittest.TestCase):
              mock.patch.object(launcher.profiles, "require_model_available", side_effect=[None, ValueError("Sol unavailable")]) as catalog, \
              mock.patch.object(launcher, "launch_b") as start:
             self.assertEqual(launcher.main(), 1)
-            self.assertEqual([call.args[2] for call in catalog.call_args_list], ["gpt-6.2-astra", "gpt-6.1-sol"])
+            self.assertEqual([call.args[2] for call in catalog.call_args_list], ["gpt-6.3-astra", "gpt-6.1-sol"])
             start.assert_not_called()
 
     def test_sol_check_refuses_unavailable_catalog_without_launch(self):
@@ -443,10 +443,10 @@ class LauncherTests(unittest.TestCase):
                 if args == [str(launcher.HOME / ".local/bin/omc-check"), "--json"]:
                     model = kwargs.get("env", {}).get("ANTHROPIC_MODEL", "opus[1m]")
                     facts = {"ok": True, "lock_values": {"paths": {"codex_worker": "/pinned/codex"}, "config": {
-                        "roles": {"executor": {"provider": "codex", "model": "gpt-6.2-astra"},
-                                  "code-reviewer": {"provider": "codex", "model": "gpt-6.2-astra"},
+                        "roles": {"executor": {"provider": "codex", "model": "gpt-6.3-astra"},
+                                  "code-reviewer": {"provider": "codex", "model": "gpt-6.3-astra"},
                                   "orchestrator": {"model": "claude-fable-5-1[1m]"}}, "lead_model": model, "worker_profile_efforts":
-                        {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}}}}
+                        {"omc-worker": "xhigh", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}}}}
                     return subprocess.CompletedProcess(args, 0, stdout=json.dumps(facts))
                 if args[0] == "tmux":
                     if args[1] == "attach-session":
@@ -480,12 +480,12 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(launcher.launch_b(["fixture one"]), 0)
                     first = attached[-1]
                     record = json.loads((root / "state/sessions" / (first + ".json")).read_text())
-                    self.assertEqual(record["effective_effort"], "high")
+                    self.assertEqual(record["effective_effort"], "xhigh")
                     self.assertEqual(record["lead_model"], "opus[1m]")
                     environment = real_run(["tmux", "-L", socket, "display-message", "-p", "-t", first, "#{pane_start_command}"], capture_output=True, text=True, check=True).stdout
                     launch_file = root / 'state/sessions' / (first + '.sh')
                     self.assertIn(str(launch_file), environment)
-                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-routine", launch_file.read_text())
+                    self.assertIn("OMC_CODEX_WORKER_PROFILE=omc-deep", launch_file.read_text())
                     self.assertIn('cage.py', launch_file.read_text())
                     argv = shlex.split(launch_file.read_text().partition("\n")[2])
                     self.assertEqual(argv[argv.index("--model") + 1], "opus[1m]")
@@ -517,23 +517,26 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
                     launcher.os.environ["OMC_EXECUTION_MODE"] = "build"
-                    self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-5[1m]", "gpt-6.1-sol", "gpt-6.2-astra"), 0)
+                    self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-5[1m]", "gpt-6.1-sol", "gpt-6.3-astra"), 0)
                     second = attached[-1]
                     record = json.loads((root / "state/sessions" / (second + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "xhigh")
-                    self.assertEqual(record["review_model"], "gpt-6.2-astra")
+                    self.assertEqual(record["review_model"], "gpt-6.3-astra")
                     self.assertEqual(record["lead_model"], "claude-opus-5-5[1m]")
                     self.assertEqual(record["worker_model"], "gpt-6.1-sol")
+                    self.assertEqual(record["build_routing"], "fixed")
                     second_launch = (root / "state/sessions" / (second + ".sh")).read_text()
                     second_argv = shlex.split(second_launch.partition("\n")[2])
                     self.assertEqual(second_argv[second_argv.index("--model") + 1], "claude-opus-5-5[1m]")
                     second_resume = (root / "state/sessions" / (second + ".resume.sh")).read_text()
                     for command in (second_argv, shlex.split(second_resume.partition("\n")[2])):
                         self.assertEqual(command[command.index("--disallowedTools") + 1], "Agent")
+                        self.assertIn("OMC_BUILD_ROUTING=fixed", command)
+                        self.assertIn("OMC_BUILD_SUPERVISION=1", command)
                     role_env = next(arg for arg in second_argv if arg.startswith("OMC_TEAM_ROLE_OVERRIDES="))
                     self.assertEqual(json.loads(role_env.split("=", 1)[1]),
                                      {"executor": {"provider": "codex", "model": "gpt-6.1-sol"},
-                                      "code-reviewer": {"provider": "codex", "model": "gpt-6.2-astra"}})
+                                      "code-reviewer": {"provider": "codex", "model": "gpt-6.3-astra"}})
                     self.assertNotEqual(first, second)
                     self.assertEqual({p.session for p in snapshot().panes}, {first, second})
                     current[0] = projects[0]
@@ -546,13 +549,17 @@ class LauncherTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "already running"):
                         launcher.launch_b([], worker_model_override="gpt-6.1-sol")
                     with self.assertRaisesRegex(ValueError, "already running"):
-                        launcher.launch_b([], review_model_override="gpt-6.2-astra")
+                        launcher.launch_b([], review_model_override="gpt-6.3-astra")
                     with self.assertRaisesRegex(ValueError, "Finish B"):
                         launcher.baseline([])
                     self.assertFalse(baseline_calls)
                     current[0] = projects[2]
                     self.assertEqual(launcher.baseline([]), 0)
                     self.assertEqual(len(baseline_calls), 1)
+                    self.assertEqual(launcher.launch_b(["fixture automatic routing"]), 0)
+                    auto_launch = (root / "state/sessions" / (attached[-1] + ".sh")).read_text()
+                    self.assertIn("OMC_BUILD_ROUTING=auto", auto_launch)
+                    self.assertIn("Research and rivals to Codex work use Neon XHigh", auto_launch)
             finally:
                 real_run(["tmux", "-L", socket, "kill-server"], capture_output=True)
 
@@ -604,7 +611,7 @@ class LauncherTests(unittest.TestCase):
                 self.assertTrue(text.endswith("ORIGINAL BODY"))
 
     def test_trial_requires_verified_effective_profiles(self):
-        expected = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
+        expected = {"omc-worker": "xhigh", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
         for mapping in ({}, {**expected, "omc-pair": "high"}, expected):
             facts = {"ok": True, "lock_values": {"config": {"lead_model": "opus[1m]", "worker_profile_efforts": mapping}}}
             with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(facts))):

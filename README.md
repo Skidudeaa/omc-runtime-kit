@@ -1,12 +1,12 @@
 # OMC: ambitious feature sessions
 
-Invoke `omc` when you want a serious feature, difficult problem or architectural leap. The Claude lead and Codex workers develop independent reasoning, challenge each other's assumptions and compete with working alternatives when the route matters. The lead turns that collaboration into a delivered result. Raw evidence decides the approach. The default workflow builds product source directly and uses bounded checks or product interactions to resolve consequential uncertainty.
+Invoke `omc` when you want a serious feature, difficult problem or architectural leap. The Claude lead works with Codex and Antigravity workers and can commission a competing implementation when the route matters. The lead integrates the result. The default workflow builds product source directly and uses bounded checks or product interactions to resolve consequential uncertainty.
 
 OMC is installed on your Mac and DigitalOcean droplet. **You do not need a separate Bash script.** Start it with a terminal command from the project you want to work on.
 
 ## Default execution
 
-`omc` now exposes `mcp__omc__build`: direct Codex implementation in an isolated
+`omc` exposes `mcp__omc__build` for direct worker implementation in an isolated
 worktree, with source and receipts retained when the operator exits. There is no
 acceptance registration, reference implementation, scoring setup or required
 review before dispatch. The lead implements and integrates alongside workers.
@@ -30,19 +30,19 @@ and keeps the project directory, Git index and history unchanged. No project
 `git init` or baseline commit is required. Folder rivals reuse the original
 snapshot; integration refuses to overwrite paths changed since that snapshot.
 Defaults per job: selected model and
-effort (Astra 6.2 high, Neon xhigh, Argon high or Sol medium), 30 minutes and 2 million allowance-charged tokens. Jobs retain
+effort (Astra 6.3 xhigh, Neon xhigh, Argon high or Sol medium), 30 minutes and 2 million allowance-charged tokens. Jobs retain
 source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
 ### Subscription-backed workers
 
-New direct builds default to GPT-6.2 Astra at high effort through the ChatGPT-backed Codex CLI. Select Gemini 4 Neon XHigh with `neon`. OMC runs the signed-in Antigravity CLI (`agy`) from the job's isolated worktree. It checks the requested model in the account catalog, requires AI Credit Overages to be disabled and rejects a configured API provider. The worker's source, observations and delivery use the same build operations as Codex.
+In plain `omc`, GPT-6.3 Astra XHigh handles primary implementation through ChatGPT-backed Codex. Gemini 4 Neon XHigh handles delegated research and rivals to Codex through the signed-in Antigravity CLI (`agy`). Astra handles rivals to Gemini. A challenge or live race is a deliberate build operation. When the lead starts another implementation while Astra is running in the same session and project, Neon takes that assignment. Each worker owns separate files unless the lead explicitly asks for competing implementations. OMC never launches an extra worker just to fill a slot. Standalone commands share the research and rival rules, with no cross-session pairing. Select `--worker-model astra|sol|argon|neon` to pin one model for a new session, or set the model on an individual job. OMC passes the same session-only settings to the Neon catalog check and every worker turn to disable AI Credit Overages. Personal Antigravity settings stay unchanged.
 
 ```sh
 omc --worker-model neon "Implement the requested feature"
 omc build challenge --input '{"id":"navigation","model":"neon","target":"Implement the alternative the runtime trace suggests"}'
 ```
 
-Use the first command for a fresh session or the second for an existing job. `start`, `push` and `challenge` accept provider and model overrides. Omitting them on push or challenge retains the job's selection. Neon resolves to the catalog slug `gemini-4-neon-xhigh`. Exact Neon effort slugs are supported when listed by the signed-in account. The existing `argon` and `sol` options remain available. Antigravity is a direct-build worker. Managed teams and hill runs have their own routing.
+Use the first command for a fresh session or the second to choose Neon explicitly for an existing job's challenger. Push retains the job's worker. In a pinned session, challenges and races inherit the job's worker. `start`, `push`, `challenge` and `race` accept per-job overrides. Neon resolves to `gemini-4-neon-xhigh`. Exact Neon effort slugs are supported when listed by the signed-in account. Managed teams and hill runs have their own routing.
 
 ### Deploy on the MacBook and DigitalOcean
 
@@ -51,6 +51,22 @@ From the Mac's kit checkout, run `./deploy-mac-and-droplet.command` in Terminal.
 Each host uses its own signed-in clients. If the droplet needs Google authorization, run `ssh -t digitalocean '~/.local/bin/agy'`, open the displayed URL on the Mac with the Google AI Ultra account, and paste the returned code into that SSH terminal. [Google's remote sign-in instructions](https://antigravity.google/docs/install?tab=cli)
 
 On either host, `omc --check` checks Astra against the managed Codex client's model catalog. `omc --worker-model neon --check` checks the signed-in Antigravity catalog for the exact XHigh slug. Both operations run without inference.
+
+### Change course during a direct build
+
+Workers get an attempt-specific scratch directory and can publish a measured discovery there. The supervisor retains the named files while the worker continues. A lead can record a decision or race another mechanism from the original seed.
+
+In a new OMC session, longer Astra jobs ask the lead for a decision after five minutes of work, then again five minutes after each answer. The lead inspects the actual diff or recent worker events and records a specific `continue` or `redirect` target with evidence. When the two-minute response window expires, OMC stops the running turn and parks the job. A lead decision resumes the Codex thread in the same worktree, within its original allowance. Parked time is excluded from that allowance. If the lead remains absent for 15 minutes, OMC retains the worktree and reports the interruption. The OMC pane and `omc build status` show the current checkpoint.
+
+```sh
+omc build steer --input '{"id":"search","attempt":1,"action":"redirect","target":"Replace the index scan and replay the failing lookup"}'
+omc build race --input '{"id":"search","attempt":1,"new_id":"search-rival","target":"Beat the same failing lookup using a different index"}'
+omc build evidence --input '{"id":"search"}'
+```
+
+The primary initially has first claim on three quarters of its assigned time and tokens. The remaining quarter can fund a live rival until the primary needs it. A solo worker then receives its full allowance. A race uses the original seed and scope. A Codex worker with a resumable conversation receives a redirect through a resumed turn. Gemini can continue from the retained workspace in a fresh turn once the prior charge is known. Both workers can read the lead's direction in their scratch directory. Codex reports usage at turn boundaries, so an individual turn can overshoot the token ceiling.
+
+Cite a source file, screenshot, recording or local page in the final Markdown. Relative links start at the worktree root. Static local HTML and CSS dependencies travel with their page. Include runtime-loaded media in the same publication's files list. Evidence shows the worker claim, retained observations and commands, applied source and exact path/blob matches in later owner Git history. The original provider result remains available. Retirement verifies retained publications and citations before removing a worktree.
 
 ### Worker-proposed follow-ups
 
@@ -210,12 +226,12 @@ You do not need to run tasks from the OMC source folder. Run the commands below 
 
 ## Your chosen setup
 
-**Your selected Claude model leads; Astra implements at high effort. No mandatory review stage.**
+**Your selected Claude model leads; Astra 6.3 implements at XHigh effort. No mandatory review stage.**
 
-Start a new session with this one command:
+For automatic pairing, start with `omc`. To pin all workers to Astra for one session, run
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy high-first "Describe what you want accomplished"
+omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy deep-first "Describe what you want accomplished"
 ```
 
 Replace the quoted description with your task. You can also omit that last quoted description and explain the task after OMC opens. Keep the quotes around the model name as shown.
@@ -223,8 +239,8 @@ Replace the quoted description with your task. You can also omit that last quote
 | Part of the command | What it chooses |
 | --- | --- |
 | `--model 'claude-fable-5-1[1m]'` | Fable as the lead |
-| `--worker-model astra` | GPT-6.2 Astra to implement the work |
-| `--worker-policy high-first` | High reasoning effort for implementation |
+| `--worker-model astra` | GPT-6.3 Astra XHigh to implement the work |
+| `--worker-policy deep-first` | Extra high reasoning effort for implementation |
 | `--review-model sol` | Reviewer selection for an explicitly selected managed workflow |
 
 If you see a longer example spread over several lines with a backslash (`\`) at the end of each line, it is still one command. The backslashes join those lines. The one-line version above does exactly the same thing.
@@ -239,9 +255,9 @@ omc
 
 From a project's folder, this returns to that project's running OMC session, or starts one if none is running on that host.
 
-For a new session, plain `omc` uses your saved Claude lead, Astra implementation at high, and the direct build workflow. The lead can differ between your Mac and droplet. The droplet's saved selection was Opus at the September 30 installation check. Fresh installations default to Fable; updates preserve your saved selection.
+For a new session, plain `omc` uses your saved Claude lead and the direct build workflow with Astra 6.3 XHigh for primary implementation and Neon XHigh for parallel implementation, delegated research and challenges to Codex. The lead can differ between your Mac and droplet. The droplet's saved selection was Opus at the September 30 installation check. Fresh installations default to Fable; updates preserve your saved selection.
 
-**All runtime updates apply with plain `omc` too.** The longer command is how you explicitly choose the Fable/Astra/Sol combination. To return to an existing session, use plain `omc` without model options.
+**All runtime updates apply with plain `omc` too.** The longer command is how you explicitly choose Fable with pinned Astra workers. To return to an existing session, use plain `omc` without model options.
 
 ## Changing the mix
 
@@ -251,10 +267,10 @@ Use these changes when starting a new session:
 | --- | --- |
 | Opus 5.5 to lead | Replace the lead with `--model 'claude-opus-5-5[1m]'` |
 | Sol to implement and Astra to review | Use `--worker-model sol --review-model astra`; omit `--worker-policy` for Sol's medium default |
-| Xhigh implementation for a particularly difficult task | Replace `high-first` with `deep-first` |
-| Medium implementation effort | Replace `high-first` with `medium-first` |
+| High implementation effort | Replace `deep-first` with `high-first` |
+| Medium implementation effort | Replace `deep-first` with `medium-first` |
 
-Astra defaults to high implementation effort; Sol defaults to medium when no worker policy is supplied. Explicit managed-mode review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; managed teams use Astra and Sol. Direct builds additionally support Neon and Argon through Antigravity.
+Astra defaults to xhigh implementation effort; Sol defaults to medium when no worker policy is supplied. Explicit managed-mode review remains xhigh when you change implementation effort. If you omit `--review-model`, the reviewer uses the same model as the builder in a separate review context. Fable and Opus are lead choices; managed teams use Astra and Sol. Direct builds additionally support Neon and Argon through Antigravity.
 
 ## Give it a useful task
 
@@ -300,7 +316,7 @@ To **stop work**, tell the lead to checkpoint unfinished work, shut down its wor
 To check your chosen combination without starting agents:
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy high-first --review-model sol --check
+omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy deep-first --review-model sol --check
 ```
 
 This inspects configuration and model availability; it does not run a coding task or make a model inference request.

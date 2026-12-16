@@ -29,6 +29,12 @@ def logical_root() -> Path:
     return Path.home() / ".local/share/omc-build/jobs"
 
 
+def low_space(directory: Path) -> bool:
+    """Use the same reserve for local worktrees and dedicated build volumes."""
+    usage = shutil.disk_usage(directory)
+    return usage.free < max(2 * 1024**3, usage.total // 20)
+
+
 def configuration() -> dict | None:
     path = config_path()
     if not path.exists():
@@ -43,18 +49,19 @@ def configuration() -> dict | None:
     directory.mkdir(parents=True, exist_ok=True)
     if directory.resolve() != directory or directory.stat().st_dev != volume.stat().st_dev:
         raise ValueError("Build storage directory leaves its configured volume")
-    usage = shutil.disk_usage(directory)
-    if usage.free < max(2 * 1024**3, usage.total * .05):
+    if low_space(directory):
         raise ValueError(f"Build storage has insufficient free space: {directory}")
     return {"volume": volume, "directory": directory}
 
 
 def create(folder: Path) -> None:
     config = configuration()
-    if config is None:
-        folder.mkdir(parents=True, exist_ok=False, mode=0o700)
-        return
     folder.parent.mkdir(parents=True, exist_ok=True)
+    if config is None:
+        if low_space(folder.parent):
+            raise ValueError(f"Build storage has insufficient free space: {folder.parent}. Run omc build retire.")
+        folder.mkdir(exist_ok=False, mode=0o700)
+        return
     destination = config["directory"] / folder.name
     destination.mkdir(mode=0o700, exist_ok=False)
     try:

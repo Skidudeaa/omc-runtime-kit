@@ -35,7 +35,7 @@ SOURCE_ARCHIVE = KIT / "vendor/omc-source-5.4.0.tar.gz"
 PLUGIN = HOME / ".claude/plugins/cache/omc/oh-my-claudecode/5.4.0"
 IGNORE = shutil.ignore_patterns("node_modules", ".git", ".omc", "__pycache__", ".DS_Store")
 KOTH_MODULES = ("koth.py", "koth_journal.py", "koth_git.py", "koth_scorer.py", "koth_runner.py", "koth_constraints.py")
-BUILD_MODULES = ("mod_bridge.py", "mod_transport.py", "build_worker.py", "build_observation.py", "build_storage.py", "antigravity.py", "doctrine.py")
+BUILD_MODULES = ("mod_bridge.py", "mod_transport.py", "build_worker.py", "build_observation.py", "build_storage.py", "build_evidence.py", "build_steering.py", "antigravity.py", "doctrine.py")
 PINNED = [
     "src/team/governance.ts", "dist/team/governance.js", "src/cli/team.ts", "dist/cli/team.js",
     "src/cli/commands/team.ts", "dist/cli/commands/team.js", "src/cli/__tests__/multi-team-admission.test.ts",
@@ -277,7 +277,7 @@ def refresh_from_active(args) -> int:
     manifest = {**old, "root": str(candidate), "files": {p: sha(candidate / p) for p in PINNED},
                 "coordinator_sha256": sha(candidate / "coordinator.txt"), "source_files": identity,
                 "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "behavioral_acceptance": "not_run_user_requested", "build_method": "reuse_unchanged_legacy_bundles",
+                "behavioral_acceptance": "not_run_by_packaging", "build_method": "reuse_unchanged_legacy_bundles",
                 "activation_scope": "direct implementation; behavior unverified"}
     path = stage / "candidate.json"
     path.write_text(json.dumps(manifest, indent=2) + "\n")

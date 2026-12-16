@@ -52,7 +52,12 @@ def environment(env: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if key not in GOOGLE_ENV}
 
 
-def check_settings(home: Path) -> None:
+def session_settings(model: str) -> list[str]:
+    """The catalog and the inference process must both accept the same subscription-only override."""
+    return ["--settings", '{"modelProvider":"","useG1Credits":false}'] if model in NEON_EFFORTS else []
+
+
+def check_settings(home: Path, model: str = MODEL) -> None:
     # Never rewrite user settings to pass admission. A missing file uses the
     # documented account provider and disabled-credit defaults.
     settings = home / ".gemini/antigravity-cli/settings.json"
@@ -61,16 +66,18 @@ def check_settings(home: Path) -> None:
         raise ValueError("Antigravity settings must be a JSON object")
     if config.get("modelProvider"):
         raise ValueError("OMC Antigravity workers require Google account authentication; remove the custom modelProvider outside OMC")
-    if config.get("useG1Credits", False) is not False:
+    settings = session_settings(model)
+    effective = {**config, **(json.loads(settings[1]) if settings else {})}
+    if effective.get("useG1Credits", False) is not False:
         raise ValueError("OMC Antigravity workers require AI Credit Overages disabled (useG1Credits=false); change it outside OMC")
 
 
 def preflight(real: str, model: str, env: dict[str, str], workspace: Path) -> None:
     if not supports(model):
         raise ValueError("Antigravity builds require a supported Gemini catalog slug")
-    check_settings(Path.home())
+    check_settings(Path.home(), model)
     # Query the account's catalog without starting a model conversation.
-    result = subprocess.run([real, "models"], cwd=workspace, env=environment(env),
+    result = subprocess.run([real, *session_settings(model), "models"], cwd=workspace, env=environment(env),
                             capture_output=True, text=True, timeout=25)
     if result.returncode:
         raise ValueError(f"Antigravity account/model check failed. Sign in to the subscription account and confirm agy models lists {model}. No worker launched.")
@@ -87,8 +94,7 @@ def argv(real: str, job: Path, model: str, effort: str, timeout: int, read_only:
         raise ValueError("Antigravity read-only workers are not implemented; use an isolated build worktree")
     # Prompts arrive through stdin; one EOF closes the session. Keep native
     # permission rules and enable terminal containment. No bypass flag.
-    settings = ["--settings", '{"modelProvider":"","useG1Credits":false}'] if model in NEON_EFFORTS else []
-    return [real, *settings, "--input-format", "stream-json", "--output-format", "stream-json",
+    return [real, *session_settings(model), "--input-format", "stream-json", "--output-format", "stream-json",
             "--model", model, "--effort", effort, "--mode", "accept-edits", "--sandbox",
             "--disable-slash-commands", "--json-schema", str(job / "schema.json"),
             "--print-timeout", f"{timeout}s"]

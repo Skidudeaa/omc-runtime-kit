@@ -35,6 +35,7 @@ export type OmcView = {
   observations?: OmcObservation[];
   builds?: { provider?: "codex" | "antigravity"; id: string; phase: string; attempt?: number; model: string; effort: string; workspace: string; objective: string;
     tokens: number; result?: { mechanism: string; summary: string } | null; delivery?: string; attention?: string | null;
+    checkpoint?: { id: string; state: "due" | "parked" } | null;
     source?: { changed_paths: string[]; implementation_paths: string[]; error?: string; first_source_at?: number | null; last_change_at?: number };
     budget?: { tokens_remaining: number; seconds_remaining: number };
     observations?: OmcObservation[];

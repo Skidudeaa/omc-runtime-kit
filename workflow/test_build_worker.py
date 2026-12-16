@@ -57,11 +57,11 @@ class OutcomeContinuationTests(unittest.TestCase):
         self.assertEqual(switched["seed"], first["seed"])
 
     def test_research_delegates_to_selected_worker_and_delivers_cited_notes(self):
-        with mock.patch.dict(os.environ, {"OMC_BUILD_PROVIDER": "codex", "OMC_BUILD_MODEL": "gpt-6.2-astra",
-                                         "OMC_BUILD_EFFORT": "high"}):
+        with mock.patch.dict(os.environ, {"OMC_BUILD_PROVIDER": "codex", "OMC_BUILD_MODEL": "gpt-6.3-astra",
+                                         "OMC_BUILD_EFFORT": "xhigh"}):
             job = self.build("start", workspace=str(self.owner), objective="Measure the river",
                              assignment="research", scope=["river.md"])
-        self.assertEqual((job["provider"], job["model"], job["effort"]), ("codex", "gpt-6.2-astra", "high"))
+        self.assertEqual((job["provider"], job["model"], job["effort"]), ("codex", "gpt-6.3-astra", "xhigh"))
         prompt = (build_worker.job_path(job["id"]) / "runner/prompt.txt").read_text()
         self.assertIn("Cite direct links", prompt)
         self.assertNotIn("Implement now", prompt)
@@ -94,8 +94,77 @@ class OutcomeContinuationTests(unittest.TestCase):
                          ("antigravity", "gemini-4-neon-high", "high"))
         codex = self.build("challenge", id=high["id"], model="astra")
         self.assertEqual((codex["provider"], codex["model"], codex["effort"]),
-                         ("codex", build_worker.runner.profiles.MODEL, "high"))
+                         ("codex", build_worker.runner.profiles.MODEL, "xhigh"))
         self.assertEqual(codex["seed"], neon["seed"])
+
+    def test_automatic_routes_research_and_both_rival_paths_by_role(self):
+        def selection(job):
+            return job["provider"], job["model"], job["effort"]
+
+        project = {"workspace": str(self.owner), "objective": "Connect search"}
+        astra = ("codex", "gpt-6.3-astra", "xhigh")
+        neon = ("antigravity", "gemini-4-neon-xhigh", "xhigh")
+        with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "auto", "OMC_BUILD_MODEL": "gpt-6.3-astra",
+                                         "OMC_BUILD_PROVIDER": "codex", "OMC_BUILD_EFFORT": "xhigh"}):
+            primary = self.build("start", **project, scope=["search.py"], max_seconds=800, max_tokens=4000)
+            research = self.build("start", **project, scope=["findings.md"], assignment="research")
+            finished_rival = self.build("challenge", id=primary["id"])
+            self.assertEqual(selection(primary), astra)
+            self.assertEqual(selection(research), neon)
+            self.assertEqual(selection(finished_rival), neon)
+            self.assertEqual(selection(self.build("challenge", id=finished_rival["id"])), astra)
+            self.assertEqual(selection(self.build("push", id=research["id"], target="Confirm the source date")), neon)
+            self.assertEqual(selection(self.build("challenge", id=primary["id"], model="astra")), astra)
+
+            (self.jobs / primary["id"] / "runner/result.json").unlink()
+            live_rival = self.build("race", id=primary["id"], attempt=1, new_id="live", target="Show the empty lookup")
+            self.assertEqual(selection(live_rival), neon)
+            self.assertEqual(live_rival["seed"], primary["seed"])
+            self.assertEqual(live_rival["budget"]["max_seconds"], 200)
+            with self.assertRaisesRegex(ValueError, "another worker selection"):
+                self.build("race", id=primary["id"], attempt=1, new_id="live", target="Show the empty lookup", model="astra")
+
+        with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "fixed", "OMC_BUILD_MODEL": "gpt-6.3-astra",
+                                         "OMC_BUILD_PROVIDER": "codex", "OMC_BUILD_EFFORT": "xhigh"}):
+            pinned = self.build("start", **project, scope=["findings.md"], assignment="research")
+            self.assertEqual(selection(pinned), astra)
+            self.assertEqual(selection(self.build("challenge", id=pinned["id"])), astra)
+
+    def test_failed_automatic_neon_dispatch_exposes_the_error_without_rerouting(self):
+        error = "gemini-4-neon-xhigh is absent from this Antigravity account's model catalog"
+        with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "auto", "OMC_EXECUTION_MODE": "build"}), \
+             mock.patch.object(build_worker.runner, "start", side_effect=ValueError(error)) as launch:
+            with self.assertRaisesRegex(ValueError, "absent from this Antigravity account"):
+                self.build("start", id="research", workspace=str(self.owner), objective="Check the trend",
+                           assignment="research", scope=["report.md"])
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.kwargs["model"], "gemini-4-neon-xhigh")
+            saved = self.build("status", id="research")
+            self.assertEqual((saved["phase"], saved["error"]), ("launch_failed", error))
+            notice = mod_bridge.execute("snapshot", {}, self.session)["notices"][0]["text"]
+            self.assertIn("antigravity/gemini-4-neon-xhigh launch failed", notice)
+            self.assertIn(error, notice)
+
+    def test_parallel_implementation_is_scoped_and_respects_pins_and_continuations(self):
+        args = dict(workspace=str(self.owner), objective="Connect search", scope=["search.py"])
+        with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "auto"}):
+            primary = self.build("start", **args)
+            self.assertEqual((primary["model"], primary["effort"]), ("gpt-6.3-astra", "xhigh"))
+            result = self.jobs / primary["id"] / "runner/result.json"
+            finished = result.read_bytes()
+            result.unlink()
+            self.assertFalse(build_worker.astra_building(self.session, self.root))
+            self.assertFalse(build_worker.astra_building(self.root, self.owner))
+            parallel = self.build("start", **{**args, "scope": ["page.py"]})
+            self.assertEqual((parallel["model"], parallel["effort"]), ("gemini-4-neon-xhigh", "xhigh"))
+            self.assertEqual(self.build("start", **args, model="astra")["model"], primary["model"])
+            with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "fixed"}):
+                self.assertEqual(self.build("start", **args)["model"], primary["model"])
+            result.write_bytes(finished)
+            self.assertEqual(self.build("start", **args)["model"], primary["model"])
+            self.assertEqual(self.build("push", id=parallel["id"], target="Wire page")["model"], parallel["model"])
+        self.assertEqual(build_worker.selected({}, {"model":"gpt-6.2-astra", "effort":"high"}),
+                         ("codex", "gpt-6.2-astra", "high"))
 
     def build(self, operation, **request):
         return mod_bridge.execute("build", {"operation": operation, "request": request}, self.session)["data"]
@@ -301,6 +370,42 @@ class OutcomeContinuationTests(unittest.TestCase):
         (tree / "scratch/render.bin").write_bytes(b"x" * 4096)
         return job, tree
 
+    def test_retirement_holds_missing_evidence_named_publish_json(self):
+        job, tree = self.finished_job("missing")
+        runner = self.jobs / "missing/runner"
+        publish = tree / json.loads((runner / "scratch.json").read_text())["path"] / "publish.json"
+        publish.write_text(json.dumps({"finding": "render", "files": ["scratch/render.bin", "scratch/publish.json"]}))
+        report = self.build("retire", older_than_seconds=0)
+        self.assertEqual(report["retired"], [])
+        self.assertIn("publish.json", report["held"][0]["reason"])
+        self.assertTrue((tree / "scratch/render.bin").is_file())
+        (tree / "scratch/publish.json").write_text("results")
+        self.assertEqual(self.build("retire", older_than_seconds=0)["retired"][0]["id"], "missing")
+        saved = json.loads((runner / "latest-discovery.json").read_text())
+        self.assertEqual((Path(saved["bundle"]) / "scratch/publish.json").read_text(), "results")
+
+    def test_retirement_retries_a_previously_saved_publication(self):
+        job, tree = self.finished_job("retry")
+        folder = self.jobs / "retry"
+        runner = folder / "runner"
+        publish = tree / json.loads((runner / "scratch.json").read_text())["path"] / "publish.json"
+        original = json.dumps({"finding": "render", "files": ["scratch/render.bin"]})
+        publish.write_text(original)
+        build_worker.build_evidence.checkpoint(folder, runner, job)
+        publish.write_text(json.dumps({"finding": "alternative", "files": ["search.py"]}))
+        build_worker.build_evidence.checkpoint(folder, runner, job)
+        (tree / "scratch/render.bin").unlink()
+        publish.write_text(json.dumps({"finding": "new render", "files": ["missing.png"]}))
+        self.assertIn("missing.png", self.build("retire", older_than_seconds=0)["held"][0]["reason"])
+        publish.write_text(original)
+        report = self.build("retire", older_than_seconds=0)
+        self.assertFalse(report["held"])
+        self.assertEqual(report["retired"][0]["id"], "retry")
+        self.assertFalse(tree.exists())
+        saved = json.loads((runner / "latest-discovery.json").read_text())
+        self.assertEqual(saved["finding"], "render")
+        self.assertEqual((Path(saved["bundle"]) / "scratch/render.bin").read_bytes(), b"x" * 4096)
+
     def test_idle_finished_job_retires_its_worktree_and_restores_the_same_source(self):
         job, tree = self.finished_job("idle")
         held = self.build("retire")
@@ -351,6 +456,13 @@ class OutcomeContinuationTests(unittest.TestCase):
             self.assertEqual(self.build("retire", older_than_seconds=0)["held"],
                              [{"id": "busy", "reason": "job lock held"}])
         self.assertTrue((tree / "scratch/render.bin").exists())
+
+    def test_retirement_refuses_switched_branch(self):
+        job, tree = self.finished_job("changed")
+        build_worker.git(tree, "switch", "-c", "owner-edit")
+        held = self.build("retire", older_than_seconds=0)["held"]
+        self.assertEqual(held, [{"id": "changed", "reason": "worktree branch changed"}])
+        self.assertTrue((tree / "scratch/render.bin").is_file())
 
 
 if __name__ == "__main__":

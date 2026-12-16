@@ -4038,7 +4038,7 @@ diff --git a/src/team/codex-queue.ts b/src/team/codex-queue.ts
 +  const model = worker?.launch_descriptor?.model;
    if (!config || config.name !== input.teamName || !worker || worker.launch_descriptor?.provider !== 'codex'
 -    || worker.launch_descriptor.model !== 'gpt-6-astra' || !worker.working_dir || !worker.launch_attempt_id
-+    || (model !== 'gpt-6.2-astra' && model !== 'gpt-6-astra' && model !== 'gpt-6.1-sol') || !worker.working_dir || !worker.launch_attempt_id
++    || (model !== 'gpt-6.3-astra' && model !== 'gpt-6.2-astra' && model !== 'gpt-6-astra' && model !== 'gpt-6.1-sol') || !worker.working_dir || !worker.launch_attempt_id
      || worker.operational_state === 'dead' || worker.operational_state === 'stopped') {
      throw new Error('native_queue_codex_worker_missing');
 @@ -145,5 +146,5 @@
@@ -4083,7 +4083,7 @@ diff --git a/src/team/__tests__/codex-queue.test.ts b/src/team/__tests__/codex-q
    });
 
 -  it('uses exact UUID and sandbox/model flags and requires a separate fresh claim', async () => {
-+  it.each(['gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'])('uses the bound %s model for queued work', async model => {
++  it.each(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-sol'])('uses the bound %s model for queued work', async model => {
 +    const path = join(teamRoot, 'config.json');
 +    const config = JSON.parse(readFileSync(path, 'utf8'));
 +    Object.assign(config.workers[0].launch_descriptor, { model, args: ['--model', model] });

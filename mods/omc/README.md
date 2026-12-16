@@ -11,7 +11,7 @@ shows source activity and delivery. The lead reads actual patches and integrates
 useful source while workers continue. See the root README for the CLI contract.
 
 New `omc` sessions use `mcp__omc__build` to launch the configured Codex or Antigravity worker
-in an isolated worktree. Use `astra` for GPT-6.2 Astra and `neon` for Gemini 4 Neon XHigh on the signed-in Google account. A worker can send the lead a discovery and a time-bounded follow-up during the run or at completion. The lead decides whether to commission it. Focused product checks can run through the existing observation tool. The lead builds and integrates alongside workers. Existing
+in an isolated worktree. Use `astra` for GPT-6.3 Astra XHigh and `neon` for Gemini 4 Neon XHigh on the signed-in Google account. A worker can send the lead a discovery and a time-bounded follow-up during the run or at completion. The lead decides whether to commission it. Focused product checks can run through the existing observation tool. The lead builds and integrates alongside workers. Existing
 sessions remain on their frozen runtime.
 
 The Conductor and hill documentation below describes explicitly selected

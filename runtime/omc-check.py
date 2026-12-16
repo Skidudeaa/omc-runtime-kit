@@ -22,9 +22,9 @@ from typing import Any
 DEFAULT_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"
 RELEASE_MARKER = DEFAULT_LOCK.with_name("release-in-progress.json")
 WORKER_PROFILE_HELPER = Path("@@WORKER_HELPER@@")
-WORKER_MODEL = "gpt-6.2-astra"
+WORKER_MODEL = "gpt-6.3-astra"
 LEAD_MODEL = "claude-fable-5-1[1m]"
-PROFILE_EFFORTS = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
+PROFILE_EFFORTS = {"omc-worker": "xhigh", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 
 
 class CheckFailure(RuntimeError):
@@ -275,7 +275,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     profile_efforts: dict[str, str] = {}
     for name, effort in PROFILE_EFFORTS.items():
         profile_probe = probe if name == "omc-worker" else wrapper_probe(wrapper, env, name)
-        expected_args = [value.replace('model_reasoning_effort="medium"',
+        expected_args = [value.replace('model_reasoning_effort="xhigh"',
                                       f'model_reasoning_effort="{effort}"') for value in args]
         check(profile_probe["argv"] == expected_args and profile_probe["path"] == probe["path"],
               f"Worker profile {name} differs from its expected effort/safeguards", failures)
@@ -330,7 +330,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         name: digest(Path.home() / ".codex" / f"{name}.config.toml")
         for name in PROFILE_EFFORTS
     }
-    for value in (f'model="{WORKER_MODEL}"', 'model_reasoning_effort="medium"',
+    for value in (f'model="{WORKER_MODEL}"', 'model_reasoning_effort="xhigh"',
                   'forced_login_method="chatgpt"', 'model_provider="openai"',
                   'sandbox_mode="workspace-write"', 'approvals_reviewer="auto_review"',
                   'service_tier="default"', 'features.fast_mode=false',
@@ -398,7 +398,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
         "platform": sys.platform,
         "versions": versions,
         "config": {"lead_model": lead_model, "worker_model": config.get("model"),
-                   "lead_effort_default": "high", "worker_effort_default": "medium",
+                   "lead_effort_default": "high", "worker_effort_default": "xhigh",
                    "worker_profile_efforts": profile_efforts,
                    "direct_codex_model": direct_config.get("model"),
                    "worktree_mode": config.get("worktree"), "worker_provider": config.get("agent"),

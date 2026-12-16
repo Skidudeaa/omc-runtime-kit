@@ -18,10 +18,11 @@ from typing import Any
 from observer_session import SESSION_ENV, descriptor as observer_descriptor
 
 
-MODEL = "gpt-6.2-astra"
+MODEL = "gpt-6.3-astra"
 LEGACY_ASTRA = "gpt-6-astra"
-MODELS = (MODEL, "gpt-6.1-sol", LEGACY_ASTRA)
-PROFILES = {"omc-worker": "medium", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
+ASTRA_MODELS = (MODEL, "gpt-6.2-astra", LEGACY_ASTRA)
+MODELS = (*ASTRA_MODELS, "gpt-6.1-sol")
+PROFILES = {"omc-worker": "xhigh", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 DEFAULT_PROFILE = "omc-worker"
 PROFILE_ENV = "OMC_CODEX_WORKER_PROFILE"
 RUNTIME_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"

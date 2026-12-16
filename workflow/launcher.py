@@ -281,7 +281,9 @@ def default_worker_policy(model: str) -> str:
         # Native Codex roles still need a profile even for a low-effort direct build.
         return {"low": "medium-first", "medium": "medium-first", "high": "high-first",
                 "xhigh": "deep-first"}[antigravity.NEON_EFFORTS[model]]
-    return "high-first" if model in (profiles.MODEL, profiles.LEGACY_ASTRA) or antigravity.supports(model) else "medium-first"
+    if model in profiles.ASTRA_MODELS:
+        return "deep-first"
+    return "high-first" if antigravity.supports(model) else "medium-first"
 
 
 def worker_routing(model: str, facts: dict, review_model: str | None = None) -> dict[str, str]:
@@ -387,10 +389,17 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     root = Path(manifest["root"])
     instructions = (root / "coordinator.txt").read_text()
     workflow = child_env.get("OMC_EXECUTION_MODE", "build")
+    build_routing = "auto" if workflow == "build" and worker_model_override is None else "fixed"
     effort = antigravity.NEON_EFFORTS.get(worker_model, profiles.PROFILES[worker_profile])
-    instructions += f"\nSelected workflow: {workflow}. Build provider: {routing_env['OMC_BUILD_PROVIDER']}; model: {worker_model}; effort: {effort}.\n"
+    instructions += f"\nSelected workflow: {workflow}. Primary build model: {routing_env['OMC_BUILD_PROVIDER']}/{worker_model}/{effort}.\n"
     if workflow == "build":
-        instructions += "Use mcp__omc__build start/push/challenge/diff/observe/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. Run bounded focused checks or product interactions when they resolve consequential uncertainty, retain their evidence, and honor existing permissions and allowance. No universal verification or required review. Unverified behavior alone is not a defect.\n"
+        instructions += ("Automatic routing is active. Leave model, provider and effort unset for ordinary dispatches. "
+                         "Give Neon XHigh an independent implementation while Astra builds when the work can split. "
+                         "The second start in this project routes there automatically while Astra runs. "
+                         "Research and rivals to Codex work use Neon XHigh. Rivals to Gemini use Astra. "
+                         "For an independent rival to lead-authored source with no job, explicitly select model=neon.\n"
+                         if build_routing == "auto" else "Worker selection is pinned for this session.\n")
+        instructions += "Use mcp__omc__build start/steer/race/push/challenge/diff/observe/evidence/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. Run bounded focused checks or product interactions when they resolve consequential uncertainty, retain their evidence, and honor existing permissions and allowance. No universal verification or required review. Unverified behavior alone is not a defect.\n"
     else:
         instructions += (f"Explicit {workflow} mode: its protocol supersedes the default direct-build routing. "
                          f"Runtime: {root / 'bin/omc-pair-runtime'}; protocol: {root / 'STEP_PROTOCOL.md'}. "
@@ -402,7 +411,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     release.atomic_file(record, release.encoded({"repository": scope[0], "team_root": scope[1],
         "lead_model": lead_model, "worker_model": worker_model, "review_model": review_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
         "effective_effort": effort,
-        "candidate_root": str(root), "workflow": workflow}), 0o600)
+        "candidate_root": str(root), "workflow": workflow, "build_routing": build_routing}), 0o600)
     budget_file = STATE / "budgets" / (name + ".json")
     dispatch_budget.create(budget_file, Path.cwd(), name)
     # One journal per session (C1). The Conductor launches every team from its
@@ -414,6 +423,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         "env", *[arg for key in profiles.API_ENV for arg in ("-u", key)],
         "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
         "OMC_EXECUTION_MODE=" + workflow, "OMC_BUILD_EFFORT=" + effort,
+        "OMC_BUILD_ROUTING=" + build_routing, "OMC_BUILD_SUPERVISION=" + ("1" if workflow == "build" else "0"),
         "OMC_PAIR_JOURNAL=" + str(journal),
         "OMC_PAIR_BUDGET_FILE=" + str(budget_file),
         "OMC_PAIR_BUDGET_SCRIPT=" + str(root / "dispatch_budget.py"),
@@ -528,11 +538,12 @@ def main() -> int:
         if args == ["--help"] or args == ["-h"]:
             print("omc [task text] — direct feature implementation with bounded outcome observation.\n"
                   "omc --workflow build|hill|managed [task] — build is the default; other modes require explicit selection.\n"
-                  "omc build start|push|challenge|diff|observe|integrate|status|stop --input JSON — implementation, observation and continuation; use --input - for stdin.\n"
+                  "omc build start|steer|race|push|challenge|diff|observe|evidence|integrate|status|stop|retire|restore --input JSON — use --input - for stdin.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
-                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium, high, or xhigh implementation (defaults: Astra high, Sol medium, Neon xhigh).\n"
+                  "omc --worker-policy medium-first|high-first|deep-first [task] — medium, high, or xhigh implementation (defaults: Astra xhigh, Sol medium, Neon xhigh).\n"
                   "omc --model MODEL [task] — select the Claude lead for one new session.\n"
                   "omc --worker-model astra|sol|argon|neon [task] — choose workers for one new session; Gemini uses the signed-in Antigravity CLI in build mode.\n"
+                  "Plain omc uses Astra for primary implementation. Neon XHigh handles delegated research and rivals to Codex.\n"
                   "omc --review-model astra|sol [task] — independently select critic and reviewer roles (defaults to worker model).\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
                   "omc --budget — show this supervised session's raw worker usage and remaining launches.\n"
@@ -603,10 +614,14 @@ def main() -> int:
                   + "Claude lead: " + facts["lock_values"]["config"]["lead_model"]
                   + "; build model: " + worker_model + "; Codex reviewers: " + review_model
                   + "; implementation effort: " + effort)
+            if worker_model_override is None and os.environ.get("OMC_EXECUTION_MODE", "build") == "build":
+                print("Automatic routing uses Neon XHigh for parallel implementation alongside Astra, delegated research and rivals to Codex. Its account is checked at dispatch.")
             return 0
         if args[:1] == ["build"]:
             manifest = release.object_at(MANIFEST)
             verify_candidate(manifest, check_baseline=False)
+            if not os.environ.get("OMC_MOD_SESSION"):
+                os.environ.setdefault("OMC_BUILD_ROUTING", "auto")
             script = str(Path(manifest["root"]) / "build_worker.py")
             os.execv(sys.executable, [sys.executable, script, *args[1:]])
             return 0

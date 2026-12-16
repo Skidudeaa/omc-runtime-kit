@@ -13,7 +13,9 @@ import unittest
 from unittest import mock
 
 import koth_runner as runner
+import build_worker
 import doctrine
+import mod_bridge
 
 
 def cli_settings(argv):
@@ -148,7 +150,7 @@ class EventTests(unittest.TestCase):
                                         "OMC_PAIR_ACTIVE": "1", "OMC_TEAM_WORKER": "x/y",
                                         "CLAUDECODE": "1", "PATH": "/bin", "USER_SETTING": "kept"})
         self.assertEqual(env, {"PATH": "/bin", "USER_SETTING": "kept"})
-        argv = runner._codex_argv("/codex", Path("/work"), Path("/job"), "gpt-6.2-astra", False)
+        argv = runner._codex_argv("/codex", Path("/work"), Path("/job"), "gpt-6.3-astra", False)
         self.assertIn('forced_login_method="chatgpt"', argv)
         self.assertIn('model_provider="openai"', argv)
         self.assertIn("workspace-write", argv)
@@ -175,7 +177,7 @@ class EventTests(unittest.TestCase):
             (work / ".git").mkdir()
             before = {path: path.read_bytes() for path in files}
             with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
-                argv = runner._codex_argv("/codex", work, root / "job", "gpt-6.2-astra", False)
+                argv = runner._codex_argv("/codex", work, root / "job", "gpt-6.3-astra", False)
             settings = cli_settings(argv)
             self.assertEqual(settings["mcp_servers"], {"local": {"enabled": False}, "serena": {"enabled": False}})
             self.assertEqual(settings["plugins"], {"navigation@community": {"mcp_servers": {
@@ -218,7 +220,7 @@ prompt = prompt.rsplit('\\n', 1)[-1]
 pathlib.Path('mode').write_text(prompt)
 pathlib.Path('launch-count').open('a').write('launch\\n')
 print(json.dumps({'type':'thread.started','thread_id':'fixture'}), flush=True)
-print(json.dumps({'type':'turn.started','model':'gpt-6.2-astra'}), flush=True)
+print(json.dumps({'type':'turn.started','model':'gpt-6.3-astra'}), flush=True)
 if prompt == 'slow':
     time.sleep(120)
 if prompt in ('capacity-once', 'capacity-always'):
@@ -227,7 +229,9 @@ if prompt in ('capacity-once', 'capacity-always'):
 if prompt == 'login-fail':
     print(json.dumps({'type':'turn.failed','error':{'message':'Not logged in. Run codex login.'}}), flush=True)
     raise SystemExit(1)
-if prompt == 'hold':
+if prompt in ('hold', 'checkpoint'):
+    if prompt == 'checkpoint':
+        pathlib.Path('candidate.txt').write_text('partial implementation')
     subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
     time.sleep(120)
 if prompt == 'token-stop':
@@ -256,23 +260,38 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         self.patch.stop()
         self.temp.cleanup()
 
-    def launch(self, prompt="go", allowance=1000, timeout=10, effort="medium", policy=None, direct_build=False):
-        job = self.root / f"job-{len(self.jobs)}"
+    def launch(self, prompt="go", allowance=1000, timeout=10, effort="xhigh", policy=None, direct_build=False,
+               checkpoint_policy=None):
+        folder = self.root / f"job-{len(self.jobs)}"
+        job = folder
+        if checkpoint_policy:
+            job = folder / "runner"
+            job.mkdir(parents=True)
+            subprocess.run(["git", "-C", self.work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "Seed"], check=True)
+            build = {"id": folder.name, "attempt": 1, "assignment": "implementation", "workspace": str(self.work),
+                     "owner": str(self.work), "objective": "Complete the candidate", "scope": ["candidate.txt"],
+                     "seed": build_worker.git(self.work, "rev-parse", "HEAD"), "session": str(self.root / "session"),
+                     "provider": "codex", "model": "gpt-6.3-astra", "effort": effort}
+            runner._write(folder / "job.json", build)
+            runner.build_steering.prepare(job, self.work, {"max_tokens": allowance, "max_seconds": timeout})
         self.jobs.append(job)
         # The end-of-run policy is frozen at admission (in-process), so tests can
         # shrink its timings without patching the out-of-process supervisor.
         frozen = mock.patch.object(runner, "_resilience", return_value=policy) if policy is not None else contextlib.nullcontext()
         with mock.patch.object(runner, "_binary", return_value=str(self.fake)), \
-             mock.patch.object(runner.profiles, "validate_subscription_provider"), frozen:
+             mock.patch.object(runner.profiles, "validate_subscription_provider"), frozen, \
+             mock.patch.object(runner.build_steering, "LEAD_CHECKPOINT_POLICY", checkpoint_policy):
             descriptor = runner.start(job, runner="codex", workspace=self.work, prompt=prompt,
-                                      token_allowance=allowance, timeout_seconds=timeout, effort=effort, direct_build=direct_build)
+                                      token_allowance=allowance, timeout_seconds=timeout, effort=effort, direct_build=direct_build,
+                                      lead_supervision=bool(checkpoint_policy))
         return job, descriptor
 
     def test_selected_effort_is_immutable_and_fast_tier_is_disabled(self):
-        defaults = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6.2-astra", False)
-        self.assertEqual(cli_settings(defaults)["model_reasoning_effort"], "medium")
+        defaults = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6.3-astra", False)
+        self.assertEqual(cli_settings(defaults)["model_reasoning_effort"], "xhigh")
         for effort in ("medium", "high", "xhigh"):
-            argv = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6.2-astra", False, effort)
+            argv = runner._codex_argv(str(self.fake), self.work, self.root / "job", "gpt-6.3-astra", False, effort)
             settings = cli_settings(argv)
             self.assertEqual(settings["model_reasoning_effort"], effort)
             self.assertEqual(settings["service_tier"], "default")
@@ -305,7 +324,7 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         result = self.wait(job)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["tokens"], 70)
-        self.assertEqual(result["observed_models"], ["gpt-6.2-astra"])
+        self.assertEqual(result["observed_models"], ["gpt-6.3-astra"])
         self.assertEqual((self.work / "launch-count").read_text().splitlines(), ["launch"])
         self.assertEqual(result["structured"]["mechanism"], "fixture")
         self.assertEqual((self.work / "received-prompt.txt").read_text(), doctrine.compose("go"))
@@ -345,6 +364,75 @@ pathlib.Path(last_message).write_text(json.dumps(result))
 
     QUICK = {"landing_reserve_seconds": None, "retry_backoff_seconds": 1, "retry_min_remaining_seconds": 1}
 
+    def wait_checkpoint(self, job, state):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            checkpoint = runner.build_steering.pending_checkpoint(job)
+            if checkpoint and checkpoint["state"] == state:
+                return checkpoint
+            time.sleep(.05)
+        self.fail(f"No {state} lead checkpoint for {job}")
+
+    def test_unanswered_checkpoint_parks_writers_until_the_lead_steers(self):
+        job, launch = self.launch("checkpoint", timeout=15, direct_build=True,
+                                  checkpoint_policy={"interval": .4, "grace": 2, "hold": 8})
+        folder = job.parent
+        session = self.root / "session"
+        with mock.patch.dict(os.environ, {"OMC_EXECUTION_MODE": "build"}), \
+             mock.patch.object(build_worker, "jobs_root", return_value=self.root):
+            first = self.wait_checkpoint(job, "due")
+            request = {"id": folder.name, "attempt": 1, "action": "continue", "target": "Connect the candidate to the caller"}
+            with self.assertRaisesRegex(ValueError, "checkpoint_id="):
+                build_worker.steer(folder, request)
+            with self.assertRaisesRegex(ValueError, "requires brief"):
+                build_worker.steer(folder, {**request, "checkpoint_id": first["id"]})
+            self.assertIsNone(runner.poll(job).get("stop_reason"))
+            build_worker.steer(folder, {**request, "checkpoint_id": first["id"], "brief": "candidate.txt has the partial implementation"})
+
+            second = self.wait_checkpoint(job, "due")
+            self.assertNotEqual(first["id"], second["id"])
+            snap = mod_bridge.execute("snapshot", {}, session)
+            self.assertEqual(snap["builds"][0]["checkpoint"], second)
+            self.assertIn("Read the actual patch", snap["notices"][0]["text"])
+            mod_bridge.execute("ack", {"ids": [notice["id"] for notice in snap["notices"]]}, session)
+            parked = self.wait_checkpoint(job, "parked")
+            self.assertEqual(parked["id"], second["id"], "queue acknowledgement cannot substitute for a lead decision")
+            self.assertEqual({p["pid"] for p in runner._group_members(launch["pid"])}, {launch["pid"]})
+            before = build_worker.view(folder)["budget"]
+            time.sleep(.4)
+            self.assertEqual(build_worker.view(folder)["budget"], before)
+            self.assertIn("partial implementation", (self.work / "candidate.txt").read_text())
+            self.assertIn("writer is parked", mod_bridge.execute("snapshot", {}, session)["notices"][0]["text"])
+            with self.assertRaisesRegex(ValueError, "no longer pending"):
+                build_worker.steer(folder, {**request, "checkpoint_id": first["id"], "brief": "stale evidence"})
+
+            redirect = {**request, "checkpoint_id": second["id"], "action": "redirect",
+                        "target": "Keep the lookup in the original caller", "brief": "candidate.txt exposes a duplicate lookup"}
+            reply = mod_bridge.execute("build", {"operation": "steer", "request": redirect}, session)["data"]
+            self.assertEqual(build_worker.steer(folder, redirect), reply)
+            result = self.wait(job)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["tokens"], 130)
+            self.assertEqual([phase["name"] for phase in result["phases"]], ["main", "checkpoint-" + second["id"]])
+            self.assertEqual(json.loads((self.work / "resume-argv.json").read_text())[-2:], ["fixture", "-"])
+            resumed = (self.work / "resume-prompt.txt").read_text()
+            self.assertIn(redirect["target"], resumed)
+            self.assertIn(redirect["brief"], resumed)
+            self.assertIsNone(build_worker.view(folder)["checkpoint"])
+            receipts = build_worker.evidence_view(folder)["attempts"][0]["checkpoint_decisions"]
+            self.assertEqual([r["checkpoint"]["id"] for r in receipts], [first["id"], second["id"]])
+
+    def test_expired_checkpoint_retains_source_and_does_not_restart(self):
+        job, launch = self.launch("checkpoint", timeout=10, direct_build=True,
+                                  checkpoint_policy={"interval": .4, "grace": .4, "hold": .6})
+        result = self.wait(job)
+        self.assertEqual(result["stop_reason"], "lead_checkpoint_expired")
+        self.assertTrue(result["writers_stopped"])
+        self.assertFalse(runner._group_members(launch["pid"]))
+        self.assertFalse((self.work / "resume-argv.json").exists())
+        handoff = json.loads((job / "handoff.json").read_text())
+        self.assertIn("partial implementation", Path(handoff["source"]["patch"]).read_text())
+
     def test_soft_deadline_resumes_the_same_thread_for_one_wrap_up_turn(self):
         job, _ = self.launch("slow", timeout=8, policy={**self.QUICK, "landing_reserve_seconds": 4})
         value = self.wait(job, timeout=20)
@@ -360,7 +448,7 @@ pathlib.Path(last_message).write_text(json.dumps(result))
         self.assertEqual(resume[1:3], ["exec", "resume"])
         self.assertEqual(resume[-2:], ["fixture", "-"])
         self.assertIn('sandbox_mode="workspace-write"', resume)
-        self.assertIn('model_reasoning_effort="medium"', resume)
+        self.assertIn('model_reasoning_effort="xhigh"', resume)
         self.assertIn("Time is nearly up", (self.work / "resume-prompt.txt").read_text())
         self.assertEqual((self.work / "launch-count").read_text().count("launch"), 1)
 
