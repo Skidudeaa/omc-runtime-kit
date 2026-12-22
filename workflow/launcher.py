@@ -29,6 +29,7 @@ sys.path.insert(0, str(KIT / "runtime"))
 import release_manager as release  # noqa: E402
 from python_runtime import select_python
 import worker_profiles as profiles  # noqa: E402
+from koth_runner import OPUS_MODEL, check_opus  # noqa: E402
 
 profiles.NODE_BINARY = Path(executable("node"))
 
@@ -232,6 +233,15 @@ def describe() -> dict:
     blockers = blockers_for_b(snapshot)
     result = {"default": "omc (supervised workflow)", "fallback": "omc --legacy",
               "blockers": blockers, "project_scope": scope, "live_comparison_run": False}
+    result["leads"] = []
+    for name in live_pair_sessions(snapshot):
+        record = STATE / "sessions" / (name + ".json")
+        if record.exists():
+            launch = release.object_at(record)
+            observed = record.with_suffix(".mod") / "lead.json"
+            result["leads"].append({"session": name, "requested_model": launch.get("lead_model"),
+                                    "requested_effort": launch.get("lead_effort"),
+                                    "observed": release.object_at(observed) if observed.exists() else None})
     if MANIFEST.exists():
         manifest = release.object_at(MANIFEST)
         verify_candidate(manifest, require_current_source=True)
@@ -266,9 +276,9 @@ def live_pair_sessions(snapshot: release.RuntimeSnapshot) -> list[str]:
 
 
 def worker_model_selection(value: str, effort: str | None = None) -> str:
-    model = antigravity.resolve_model({"astra": profiles.MODEL, "sol": "gpt-6.1-sol"}.get(value, value), effort)
-    if model not in profiles.MODELS and not antigravity.supports(model):
-        raise ValueError("--worker-model requires astra, sol, argon or neon (or their full model IDs)")
+    model = antigravity.resolve_model({"astra": profiles.MODEL, "sol": "gpt-6.1-sol", "opus": OPUS_MODEL}.get(value, value), effort)
+    if model not in profiles.MODELS and not antigravity.supports(model) and model != OPUS_MODEL:
+        raise ValueError("--worker-model requires astra, sol, opus, argon or neon (or their full model IDs)")
     return model
 
 
@@ -283,26 +293,31 @@ def default_worker_policy(model: str) -> str:
                 "xhigh": "deep-first"}[antigravity.NEON_EFFORTS[model]]
     if model in profiles.ASTRA_MODELS:
         return "deep-first"
-    return "high-first" if antigravity.supports(model) else "medium-first"
+    return "high-first" if model == OPUS_MODEL or antigravity.supports(model) else "medium-first"
 
 
 def worker_routing(model: str, facts: dict, review_model: str | None = None) -> dict[str, str]:
     """Use native role overrides so persisted worker descriptors match the actual CLI model."""
     model = worker_model_selection(model)
-    native_model = profiles.MODEL if antigravity.supports(model) else model
+    native_model = profiles.MODEL if model == OPUS_MODEL or antigravity.supports(model) else model
     review_model = worker_model_selection(review_model or native_model)
-    if antigravity.supports(review_model):
-        raise ValueError("Antigravity models are available only for direct builds; choose a Codex reviewer")
+    if review_model == OPUS_MODEL or antigravity.supports(review_model):
+        raise ValueError("Non-Codex models are available only for direct builds; choose a Codex reviewer")
     roles = facts["lock_values"]["config"]["roles"]
     overrides = {role: {"provider": "codex", "model": review_model if role in REVIEW_ROLES else native_model}
                  for role in roles if role != "orchestrator"}
     return {"OMC_TEAM_ROLE_OVERRIDES": json.dumps(overrides, separators=(",", ":")),
             "OMC_EXTERNAL_MODELS_DEFAULT_CODEX_MODEL": native_model, "OMC_CODEX_DEFAULT_MODEL": native_model,
-            "OMC_BUILD_PROVIDER": "antigravity" if antigravity.supports(model) else "codex", "OMC_BUILD_MODEL": model}
+            "OMC_BUILD_PROVIDER": "claude" if model == OPUS_MODEL else "antigravity" if antigravity.supports(model) else "codex", "OMC_BUILD_MODEL": model}
 
 
 def inspect_worker_model(model: str, facts: dict, env: dict[str, str], *, check_default: bool = False) -> None:
     """Verify the requested catalog slug using the worker's own signed-in CLI."""
+    if model == OPUS_MODEL:
+        if env.get("OMC_EXECUTION_MODE", "build") != "build":
+            raise ValueError("Opus workers require --workflow build")
+        check_opus(str(CLAUDE), env)
+        return
     if antigravity.supports(model):
         if env.get("OMC_EXECUTION_MODE", "build") != "build":
             raise ValueError("Antigravity workers require --workflow build; managed and hill remain Codex workflows")
@@ -314,8 +329,14 @@ def inspect_worker_model(model: str, facts: dict, env: dict[str, str], *, check_
         profiles.require_model_available(real, env, model)
 
 
+LEAD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
 def launch_b(args: list[str], worker_policy: str | None = None, lead_model_override: str | None = None,
-             worker_model_override: str | None = None, review_model_override: str | None = None) -> int:
+             worker_model_override: str | None = None, review_model_override: str | None = None,
+             lead_effort: str | None = None) -> int:
+    if lead_effort is not None and lead_effort not in LEAD_EFFORTS:
+        raise ValueError("Invalid lead effort")
     if worker_policy is not None and worker_policy not in WORKER_POLICIES:
         raise ValueError("Worker policy must be medium-first, high-first, or deep-first")
     # B supports a new interactive session and optional initial text, not arbitrary
@@ -334,14 +355,14 @@ def launch_b(args: list[str], worker_policy: str | None = None, lead_model_overr
         existing = live_pair_sessions(snapshot)
         if existing:
             # A B session is already running: rejoin it rather than starting a second one.
-            if args or worker_policy is not None or lead_model_override or worker_model_override or review_model_override:
+            if args or worker_policy is not None or lead_model_override or worker_model_override or review_model_override or lead_effort:
                 raise ValueError(f"B session {existing[0]} is already running; attach without a task or model selection to continue it.")
             if len(existing) > 1:
                 raise ValueError("Multiple B sessions exist: " + ", ".join(existing) + ". Attach to one with tmux attach -t <name>.")
             print(f"Reattaching to running B session {existing[0]} (Ctrl-b d to detach).", file=sys.stderr)
             name = existing[0]
         else:
-            name = start_b(args, snapshot, scope, child_env, worker_policy, lead_model_override, worker_model_override, review_model_override)
+            name = start_b(args, snapshot, scope, child_env, worker_policy, lead_model_override, worker_model_override, review_model_override, lead_effort)
     # Attachment must not hold the launch lock: another terminal may reattach.
     return attach_session(name, child_env)
 
@@ -364,7 +385,8 @@ def attach_session(name: str, env: dict[str, str]) -> int:
 
 def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str, str], child_env: dict[str, str],
             worker_policy: str | None = None, lead_model_override: str | None = None,
-            worker_model_override: str | None = None, review_model_override: str | None = None) -> str:
+            worker_model_override: str | None = None, review_model_override: str | None = None,
+            lead_effort: str | None = None) -> str:
     """Create a project-owned B session while its launch resources are locked."""
     blockers = blockers_for_b(snapshot)
     if blockers:
@@ -375,12 +397,14 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         raise ValueError("B is staged, not launchable yet: candidate checks or launch-guard setup remain pending.")
     runtime_facts = inspect_shared_runtime(lead_model_override) if lead_model_override else inspect_shared_runtime()
     lead_model = runtime_facts["lock_values"]["config"]["lead_model"]
+    explicit_effort = lead_effort is not None
+    lead_effort = lead_effort or "high"
     worker_model = worker_model_selection(worker_model_override or profiles.MODEL,
                                           profiles.PROFILES[WORKER_POLICIES[worker_policy]] if worker_policy else None)
     inspect_worker_model(worker_model, runtime_facts, child_env)
-    review_model = worker_model_selection(review_model_override or (profiles.MODEL if antigravity.supports(worker_model) else worker_model))
-    if antigravity.supports(review_model):
-        raise ValueError("Antigravity models are available only for direct builds; choose a Codex reviewer")
+    review_model = worker_model_selection(review_model_override or (profiles.MODEL if worker_model == OPUS_MODEL or antigravity.supports(worker_model) else worker_model))
+    if review_model == OPUS_MODEL or antigravity.supports(review_model):
+        raise ValueError("Non-Codex models are available only for direct builds; choose a Codex reviewer")
     if review_model != worker_model:
         inspect_worker_model(review_model, runtime_facts, child_env)
     routing_env = worker_routing(worker_model, runtime_facts, review_model)
@@ -394,12 +418,12 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     instructions += f"\nSelected workflow: {workflow}. Primary build model: {routing_env['OMC_BUILD_PROVIDER']}/{worker_model}/{effort}.\n"
     if workflow == "build":
         instructions += ("Automatic routing is active. Leave model, provider and effort unset for ordinary dispatches. "
-                         "Give Neon XHigh an independent implementation while Astra builds when the work can split. "
-                         "The second start in this project routes there automatically while Astra runs. "
+                         "Use Opus for delegated visual implementation via assignment=visual. "
+                         "Concurrent implementation alongside Astra in this project routes to Neon XHigh. "
                          "Research and rivals to Codex work use Neon XHigh. Rivals to Gemini use Astra. "
                          "For an independent rival to lead-authored source with no job, explicitly select model=neon.\n"
                          if build_routing == "auto" else "Worker selection is pinned for this session.\n")
-        instructions += "Use mcp__omc__build start/steer/race/push/challenge/diff/observe/evidence/integrate/status/stop. Push concrete remaining gaps in the same worktree; give rivals actual captured diffs; integrate useful source now. Run bounded focused checks or product interactions when they resolve consequential uncertainty, retain their evidence, and honor existing permissions and allowance. No universal verification or required review. Unverified behavior alone is not a defect.\n"
+        instructions += "Use build wait for supervision and build status for current state. Never poll worker files or sleep through a decision.\n"
     else:
         instructions += (f"Explicit {workflow} mode: its protocol supersedes the default direct-build routing. "
                          f"Runtime: {root / 'bin/omc-pair-runtime'}; protocol: {root / 'STEP_PROTOCOL.md'}. "
@@ -410,7 +434,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     record.parent.mkdir(parents=True, exist_ok=True)
     release.atomic_file(record, release.encoded({"repository": scope[0], "team_root": scope[1],
         "lead_model": lead_model, "worker_model": worker_model, "review_model": review_model, "worker_policy": worker_policy, "worker_profile": worker_profile,
-        "effective_effort": effort,
+        "effective_effort": effort, "lead_effort": lead_effort, "worker_effort": effort,
         "candidate_root": str(root), "workflow": workflow, "build_routing": build_routing}), 0o600)
     budget_file = STATE / "budgets" / (name + ".json")
     dispatch_budget.create(budget_file, Path.cwd(), name)
@@ -421,6 +445,7 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
     lead_session = str(uuid.uuid4())
     session_env = [
         "env", *[arg for key in profiles.API_ENV for arg in ("-u", key)],
+        *(["-u", "CLAUDE_CODE_EFFORT_LEVEL"] if explicit_effort else []),
         "OMC_PAIR_ACTIVE=1", "OMC_RUNTIME_V2=1",
         "OMC_EXECUTION_MODE=" + workflow, "OMC_BUILD_EFFORT=" + effort,
         "OMC_BUILD_ROUTING=" + build_routing, "OMC_BUILD_SUPERVISION=" + ("1" if workflow == "build" else "0"),
@@ -441,16 +466,21 @@ def start_b(args: list[str], snapshot: release.RuntimeSnapshot, scope: tuple[str
         *([sys.executable, str(root / "process_observer.py")] if sys.platform == "linux" else []),
     ]
 
+    hook = {"type": "command", "command": shlex.join([select_python(), str(root / "cage.py")]), "timeout": 10}
+    settings = {"forceLoginMethod": "claudeai", "hooks": {
+        "PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch|mcp__omc__build", "hooks": [hook]}],
+        "Stop": [{"hooks": [hook]}],
+    }}
+
     def lead_command(session_flag: list[str], prompt: list[str]) -> str:
         return shlex.join([
-            *session_env, str(CLAUDE), *lead_permissions(), *session_flag, "--model", lead_model, "--effort", "high",
+            *session_env, str(CLAUDE), *lead_permissions(), *session_flag, "--model", lead_model, "--effort", lead_effort,
             *(["--disallowedTools", "Agent"] if workflow == "build" else []),
             "--plugin-dir", str(root / "mods/omc"),
             # MCP bootstrap commands can source credentials after env scrubbing.
             # OMC uses its native CLI and subscription-backed built-in lead tools.
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-            "--settings", json.dumps({"forceLoginMethod": "claudeai", "hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|apply_patch",
-                "hooks": [{"type": "command", "command": shlex.join([select_python(), str(root / 'cage.py')]), "timeout": 10}]}]}}),
+            "--settings", json.dumps(settings),
             "--append-system-prompt", instructions, *prompt,
         ])
     # tmux has a bounded command-message size. Keep the full prompt/settings in
@@ -538,11 +568,11 @@ def main() -> int:
         if args == ["--help"] or args == ["-h"]:
             print("omc [task text] — direct feature implementation with bounded outcome observation.\n"
                   "omc --workflow build|hill|managed [task] — build is the default; other modes require explicit selection.\n"
-                  "omc build start|steer|race|push|challenge|diff|observe|evidence|integrate|status|stop|retire|restore --input JSON — use --input - for stdin.\n"
+                  "omc build start|steer|race|push|challenge|diff|observe|evidence|integrate|status|wait|critique|stop|retire|restore --input JSON — use --input - for stdin.\n"
                   "omc (no args) — start or reattach to this project's supervised session.\n"
                   "omc --worker-policy medium-first|high-first|deep-first [task] — medium, high, or xhigh implementation (defaults: Astra xhigh, Sol medium, Neon xhigh).\n"
-                  "omc --model MODEL [task] — select the Claude lead for one new session.\n"
-                  "omc --worker-model astra|sol|argon|neon [task] — choose workers for one new session; Gemini uses the signed-in Antigravity CLI in build mode.\n"
+                  "omc --model MODEL [--lead-effort low|medium|high|xhigh|max] [task] — select the Claude lead for one new session.\n"
+                  "omc --worker-model astra|sol|argon|neon|opus [task] — choose workers for one new session; Gemini uses the signed-in Antigravity CLI in build mode.\n"
                   "Plain omc uses Astra for primary implementation. Neon XHigh handles delegated research and rivals to Codex.\n"
                   "omc --review-model astra|sol [task] — independently select critic and reviewer roles (defaults to worker model).\n"
                   "omc --status — inspect readiness and active-session blockers.\n"
@@ -556,12 +586,13 @@ def main() -> int:
                   "omc --legacy [args] — explicit unsupervised fallback.\n"
                   "omc-pair is a legacy alias that runs omc. Fast mode is disabled for all workers.")
             return 0
+        lead_effort = None
         lead_model_override = None
         worker_model_override = None
         review_model_override = None
         worker_policy = None
         seen = set()
-        while args and args[0] in {"--model", "--worker-model", "--review-model", "--worker-policy", "--workflow"}:
+        while args and args[0] in {"--model", "--lead-effort", "--worker-model", "--review-model", "--worker-policy", "--workflow"}:
             option = args[0]
             if option in seen or len(args) < 2 or not args[1] or args[1].startswith("-") or any(char.isspace() for char in args[1]):
                 raise ValueError(f"{option} requires one value and may be specified once.")
@@ -573,12 +604,16 @@ def main() -> int:
                 os.environ["OMC_EXECUTION_MODE"] = value
             elif option == "--model":
                 lead_model_override = value
+            elif option == "--lead-effort":
+                if value not in LEAD_EFFORTS:
+                    raise ValueError("--lead-effort requires low, medium, high, xhigh or max")
+                lead_effort = value
             elif option == "--worker-model":
                 worker_model_override = value
             elif option == "--review-model":
                 review_model_override = worker_model_selection(value)
-                if antigravity.supports(review_model_override):
-                    raise ValueError("Antigravity models are available only for direct builds; choose a Codex reviewer")
+                if review_model_override == OPUS_MODEL or antigravity.supports(review_model_override):
+                    raise ValueError("Non-Codex models are available only for direct builds; choose a Codex reviewer")
             else:
                 if value not in WORKER_POLICIES:
                     raise ValueError("--worker-policy requires medium-first, high-first, or deep-first")
@@ -605,17 +640,17 @@ def main() -> int:
             facts = inspect_shared_runtime(lead_model_override) if lead_model_override else inspect_shared_runtime()
             worker_model = worker_model_override or profiles.MODEL
             inspect_worker_model(worker_model, facts, dict(os.environ), check_default=True)
-            review_model = review_model_override or (profiles.MODEL if antigravity.supports(worker_model) else worker_model)
+            review_model = review_model_override or (profiles.MODEL if worker_model == OPUS_MODEL or antigravity.supports(worker_model) else worker_model)
             if review_model != worker_model:
                 inspect_worker_model(review_model, facts, dict(os.environ))
             selected_profile = WORKER_POLICIES[worker_policy or default_worker_policy(worker_model)]
             effort = antigravity.NEON_EFFORTS.get(worker_model, profiles.PROFILES[selected_profile])
             print("Supervised OMC runtime and shared worker profiles verified. "
                   + "Claude lead: " + facts["lock_values"]["config"]["lead_model"]
-                  + "; build model: " + worker_model + "; Codex reviewers: " + review_model
+                  + "; lead launch effort: " + (lead_effort or "high") + "; build model: " + worker_model + "; Codex reviewers: " + review_model
                   + "; implementation effort: " + effort)
             if worker_model_override is None and os.environ.get("OMC_EXECUTION_MODE", "build") == "build":
-                print("Automatic routing uses Neon XHigh for parallel implementation alongside Astra, delegated research and rivals to Codex. Its account is checked at dispatch.")
+                print("Automatic routing uses Opus 5.6 High for visual work and Neon XHigh for parallel implementation alongside Astra, research and rivals to Codex. Accounts are checked at dispatch.")
             return 0
         if args[:1] == ["build"]:
             manifest = release.object_at(MANIFEST)
@@ -643,6 +678,8 @@ def main() -> int:
         if args[:1] == ["launch"]:
             args = args[1:]
         options = {}
+        if lead_effort:
+            options["lead_effort"] = lead_effort
         if lead_model_override:
             options["lead_model_override"] = lead_model_override
         if worker_model_override:

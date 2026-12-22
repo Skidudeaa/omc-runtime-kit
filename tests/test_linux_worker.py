@@ -93,7 +93,11 @@ class LinuxWorkerTests(unittest.TestCase):
         lock = self.home / ".config/claude-omc/runtime-lock.json"
         lock.parent.mkdir(parents=True)
         paths = {"codex_npm": str(self.global_cli), "codex_worker": str(self.global_cli)}
-        lock.write_text(json.dumps({"paths": paths}))
+        pinned = repo / "config/pinned-runtime.json"
+        pinned.parent.mkdir()
+        config = {"roles": {"orchestrator": {"model": "claude-fable-5-1[1m]"}}}
+        pinned.write_text(json.dumps({"config": config}))
+        lock.write_text(json.dumps({"paths": paths, "config": config}))
         self.install_fixture(linux.private_prefix(self.home))
         active = self.home / ".local/share/omc-pair/candidate.json"
         active.parent.mkdir(parents=True)
@@ -110,15 +114,18 @@ class LinuxWorkerTests(unittest.TestCase):
             self.assertEqual(argv[1:3], ["kit.py", "install"])
             installs.append(argv)
             paths["codex_worker"] = str(linux.private_prefix(self.home) / linux.LAUNCHER)
-            lock.write_text(json.dumps({"paths": paths}))
+            lock.write_text(json.dumps({"paths": paths, "config": config}))
             return SimpleNamespace(stdout='{"transaction":"fixture"}')
         with patch.object(rollout, "host_path", return_value=self.home), patch.object(rollout, "DEPLOY", self.home / "deploy"), \
              patch.object(rollout.sys, "platform", "linux"), patch.object(rollout, "extract", return_value=(source, {})), \
              patch.object(rollout, "verify"), patch.object(rollout, "installed_checks", return_value=0), \
              patch.object(rollout, "command", side_effect=command):
-            for _ in range(2):
-                self.assertEqual(rollout.host("activate", None, "key", "test", repo, "head", "base"), 0)
-        self.assertEqual(len(installs), 1)
+            for model in ("claude-fable-5-1[1m]", "claude-fable-5-2[1m]"):
+                config["roles"]["orchestrator"]["model"] = model
+                pinned.write_text(json.dumps({"config": config}))
+                for _ in range(2):
+                    self.assertEqual(rollout.host("activate", None, "key", "test", repo, "head", "base"), 0)
+        self.assertEqual(len(installs), 2)
         self.assertEqual(paths["codex_npm"], str(self.global_cli))
 
 

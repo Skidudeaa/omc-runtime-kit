@@ -274,7 +274,7 @@ def stage(repo, source, index, record, base, head):
 def installed_checks(repo, label):
     cli = Path.home() / ".local/bin/omc"
     failed = 0
-    for bit, model in [(1, "astra"), (2, "neon")]:
+    for bit, model in [(1, "astra"), (2, "neon"), (4, "opus")]:
         try:
             if model == "neon" and not shutil.which("agy"):
                 with tempfile.TemporaryDirectory() as d:
@@ -326,7 +326,10 @@ def host(action, archive, key, label, expected_repo, expected_head, base):
             import linux_worker
             paths = json.loads((h / ".config/claude-omc/runtime-lock.json").read_bytes())["paths"]
             worker_changed = linux_worker.selected(h, Path(paths["codex_npm"])) != Path(paths["codex_worker"])
-        if new_candidate or worker_changed:
+        # A session-safe candidate publication can precede the shared role update.
+        role = json.loads((h / ".config/claude-omc/runtime-lock.json").read_bytes())["config"]["roles"]["orchestrator"]
+        desired_role = json.loads((repo / "config/pinned-runtime.json").read_bytes())["config"]["roles"]["orchestrator"]
+        if new_candidate or worker_changed or role != desired_role:
             result = command([sys.executable, "kit.py", "install", "--project", repo], cwd=repo, capture=True)
             transaction = json.loads(result.stdout)["transaction"]
             print(f"Shared installation applied on {label}. Recovery transaction: {transaction}", flush=True)
@@ -398,11 +401,11 @@ def deploy_host(label, root, archive, key, bootstrap, source_commit):
                 command([sys.executable, __file__, *args])
             else:
                 remote_command(["python3", "-", *args], input=bootstrap)
-        return True, "activated; Astra and Neon admission passed"
+        return True, "activated; Astra, Neon and Opus admission passed"
     except subprocess.CalledProcessError as error:
-        if phase == "activate" and error.returncode in {21, 22, 23}:
+        if phase == "activate" and error.returncode in range(21, 28):
             mask = error.returncode - 20
-            return False, f"activated; Astra {'pending' if mask & 1 else 'ready'}, Neon {'pending' if mask & 2 else 'ready'}"
+            return False, f"activated; Astra {'pending' if mask & 1 else 'ready'}, Neon {'pending' if mask & 2 else 'ready'}, Opus {'pending' if mask & 4 else 'ready'}"
         return False, f"{phase} failed ({error})"
     except (OSError, ValueError) as error:
         return False, f"{phase} failed ({error})"

@@ -59,7 +59,7 @@
         "provider": "codex"
       },
       "orchestrator": {
-        "model": "claude-fable-5-1[1m]"
+        "model": "claude-fable-5-2[1m]"
       },
       "planner": {
         "model": "gpt-6.3-astra",

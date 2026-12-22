@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -43,6 +44,7 @@ except ModuleNotFoundError:
     import worker_profiles as profiles
 
 VERSION = 1
+OPUS_MODEL = "claude-opus-5-6"
 CHALLENGER_SCHEMA = {"type": "object", "properties": {"mechanism": {"type": "string"},
                      "summary": {"type": "string"}}, "required": ["mechanism", "summary"],
                      "additionalProperties": False}
@@ -315,6 +317,49 @@ def _claude_argv(real: str, job: Path) -> list[str]:
             "--json-schema", json.dumps(REFEREE_SCHEMA, separators=(",", ":"))]
 
 
+def opus_environment(env: dict[str, str]) -> dict[str, str]:
+    """Require local subscription auth and an explicit model, with no inherited provider overrides."""
+    clean = runner_environment(env)
+    return {key: value for key, value in clean.items()
+            if not key.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_TOKEN", "OMC_BUILD_"))
+            and key not in {"OMC_EXECUTION_MODE", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS"}}
+
+
+def check_opus(real: str, env: dict[str, str]) -> None:
+    """Check the installed CLI and signed-in plan without starting inference."""
+    clean = opus_environment(env)
+    version = subprocess.run([real, "--version"], env=clean, text=True, capture_output=True, timeout=20)
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", version.stdout)
+    if version.returncode or not match or tuple(map(int, match.groups())) < (2, 1, 354):
+        raise ValueError("Opus 5.6 needs Claude Code 2.1.354 or newer")
+    status = subprocess.run([real, "auth", "status"], env=clean, text=True, capture_output=True, timeout=25)
+    try:
+        auth = json.loads(status.stdout)
+    except ValueError:
+        auth = None
+    if (status.returncode or not isinstance(auth, dict) or auth.get("loggedIn") is not True
+            or auth.get("authMethod") != "claude.ai" or auth.get("apiProvider") != "firstParty"
+            or auth.get("subscriptionType") != "max"):
+        raise ValueError("Opus workers require the signed-in first-party Claude Max account")
+
+
+def opus_argv(real: str, job: Path, effort: str, read_only: bool) -> list[str]:
+    """Restrict Claude to built-in file tools. The lead runs builds and render recipes."""
+    tools = "Read" if read_only else "Read,Glob,Grep,Edit,Write"
+    guard = shlex.join([sys.executable, str(Path(__file__).with_name("cage.py")), "--opus-worker", str(job)])
+    hook = {"matcher": "Read" if read_only else "Write|Edit",
+            "hooks": [{"type": "command", "command": guard, "timeout": 10}]}
+    settings = {"forceLoginMethod": "claudeai", "hooks": {"PreToolUse": [hook]}}
+    if read_only:
+        settings["hooks"]["PostToolUse"] = [hook]
+    return [real, "--print", "--restricted", "--model", OPUS_MODEL, "--effort", effort,
+            "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+            "--tools", tools, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--disable-slash-commands", "--permission-mode", "default" if read_only else "acceptEdits",
+            "--permission-prompts", "none", "--settings", json.dumps(settings),
+            "--json-schema", json.dumps(BUILD_SCHEMA, separators=(",", ":"))]
+
+
 def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str,
            token_allowance: int, timeout_seconds: int, read_only: bool, referee: bool, effort: str,
            direct_build: bool = False, lead_supervision: bool = False) -> dict:
@@ -350,6 +395,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
         owner = _owner(job)
         if _alive(owner):
             return {**owner, "job_id": previous["job_id"], "runner": runner, "job_dir": str(job)}
+        if runner == "claude" and direct_build:
+            check_opus(previous["argv"][0], dict(os.environ))
         return _dispatch(job, previous, runner_environment(dict(os.environ)))
     if cooldown(runner) > time.time():
         raise ValueError(f"{runner} is in shared rate-limit cooldown")
@@ -360,6 +407,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
         profiles.require_chatgpt_login(real, env)
     elif runner == "antigravity":
         antigravity.preflight(real, model, env, workspace)
+    elif runner == "claude" and direct_build:
+        check_opus(real, env)
     else:
         status = subprocess.run([real, "auth", "status"], env=env, capture_output=True, text=True, timeout=25)
         try:
@@ -385,7 +434,8 @@ def _admit(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: s
     else:
         _write(job / "schema.json", schema, exclusive=True)
     argv = (antigravity.argv(real, job, model, effort, timeout_seconds, read_only) if runner == "antigravity"
-            else _claude_argv(real, job) if referee else _codex_argv(real, workspace, job, model, read_only, effort))
+            else _claude_argv(real, job) if referee else opus_argv(real, job, effort, read_only)
+            if runner == "claude" else _codex_argv(real, workspace, job, model, read_only, effort))
     if runner == "antigravity":
         _write(job / "input.jsonl", {"event": "user", "message": {"content": prompt}})
     launch = {"version": VERSION, "job_id": uuid.uuid4().hex, "runner": runner, "model": model, "effort": effort,
@@ -422,8 +472,11 @@ def _start(job_dir: Path, **kwargs) -> dict:
 def start(job_dir: Path, *, runner: str, workspace: Path, prompt: str, model: str = profiles.MODEL,
           token_allowance: int, timeout_seconds: int, read_only: bool = False, effort: str = "xhigh",
           direct_build: bool = False, lead_supervision: bool = False) -> dict:
-    if runner not in {"codex", "antigravity"}:
-        raise ValueError("Build runner must be codex or antigravity")
+    if runner == "claude":
+        if not direct_build or model != OPUS_MODEL:
+            raise ValueError("Claude implementation requires a direct build pinned to Opus 5.6")
+    elif runner not in {"codex", "antigravity"}:
+        raise ValueError("Build runner must be codex, antigravity or claude")
     return _start(job_dir, runner=runner, workspace=workspace, prompt=prompt, model=model,
                   token_allowance=token_allowance, timeout_seconds=timeout_seconds, read_only=read_only, referee=False,
                   effort=effort, direct_build=direct_build, lead_supervision=lead_supervision)
@@ -489,6 +542,11 @@ class Events:
         return bool(RATE_LIMIT.search(message) or self.runner == "antigravity" and ANTIGRAVITY_QUOTA.search(message))
 
     def model_issue(self, expected: str) -> str | None:
+        if self.runner == "claude" and expected == OPUS_MODEL:
+            if any(name.removesuffix("[1m]") != expected for name in self.models):
+                return "model_mismatch"
+            if self.terminal_status == "success" and not self.models:
+                return "model_unverified"
         if self.runner == "antigravity":
             if self.models - {expected}:
                 return "model_mismatch"
@@ -552,11 +610,18 @@ class Events:
                 self.result = item.get("text", "")
         elif kind == "assistant" and self.runner == "claude":
             message = event.get("message", {})
+            self.activity["messages"] += 1
+            for block in message.get("content", []):
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    self.activity["commands"] += 1
+                    if block.get("name") in ("Edit", "Write"):
+                        self.activity["file_changes"] += 1
             if isinstance(message.get("usage"), dict):
                 key = str(message.get("id", self.events))
                 self.responses[key] = _usage(message["usage"], claude=True)
                 self.usage_observed = True
         elif kind == "result" and self.runner == "claude":
+            self.terminal_status = event.get("subtype")
             self.result = event.get("result", "")
             self.structured = event.get("structured_output")
             if isinstance(event.get("usage"), dict):
@@ -745,8 +810,13 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
         overrides = antigravity.session_settings(launch["model"])
         if overrides and (argv[1:3] != overrides or argv.count("--settings") != 1):
             raise ValueError("Missing Neon subscription-only settings on provider launch")
+    env = runner_environment(dict(os.environ))
+    if launch["runner"] == "claude" and launch.get("direct_build"):
+        if launch["model"] != OPUS_MODEL or argv != opus_argv(argv[0], job, launch["effort"], launch["read_only"]):
+            raise ValueError("Opus worker launch protections changed")
+        env = opus_environment(env)
     with stdin.open("rb") as incoming:
-        child = subprocess.Popen(argv, cwd=launch["workspace"], env=runner_environment(dict(os.environ)),
+        child = subprocess.Popen(argv, cwd=launch["workspace"], env=env,
                                  stdin=incoming, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     _write(job / f"provider{suffix}.json", {"pid": child.pid, "started": process_identity(child.pid),
                                             "group": mine["group"], "phase": name}, exclusive=True)
@@ -834,7 +904,13 @@ def _phase(job: Path, launch: dict, mine: dict, *, name: str, argv: list[str], s
                         events.error(line.decode(errors="replace"))
             now = time.monotonic()
             if now - last_snapshot >= .5:
+                next_check = checkpoints.next_elapsed
+                due_at = (time.time() + max(0, next_check - (now - begun))
+                          if next_check is not None and not checkpoints.current and name != "landing"
+                          and next_check + checkpoints.policy["grace"] < min(
+                              seconds, phase_deadline - begun if phase_deadline else seconds) else None)
                 _write(job / "progress.json", {"done": False, "ok": False, "job_id": launch["job_id"], "phase": name,
+                                              "next_checkpoint_at": due_at,
                                               **events.snapshot(), "tokens": charged_now(),
                                               "elapsed_seconds": now - begun})
                 last_snapshot = now
@@ -1035,6 +1111,14 @@ def _supervise_owned(job: Path) -> int:
     elif shape_ok:
         shape_ok = valid_implementation_result(structured, launch.get("direct_build", False))
     terminal_ok = launch["runner"] != "antigravity" or snapshot["terminal_status"] == "SUCCESS"
+    if launch["runner"] == "claude" and launch.get("direct_build"):
+        terminal_ok = snapshot["terminal_status"] == "success" and snapshot["usage_complete"]
+        if launch["read_only"]:
+            renders = _read(job.parent / "job.json").get("critique", {}).get("renders", {})
+            seen = {p.stem: _read(p)["sha256"] for p in (job / "viewed").glob("*.json")}
+            snapshot["viewed_renders"] = seen
+            if not renders or renders != seen:
+                reason = reason or "renders_unverified"
     ok = exit_code == 0 and not reason and not snapshot["error"] and shape_ok and terminal_ok
     result = {"version": VERSION, "job_id": launch["job_id"], "runner": launch["runner"],
               "model": launch["model"], "effort": launch.get("effort"),

@@ -234,7 +234,7 @@ class RolloutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No proven common"):
             rollout.common_revision(self.repo, reviewed, "a" * 40)
 
-    def test_both_provider_admissions_are_attempted(self):
+    def test_all_provider_admissions_are_attempted(self):
         attempted = []
         def check(argv, **kwargs):
             attempted.append(argv[2])
@@ -243,7 +243,7 @@ class RolloutTests(unittest.TestCase):
         with patch.object(rollout, "command", side_effect=check), patch.object(rollout.shutil, "which", return_value="/bin/agy"):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(rollout.installed_checks(self.repo, "mac"), 21)
-        self.assertEqual(attempted, ["astra", "neon"])
+        self.assertEqual(attempted, ["astra", "neon", "opus"])
 
     def test_remote_failure_does_not_block_local_activation(self):
         stages = []

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+from pathlib import Path
 import time
 import uuid
 
@@ -10,6 +11,17 @@ import mod_transport
 
 
 LEAD_CHECKPOINT_POLICY = {"interval": 300, "grace": 120, "hold": 900}
+
+
+def owned_file(name: str, scope: list[str]) -> bool:
+    """Only literal files and subtrees in the assignment are writable by an Opus worker."""
+    path = Path(name)
+    if (path.is_absolute() or not path.parts or ".." in path.parts
+            or {".git", ".claude", ".codex", ".gemini", ".omc", ".abide"}.intersection(path.parts)
+            or path.name in {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".env"}):
+        return False
+    return any(not Path(item).is_absolute() and ".." not in Path(item).parts
+               and path.is_relative_to(Path(item)) for item in scope)
 
 
 def read(path, default=None):

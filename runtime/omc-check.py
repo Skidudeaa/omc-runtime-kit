@@ -23,7 +23,7 @@ DEFAULT_LOCK = Path.home() / ".config/claude-omc/runtime-lock.json"
 RELEASE_MARKER = DEFAULT_LOCK.with_name("release-in-progress.json")
 WORKER_PROFILE_HELPER = Path("@@WORKER_HELPER@@")
 WORKER_MODEL = "gpt-6.3-astra"
-LEAD_MODEL = "claude-fable-5-1[1m]"
+LEAD_MODEL = "claude-fable-5-2[1m]"
 PROFILE_EFFORTS = {"omc-worker": "xhigh", "omc-routine": "high", "omc-deep": "xhigh", "omc-review": "xhigh", "omc-pair": "medium"}
 
 
@@ -244,7 +244,7 @@ console.log(JSON.stringify({paths, leadLaunchDefaults: normalizeClaudeLaunchArgs
     check(config.get("autopilot") == {"execution": "team", "agentTypes": ["codex"]},
           "Autopilot execution is not routed to a Codex team", failures)
     check(config.get("roles", {}).get("orchestrator") == {"model": LEAD_MODEL},
-          "OMC orchestrator route is not explicitly Fable 5.1", failures)
+          "OMC orchestrator route is not explicitly Fable 5.2", failures)
     for role in ("planner", "analyst", "architect", "executor", "debugger", "critic",
                  "code-reviewer", "security-reviewer", "test-engineer", "designer",
                  "writer", "code-simplifier", "explore", "document-specialist"):

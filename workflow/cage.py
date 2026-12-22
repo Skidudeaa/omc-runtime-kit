@@ -18,6 +18,7 @@ from datetime import datetime
 
 import tripwire
 import dispatch_budget
+import mod_transport
 from subscription_guard import refusal as subscription_refusal
 
 
@@ -251,7 +252,87 @@ def shell_write_targets(command, cwd, depth=0):
     return targets
 
 
+def record_lead(data: dict, session: Path) -> None:
+    """Record changes in the hook-reported lead settings, never prompts or tool inputs."""
+    model, effort = data.get("model"), (data.get("effort") or {}).get("level")
+    if data.get("agent_id") or not isinstance(model, str) or not model:
+        return
+    current = session / "lead.json"
+    previous = json.loads(current.read_text()) if current.is_file() else {}
+    if (previous.get("model"), previous.get("effort")) == (model, effort):
+        return
+    row = {"model": model, "effort": effort, "at": time.time(), "hook": data.get("hook_event_name")}
+    mod_transport.write_json(current, row)
+    with (session / "lead-events.jsonl").open("a") as stream:
+        stream.write(json.dumps(row) + "\n")
+
+
+def blocking_supervision_wait(data: dict, session: Path) -> bool:
+    """Intercept foreground sleep and polling idioms only while this lead owes supervision."""
+    if data.get("tool_name") != "Bash":
+        return False
+    payload = data.get("tool_input", {})
+    cmd = payload.get("command", "")
+    if payload.get("run_in_background") or not isinstance(cmd, str):
+        return False
+    sleeps = re.findall(r"(?:^|[\n;&|]|\bdo\b|\bthen\b)\s*(?:/bin/)?sleep\s+(\d+(?:\.\d+)?)([smhd]?)\b", cmd)
+    loop = re.search(r"\b(?:for|until|while)\b", cmd)
+    if not (sleeps and (loop or any(unit in ("m", "h", "d") or float(n) >= 30 for n, unit in sleeps))
+            or loop and "omc-build/jobs" in cmd):
+        return False
+    for path in (Path.home() / ".local/share/omc-build/jobs").glob("*/job.json"):
+        job = json.loads(path.read_text())
+        if job.get("session") != str(session):
+            continue
+        attempt = job.get("attempt", 1)
+        directory = (path.parent if attempt == 1 else path.parent / "attempts" / f"{attempt:04d}") / "runner"
+        if any((directory / f"{name}.json").is_file() for name in ("result", "recovered", "launch-error")):
+            continue
+        launch = directory / "launch.json"
+        if launch.is_file() and json.loads(launch.read_text()).get("lead_checkpoints"):
+            return True
+    return False
+
+
+def opus_edit(data: dict, directory: Path) -> dict:
+    """Check the frozen assignment before a restricted Claude file write."""
+    from build_steering import owned_file, read
+    folder = directory.parents[2] if directory.parent.parent.name == "attempts" else directory.parent
+    job, launch = read(folder / "job.json"), read(directory / "launch.json")
+    if launch["runner"] != "claude" or Path(job["workspace"]).resolve() != Path(launch["workspace"]):
+        return deny("No matching Opus assignment")
+    workspace = Path(launch["workspace"]).resolve(strict=True)
+    target = Path(job["workspace"]) / data["tool_input"]["file_path"]
+    try:
+        relative = target.relative_to(Path(job["workspace"]))
+    except ValueError:
+        relative = target.relative_to(workspace)
+    if target.resolve() != workspace / relative or target.exists() and target.stat().st_nlink > 1:
+        return deny("Use the original owned file, without a link")
+    if launch["read_only"]:
+        digest = job.get("critique", {}).get("renders", {}).get(str(relative))
+        if (data.get("tool_name") != "Read" or not digest or
+                hashlib.sha256(target.read_bytes()).hexdigest() != digest):
+            return deny("Only the supplied renders can be reviewed")
+        if data.get("hook_event_name") == "PostToolUse":
+            mod_transport.write_json(directory / "viewed" / (relative.name + ".json"), {"sha256": digest})
+        return {}
+    if data.get("tool_name") not in {"Edit", "Write"}:
+        return deny("No writable Opus assignment")
+    scratch = read(directory / "scratch.json")["path"]
+    if not owned_file(str(relative), [*job["scope"], scratch]):
+        return deny("Only the assigned files and private scratch directory are writable")
+    return {}
+
+
 def main():
+    if sys.argv[1:2] == ["--opus-worker"]:
+        try:
+            result = opus_edit(json.load(sys.stdin), Path(sys.argv[2]))
+        except (OSError, ValueError, IndexError, TypeError, KeyError, RuntimeError):
+            result = deny("Could not validate the Opus worker write against its assignment")
+        print(json.dumps(result))
+        return 0
     if os.environ.get('OMC_PAIR_ACTIVE') != '1':
         print('{}')
         return 0
@@ -259,6 +340,19 @@ def main():
     ledger = None
     try:
         data = json.load(sys.stdin)
+        if not os.environ.get('OMC_TEAM_WORKER') and os.environ.get('OMC_MOD_SESSION'):
+            session = Path(os.environ['OMC_MOD_SESSION'])
+            try:
+                record_lead(data, session)
+            except (OSError, ValueError, AttributeError):
+                pass  # A telemetry failure must never waive or block a permission check.
+            if data.get('hook_event_name') == 'Stop' or data.get('tool_name') == 'mcp__omc__build':
+                print('{}')
+                return 0
+            if blocking_supervision_wait(data, session):
+                print(json.dumps(deny('Astra requires live supervision. Use mcp__omc__build operation=wait with '
+                                      'request={} or omc build wait. Use status and steer on a checkpoint.')))
+                return 0
         if os.environ.get('OMC_TEAM_WORKER'):
             limit = budget_limit_state()
             if limit and not budget_lifecycle_command(data):

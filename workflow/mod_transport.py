@@ -27,18 +27,26 @@ def write_json(path: Path, value) -> None:
             os.unlink(temporary)
 
 
-def publish(root: Path, key: str, work_id: str | None, text: str) -> bool:
+def publish(root: Path, key: str, work_id: str | None, text: str, *, checkpoint: dict | None = None) -> bool:
     notice_id = hashlib.sha256(key.encode()).hexdigest()
     path = root / "notices" / f"{notice_id}.json"
     if not path.exists():
-        write_json(path, {"id": notice_id, "work_id": work_id, "text": text, "created_at": time.time()})
+        write_json(path, {"id": notice_id, "work_id": work_id, "text": text, "created_at": time.time(),
+                          **({"checkpoint": checkpoint} if checkpoint else {})})
     return (root / "acks" / notice_id).is_file()
 
 
-def pending(root: Path) -> list[dict]:
+def pending(root: Path, builds: list[dict] | None = None) -> list[dict]:
     notices = [json.loads(path.read_text()) for path in (root / "notices").glob("*.json")
                if not (root / "acks" / path.stem).is_file()]
-    return sorted(notices, key=lambda n: (n["created_at"], n["id"]))[:8]
+    if builds is not None:
+        # A queued "due" can already be parked, decided or terminal by delivery.
+        live = {row["id"]: row.get("checkpoint") for row in builds}
+        notices = [n for n in notices if not n.get("checkpoint") or live.get(n["work_id"]) == n["checkpoint"]]
+    def priority(n: dict) -> tuple:
+        cp = n.get("checkpoint", {})
+        return (not cp, cp.get("expires_at") or cp.get("review_by") or n["created_at"], n["id"])
+    return sorted(notices, key=priority)[:8]
 
 
 def acknowledge(root: Path, ids: list[str]) -> None:

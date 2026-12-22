@@ -353,5 +353,62 @@ class BuildObservationTests(unittest.TestCase):
                          "Captured product response before interruption")
 
 
+    def test_reuse_requires_unchanged_source_question_recipe_external_inputs_runtime_and_artifacts(self):
+        recipe = self.supported_recipe().replace('"target": "local search CLI"', '"target": "local search CLI", "build_id": "v1"')
+        same = dict(reuse=True, runtime_target="local search CLI", build_id="v1", inputs_sha256="1" * 64)
+        first = self.observe(recipe, **same)
+        with mock.patch.object(build_observation, "_run", side_effect=AssertionError("duplicate execution")):
+            hit = self.observe(recipe, **same)
+        self.assertTrue(hit["reused"])
+        self.assertEqual(hit["id"], first["id"])
+        self.assertEqual(len(build_observation.summaries(self.session)), 1)
+        Path(first["artifacts"][0]["path"]).write_text("altered")
+        second = self.observe(recipe, **same)
+        self.assertNotEqual(second["id"], first["id"])
+        (self.owner / "search.py").write_text('print("passage:42")\n')
+        third = self.observe(recipe, **same)
+        self.assertEqual(third["finding"], "supported")
+        self.assertNotEqual(second["id"], third["id"])
+        for changed in ({"inputs_sha256": "2" * 64}, {"outcome": "Different task"}, {"build_id": "v2"},
+                        {"runtime_target": "remote"}, {"argv": self.recipe(recipe + "\n")}, {"reuse": False}):
+            fresh = self.observe(recipe, **{**same, **changed})
+            self.assertFalse(fresh.get("reused"))
+            if {"runtime_target", "build_id"}.intersection(changed):
+                self.assertEqual(fresh["finding"], "inconclusive")
+        with self.assertRaisesRegex(ValueError, "reuse requires"):
+            self.observe(recipe, reuse=True)
+
+    def test_two_blind_reviews_receive_only_actual_renders_and_neutral_outcome(self):
+        recipe = """
+            import base64
+            png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            (artifact_dir / "best-version.png").write_bytes(png + b"ROUND")
+            (artifact_dir / "notes.txt").write_text("builder opinion")
+            result_path.write_text(json.dumps({"finding":"inconclusive","observed":"builder opinion",
+                "artifacts":["best-version.png","notes.txt"]}))
+        """
+        def review(label):
+            observation = self.observe(recipe.replace("ROUND", label))
+            return build_worker.control("critique", {"observation_id": observation["id"]}, self.session)
+        with mock.patch.object(build_worker.runner, "start") as launch:
+            first = review("one")
+            self.assertTrue(launch.call_args.kwargs["read_only"])
+            self.assertEqual(launch.call_args.kwargs["model"], "claude-opus-5-6")
+            self.assertEqual(first["critique"]["round"], 1)
+            self.assertNotIn("builder opinion", launch.call_args.kwargs["prompt"])
+            self.assertNotIn("best-version", launch.call_args.kwargs["prompt"])
+            self.assertEqual(sorted(p.name for p in Path(first["workspace"]).iterdir()), [".git", "view-1.png"])
+            self.assertEqual(first["budget"]["max_seconds"], 120)
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                build_worker.control("integrate", {"id": first["id"]}, self.session)
+            with self.assertRaisesRegex(ValueError, "changed product"):
+                review("one")
+            (self.jobs / first["id"] / "runner/result.json").write_text('{"ok":true}')
+            self.assertEqual(review("two")["critique"]["round"], 2)
+            with self.assertRaisesRegex(ValueError, "two rounds"):
+                review("three")
+            self.assertEqual(launch.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

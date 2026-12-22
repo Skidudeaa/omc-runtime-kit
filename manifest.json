@@ -19,7 +19,7 @@
   "baseline": "startup-profile-20260917",
   "defaults": {
     "effort": "high",
-    "lead": "claude-fable-5-1[1m]",
+    "lead": "claude-fable-5-2[1m]",
     "worker": "gpt-6.3-astra"
   },
   "knownIssues": [

@@ -8,7 +8,7 @@
     },
     "direct_codex_model": "gpt-6.3-astra",
     "lead_effort_default": "high",
-    "lead_model": "claude-fable-5-1[1m]",
+    "lead_model": "claude-fable-5-2[1m]",
     "roles": {
       "analyst": {
         "model": "gpt-6.3-astra",
@@ -51,7 +51,7 @@
         "provider": "codex"
       },
       "orchestrator": {
-        "model": "claude-fable-5-1[1m]"
+        "model": "claude-fable-5-2[1m]"
       },
       "planner": {
         "model": "gpt-6.3-astra",

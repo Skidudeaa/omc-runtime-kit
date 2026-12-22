@@ -88,6 +88,10 @@ def execute(operation: str, request: dict, root: Path) -> dict:
                         instruction = ("The lead checkpoint expired and the worker is stopped. Inspect its retained diff "
                                        "against the objective and scope. Preserve useful source and act on the biggest "
                                        "remaining gap using the existing allowance.\n")
+                    elif job.get("assignment") == "critique":
+                        instruction = ("Inspect the original renders alongside the critic's receipt. Treat a failed review as "
+                                       "unverified. Retain the stronger version, report weaknesses and what could not be "
+                                       "examined. Do not integrate the review job or repeat it automatically.\n")
                     elif job.get("assignment") == "research":
                         instruction = ("Read the findings with build diff. Check their cited sources and limits before using them. "
                                        "Use the evidence in the current task and integrate the files if they belong in the project.\n")
@@ -103,7 +107,7 @@ def execute(operation: str, request: dict, root: Path) -> dict:
                         "original objective, owned paths and next expected result. Use build steer with id, attempt, "
                         "checkpoint_id, action continue or redirect, a concrete next target, and brief citing what you found. "
                         "Use build stop if the assignment should end. Record the decision before returning to other work.\n"
-                        + json.dumps(evidence, ensure_ascii=False))
+                        + json.dumps(evidence, ensure_ascii=False), checkpoint=checkpoint)
                 elif job.get("attention"):
                     mod_transport.publish(root, f"build:{job['id']}:{job['attempt']}:no-source:{job.get('decision_window', 'first')}", job["id"],
                         "Source observation: this worker has provider activity but no observed implementation advance. "
@@ -124,7 +128,7 @@ def execute(operation: str, request: dict, root: Path) -> dict:
                     "is not a defect or permission for another run. Deliver the original objective.\n"
                     + json.dumps(item, ensure_ascii=False))
             return {"ok": True, "charter": doctrine.charter(), "mission": mission_at(root), "rows": [], "hills": [],
-                    "builds": builds, "observations": observations, "notices": mod_transport.pending(root)}
+                    "builds": builds, "observations": observations, "notices": mod_transport.pending(root, builds)}
         return {"ok": True, "charter": doctrine.charter(), "mission": mission_at(root),
                 "rows": conductor.work_rows(conductor.open_journal()), "notices": mod_transport.pending(root),
                 "hills": koth.summaries(root)}
@@ -169,7 +173,7 @@ def main() -> int:
         if not isinstance(request, dict):
             raise ValueError("request must be an object")
         result = execute(sys.argv[1], request, Path(os.environ["OMC_MOD_SESSION"]))
-        if sys.argv[1] == "build" and request.get("operation") == "start":
+        if sys.argv[1] == "build" and request.get("operation") in {"start", "critique"}:
             # Each new job pays for its disk by retiring finished ones.
             build_worker.sweep_in_background()
     except Exception as error:

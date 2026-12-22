@@ -13,6 +13,20 @@ import mod_transport
 
 
 class ModBridgeTests(unittest.TestCase):
+    def test_live_checkpoints_outrank_backlog_and_superseded_notices_disappear(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for i in range(12):
+                mod_transport.publish(root, str(i), "busy", "normal")
+            for key, state, deadline in [("late", "due", 30), ("soon", "due", 10), ("soon", "parked", 20)]:
+                cp = {"id": key, "state": state, "expires_at": deadline}
+                mod_transport.publish(root, key + state, key, key + state, checkpoint=cp)
+            live = [{"id": "soon", "checkpoint": cp},
+                    {"id": "late", "checkpoint": {"id": "late", "state": "due", "expires_at": 30}}]
+            self.assertEqual([n["text"] for n in mod_transport.pending(root, live)][:3],
+                             ["soonparked", "latedue", "normal"])
+            self.assertTrue(all(n["text"] == "normal" for n in mod_transport.pending(root, [])))
+
     def test_hill_delegates_controls_without_adding_a_lifecycle_or_scores(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -97,6 +97,27 @@ describe("omc", () => {
     expect((await compose()).sections.find(s => s.id === "omc:mission").text.startsWith(charter + "\n")).toBe(true);
   });
 
+  test("visual dispatch, event waits, receipt reuse and critique use the bounded streaming transport", async ($, on) => {
+    const w = world(on, { mode: "build" });
+    await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });
+    const schema = w.schemas.build.properties;
+    expect(schema.request.properties.provider.enum).toContain("claude");
+    expect(schema.request.properties.assignment.enum).toContain("visual");
+    for (const [operation, request] of [
+      ["start", { workspace: "/project", assignment: "visual", objective: "Improve contrast", scope: ["view.ts"] }],
+      ["wait", { id: "view", timeout_seconds: 90, seen_discoveries: ["first"] }],
+      ["observe", { id: "view", outcome: "Readable", argv: ["render"], reuse: true,
+          inputs_sha256: "a".repeat(64), runtime_target: "tablet", build_id: "v2" }],
+      ["critique", { id: "view", observation_id: "1".repeat(32) }],
+    ] as const) {
+      expect(schema.operation.enum).toContain(operation);
+      const reply = await $.tool.call({ tool: "mcp__omc__build", operation, request } as any);
+      expect(JSON.parse(reply.result as string).data).toEqual({ operation, request });
+    }
+    expect(w.calls.filter(c => c.argv[2] === "build").map(c => c.transport)).toEqual(Array(4).fill("spawn"));
+    expect(w.streams.closed).toBe(4);
+  });
+
   test("Argon provider and model survive the native build transport", async ($, on) => {
     const w = world(on, { mode: "build" });
     await $.session.start({ surface: "terminal", isInteractive: true, cwd: "/project" });

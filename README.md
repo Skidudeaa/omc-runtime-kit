@@ -30,12 +30,12 @@ and keeps the project directory, Git index and history unchanged. No project
 `git init` or baseline commit is required. Folder rivals reuse the original
 snapshot; integration refuses to overwrite paths changed since that snapshot.
 Defaults per job: selected model and
-effort (Astra 6.3 xhigh, Neon xhigh, Argon high or Sol medium), 30 minutes and 2 million allowance-charged tokens. Jobs retain
+effort (Astra 6.3 xhigh, Neon xhigh, Opus 5.6 high, Argon high or Sol medium), 30 minutes and 2 million allowance-charged tokens. Jobs retain
 source in `~/.local/share/omc-build/jobs/<id>/tree` for operator integration.
 
 ### Subscription-backed workers
 
-In plain `omc`, GPT-6.3 Astra XHigh handles primary implementation through ChatGPT-backed Codex. Gemini 4 Neon XHigh handles delegated research and rivals to Codex through the signed-in Antigravity CLI (`agy`). Astra handles rivals to Gemini. A challenge or live race is a deliberate build operation. When the lead starts another implementation while Astra is running in the same session and project, Neon takes that assignment. Each worker owns separate files unless the lead explicitly asks for competing implementations. OMC never launches an extra worker just to fill a slot. Standalone commands share the research and rival rules, with no cross-session pairing. Select `--worker-model astra|sol|argon|neon` to pin one model for a new session, or set the model on an individual job. OMC passes the same session-only settings to the Neon catalog check and every worker turn to disable AI Credit Overages. Personal Antigravity settings stay unchanged.
+In plain `omc`, GPT-6.3 Astra XHigh handles primary implementation through ChatGPT-backed Codex. Gemini 4 Neon XHigh handles delegated research and rivals to Codex through the signed-in Antigravity CLI (`agy`). Astra handles rivals to Gemini. A challenge or live race is a deliberate build operation. When the lead starts another implementation while Astra is running in the same session and project, Neon takes that assignment. Each worker owns separate files unless the lead explicitly asks for competing implementations. OMC never launches an extra worker just to fill a slot. Standalone commands share the research and rival rules, with no cross-session pairing. Select `--worker-model astra|sol|argon|neon|opus` to pin one model for a new session, or set the model on an individual job. OMC passes the same session-only settings to the Neon catalog check and every worker turn to disable AI Credit Overages. Personal Antigravity settings stay unchanged.
 
 ```sh
 omc --worker-model neon "Implement the requested feature"
@@ -52,13 +52,30 @@ Each host uses its own signed-in clients. If the droplet needs Google authorizat
 
 On either host, `omc --check` checks Astra against the managed Codex client's model catalog. `omc --worker-model neon --check` checks the signed-in Antigravity catalog for the exact XHigh slug. Both operations run without inference.
 
+### Lead selection and visual work
+
+Keep the selected Claude lead and High launch effort unless explicitly overridden. `--lead-effort` accepts low, medium, high, xhigh or max. It leaves worker effort and personal preferences intact. `omc --status` shows requested settings and the most recent hook observation for this project's live leads. A missing observation means unknown. Changes are retained in the session's `.mod/lead-events.jsonl`.
+
+```sh
+omc --model claude-opus-5-6 --lead-effort medium
+omc --model claude-fable-5-2 --lead-effort high --worker-model opus
+omc --worker-model opus --check
+```
+
+Use the first for an interactive Medium trial and the second for a large mission with Opus workers. The check verifies the CLI and Max subscription without inference. Automatic routing sends `assignment=visual` to Opus 5.6 High. Explicit picks take precedence. The worker can read the isolated worktree and edit literal owned files or subdirectories and private scratch. The lead runs commands, tests and renders.
+
+Capture actual PNG, JPEG or WebP renders with `observe`. Set a neutral outcome and review only images you are authorized to share. `omc build critique --input '{"id":"navigation","observation_id":"<receipt id>"}'` requests one fresh, read-only Opus review of the images and outcome. Omit the job id for lead observations. Check the resulting job with `status`. No review starts automatically. Each review reserves up to 32,000 charged tokens and 120 seconds within the parent allowance when present. Two rounds maximum per job or lead workspace within a session. Standalone lead observations share a workspace limit. Correct the main weakness, render again and keep the stronger version.
+
 ### Change course during a direct build
+
+Use `omc build wait` in a lead session, or supply a job id outside it. Wait wakes on checkpoints, discoveries, completion, failure or timeout (1–300 seconds). Pass `seen_discoveries` to skip handled ids. Sibling checkpoints take priority. Status exposes `next_checkpoint_at` in Unix seconds. The lead hook blocks long foreground sleeps and repeated shell polling while supervising Astra.
 
 Workers get an attempt-specific scratch directory and can publish a measured discovery there. The supervisor retains the named files while the worker continues. A lead can record a decision or race another mechanism from the original seed.
 
 In a new OMC session, longer Astra jobs ask the lead for a decision after five minutes of work, then again five minutes after each answer. The lead inspects the actual diff or recent worker events and records a specific `continue` or `redirect` target with evidence. When the two-minute response window expires, OMC stops the running turn and parks the job. A lead decision resumes the Codex thread in the same worktree, within its original allowance. Parked time is excluded from that allowance. If the lead remains absent for 15 minutes, OMC retains the worktree and reports the interruption. The OMC pane and `omc build status` show the current checkpoint.
 
 ```sh
+omc build wait --input '{"id":"search","timeout_seconds":60}'
 omc build steer --input '{"id":"search","attempt":1,"action":"redirect","target":"Replace the index scan and replay the failing lookup"}'
 omc build race --input '{"id":"search","attempt":1,"new_id":"search-rival","target":"Beat the same failing lookup using a different index"}'
 omc build evidence --input '{"id":"search"}'
@@ -165,6 +182,8 @@ also consumes its existing remaining time allowance. Do not enlarge explicit
 ceilings or permissions to obtain evidence. Use `--input -` to read the request
 from stdin.
 
+An observation normally runs fresh. To reuse an observation, supply `reuse: true`, `runtime_target`, `build_id` and a lowercase `inputs_sha256` digest covering external data, dependencies, settings and any relevant ignored inputs. OMC requires the same outcome, argv, source tree, reported runtime binding and intact artifacts. A hit returns the original receipt with `reused: true`. Enforce mandatory project checks and rerun for requested comparisons, unknown inputs or material uncertainty.
+
 The runner supplies `OMC_OBSERVATION_DIR` for scoped capture files and
 `OMC_OBSERVATION_RESULT` for the recipe's structured JSON result.
 `OMC_OBSERVATION_SOURCE_TREE` contains the captured starting Git tree identity;
@@ -231,14 +250,14 @@ You do not need to run tasks from the OMC source folder. Run the commands below 
 For automatic pairing, start with `omc`. To pin all workers to Astra for one session, run
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy deep-first "Describe what you want accomplished"
+omc --model 'claude-fable-5-2[1m]' --worker-model astra --worker-policy deep-first "Describe what you want accomplished"
 ```
 
 Replace the quoted description with your task. You can also omit that last quoted description and explain the task after OMC opens. Keep the quotes around the model name as shown.
 
 | Part of the command | What it chooses |
 | --- | --- |
-| `--model 'claude-fable-5-1[1m]'` | Fable as the lead |
+| `--model 'claude-fable-5-2[1m]'` | Fable as the lead |
 | `--worker-model astra` | GPT-6.3 Astra XHigh to implement the work |
 | `--worker-policy deep-first` | Extra high reasoning effort for implementation |
 | `--review-model sol` | Reviewer selection for an explicitly selected managed workflow |
@@ -265,7 +284,7 @@ Use these changes when starting a new session:
 
 | You want | Change in the command above |
 | --- | --- |
-| Opus 5.5 to lead | Replace the lead with `--model 'claude-opus-5-5[1m]'` |
+| Opus 5.6 to lead | Replace the lead with `--model 'claude-opus-5-6[1m]'` |
 | Sol to implement and Astra to review | Use `--worker-model sol --review-model astra`; omit `--worker-policy` for Sol's medium default |
 | High implementation effort | Replace `deep-first` with `high-first` |
 | Medium implementation effort | Replace `deep-first` with `medium-first` |
@@ -316,7 +335,7 @@ To **stop work**, tell the lead to checkpoint unfinished work, shut down its wor
 To check your chosen combination without starting agents:
 
 ```sh
-omc --model 'claude-fable-5-1[1m]' --worker-model astra --worker-policy deep-first --review-model sol --check
+omc --model 'claude-fable-5-2[1m]' --worker-model astra --worker-policy deep-first --review-model sol --check
 ```
 
 This inspects configuration and model availability; it does not run a coding task or make a model inference request.

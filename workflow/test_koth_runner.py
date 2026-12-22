@@ -34,6 +34,26 @@ def cli_settings(argv):
 
 
 class EventTests(unittest.TestCase):
+    def test_opus_auth_and_model_mismatch_fail_closed(self):
+        clean = runner.opus_environment({"ANTHROPIC_AUTH_TOKEN": "secret", "ANTHROPIC_BASE_URL": "proxy",
+            "CLAUDE_CODE_OAUTH_TOKEN": "token", "CLAUDE_CODE_EFFORT_LEVEL": "max", "OMC_MOD_SESSION": "lead"})
+        self.assertFalse(any(key in clean for key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_EFFORT_LEVEL", "OMC_MOD_SESSION")))
+        auth = dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty", subscriptionType="max")
+        for change in ({"loggedIn": False}, {"subscriptionType": "pro"}, {"apiProvider": "external"},
+                       {"authMethod": "apiKey"}):
+            with mock.patch.object(runner.subprocess, "run", side_effect=[
+                    mock.Mock(returncode=0, stdout="2.1.354"), mock.Mock(returncode=0, stdout=json.dumps(auth | change))]):
+                with self.assertRaisesRegex(ValueError, "Max"):
+                    runner.check_opus("fixture", {})
+        events = runner.Events("claude")
+        events.feed({"type": "result", "subtype": "success"})
+        self.assertEqual(events.model_issue(runner.OPUS_MODEL), "model_unverified")
+        events.feed({"type": "assistant", "message": {"model": runner.OPUS_MODEL}})
+        self.assertIsNone(events.model_issue(runner.OPUS_MODEL))
+        events.feed({"type": "assistant", "message": {"model": "wrong"}})
+        self.assertEqual(events.model_issue(runner.OPUS_MODEL), "model_mismatch")
+
     def test_antigravity_counts_completed_tools_and_partial_usage_once(self):
         events = runner.Events("antigravity")
         for index, fields in enumerate(({"step_type": "tool", "tool_name": "run_command"},
@@ -316,6 +336,73 @@ pathlib.Path(last_message).write_text(json.dumps(result))
                 return value
             time.sleep(.05)
         self.fail("Runner did not complete")
+
+    def test_restricted_opus_child_checks_writes_and_critic_must_open_the_render(self):
+        import hashlib
+        binary = self.root / "claude"
+        binary.write_text("#!" + sys.executable + "\n" + '''import json, os, pathlib, shlex, subprocess, sys
+if "--version" in sys.argv:
+    print("2.1.354")
+    raise SystemExit
+if sys.argv[1:3] == ["auth", "status"]:
+    print(json.dumps(dict(loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max")))
+    raise SystemExit
+assert "--restricted" in sys.argv and "--strict-mcp-config" in sys.argv
+assert "--no-session-persistence" in sys.argv and "--disable-slash-commands" in sys.argv
+assert sys.argv[sys.argv.index("--model")+1] == "claude-opus-5-6"
+settings = json.loads(sys.argv[sys.argv.index("--settings")+1])
+assert settings["forceLoginMethod"] == "claudeai"
+def invoke(name, path, hook="PreToolUse"):
+    cmd = settings["hooks"][hook][0]["hooks"][0]["command"]
+    body = {"hook_event_name":hook,"tool_name":name,"tool_input":{"file_path":str(pathlib.Path.cwd()/path)}}
+    result = subprocess.run(shlex.split(cmd), input=json.dumps(body), text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+mode = sys.stdin.read().strip().splitlines()[-1]
+tools = sys.argv[sys.argv.index("--tools")+1]
+if mode == "write":
+    assert tools == "Read,Glob,Grep,Edit,Write"
+    for bad in ("foreign", "../outside", "owned/link", "owned/.claude/settings.json", "owned/CLAUDE.md"):
+        assert invoke("Write", bad)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert invoke("Edit", "owned/file") == {}
+    pathlib.Path("owned/file").write_text("modified")
+else:
+    assert tools == "Read"
+    if mode == "review":
+        assert invoke("Read", "view-1.png") == {}
+        assert pathlib.Path("view-1.png").read_bytes()
+        assert invoke("Read", "view-1.png", "PostToolUse") == {}
+print(json.dumps({"type":"assistant","message":{"model":"claude-opus-5-6","content":[]}}))
+print(json.dumps({"type":"result","subtype":"success","structured_output":{"mechanism":"result","summary":"ok","follow_up":None},
+ "usage":{"input_tokens":10,"output_tokens":4}}))
+''')
+        binary.chmod(0o755)
+        (self.work / "owned").mkdir()
+        (self.work / "owned/link").symlink_to(self.root / "outside")
+        (self.work / "view-1.png").write_bytes(b"image fixture")
+        for mode in ("write", "review", "skipped"):
+            job = self.root / mode / "runner"
+            job.mkdir(parents=True)
+            self.jobs.append(job)
+            fields = {"workspace": str(self.work), "scope": ["owned"]}
+            if mode != "write":
+                fields["critique"] = {"renders": {"view-1.png": hashlib.sha256(b"image fixture").hexdigest()}}
+            runner._write(job.parent / "job.json", fields)
+            if mode == "write":
+                # Let the guard see its scratch path, without simulating a full lead.
+                fields.update(id="write", attempt=1, owner=str(self.work), seed="HEAD", assignment="visual")
+                runner._write(job.parent / "job.json", fields)
+                subprocess.run(["git", "-C", self.work, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                                "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "Seed"], check=True)
+                runner.build_steering.prepare(job, self.work, {"max_tokens": 1000, "max_seconds": 10})
+            with mock.patch.object(runner, "_binary", return_value=str(binary)):
+                runner.start(job, runner="claude", workspace=self.work, prompt=mode, model=runner.OPUS_MODEL, effort="high",
+                             token_allowance=1000, timeout_seconds=10, read_only=mode != "write", direct_build=True)
+            result = self.wait(job)
+            self.assertEqual(result["ok"], mode != "skipped", (job / "stderr.log").read_text() or result)
+            if mode == "skipped":
+                self.assertEqual(result["stop_reason"], "renders_unverified")
+            self.assertEqual(result["tokens"], 14)
+        self.assertEqual((self.work / "owned/file").read_text(), "modified")
 
     def test_handmade_worktree_and_idempotent_start_have_one_provider(self):
         job, first = self.launch()

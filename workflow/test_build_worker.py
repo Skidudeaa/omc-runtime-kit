@@ -169,6 +169,54 @@ class OutcomeContinuationTests(unittest.TestCase):
     def build(self, operation, **request):
         return mod_bridge.execute("build", {"operation": operation, "request": request}, self.session)["data"]
 
+    def test_wait_reads_live_checkpoint_before_sibling_completion_and_new_discovery(self):
+        for identifier in ("done", "active"):
+            self.build("start", id=identifier, objective="Connected search", scope=["search.py"], workspace=str(self.owner))
+        active = self.jobs / "active/runner"
+        (active / "result.json").unlink()
+        checkpoint = {"id": "cp", "state": "parked", "expires_at": time.time() + 10}
+        (active / "latest-discovery.json").write_text('{"id":"finding"}')
+        (active / "progress.json").write_text('{"next_checkpoint_at":12345}')
+        (active / "checkpoint.json").write_text(json.dumps(checkpoint))
+        with mock.patch.object(build_worker, "observation", side_effect=AssertionError("wait scanned the worktree")):
+            result = self.build("wait", id="done")
+            self.assertEqual([row["event"] for row in result["events"]], ["checkpoint", "completed"])
+            self.assertEqual(result["events"][0]["checkpoint"], checkpoint)
+            (active / "checkpoint-decisions").mkdir()
+            (active / "checkpoint-decisions/cp.json").write_text("{}")
+            self.assertEqual(self.build("wait")["reason"], "discovery")
+            with mock.patch.object(build_worker.time, "monotonic", side_effect=[1, 5]):
+                timeout = self.build("wait", seen_discoveries=["finding"], timeout_seconds=1)
+                self.assertEqual(timeout["reason"], "timeout")
+                self.assertEqual(timeout["active"][0]["next_checkpoint_at"], 12345)
+            def finished(_):
+                (active / "result.json").write_text('{"ok":false,"stop_reason":"lead_checkpoint_expired"}')
+            with mock.patch.object(build_worker.time, "sleep", side_effect=finished):
+                failure = self.build("wait", seen_discoveries=["finding"])
+                self.assertEqual(failure["events"][0]["reason"], "lead_checkpoint_expired")
+            self.assertEqual(self.build("wait")["reason"], "idle")
+            (active / "result.json").unlink()
+            os.utime(active / "progress.json", (1, 1))
+            with mock.patch.object(build_worker.runner, "cancel", side_effect=AssertionError("wait must not cancel")):
+                self.assertEqual(self.build("wait", id="active")["events"][0]["reason"], "supervisor_lost")
+        with self.assertRaisesRegex(ValueError, "1..300"):
+            self.build("wait", timeout_seconds=301)
+
+    def test_visual_routes_to_restricted_opus_without_overriding_explicit_worker(self):
+        with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "auto"}):
+            first = self.build("start", assignment="visual", workspace=str(self.owner), objective="Readable labels",
+                               scope=["search.py"])
+            self.assertEqual((first["provider"], first["model"], first["effort"]), ("claude", "claude-opus-5-6", "high"))
+            self.assertIn("Make visuals look better.", (self.jobs / first["id"] / "runner/prompt.txt").read_text())
+            self.assertEqual(build_worker.routed({"assignment": "visual", "model": "astra"})[0], "codex")
+            self.assertEqual(build_worker.routed({"assignment": "visual", "effort": "medium"})[1:], ("claude-opus-5-6", "medium"))
+            self.assertEqual(build_worker.routed({"assignment": "research"})[0], "antigravity")
+        with mock.patch.dict(os.environ, {"OMC_BUILD_ROUTING": "fixed", "OMC_BUILD_PROVIDER": "codex",
+                                          "OMC_BUILD_MODEL": "gpt-6.3-astra"}):
+            self.assertEqual(build_worker.routed({"assignment": "visual"})[0], "codex")
+        with self.assertRaises(ValueError):
+            build_worker.routed({"provider": "codex", "model": "opus"})
+
     def expect_context(self, job, outcomes):
         self.assertEqual(self.build("status", id=job["id"])["outcomes"], outcomes)
         folder = self.jobs / job["id"]

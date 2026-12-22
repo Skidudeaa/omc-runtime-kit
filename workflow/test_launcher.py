@@ -15,9 +15,37 @@ from unittest import mock
 
 import launcher
 import build_candidate
+import cage
 
 
 class LauncherTests(unittest.TestCase):
+    def test_lead_telemetry_and_foreground_sleep_while_supervising(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(Path, "home", return_value=Path(tmp)):
+            session = Path(tmp) / "session"
+            event = {"hook_event_name": "PreToolUse", "model": "claude-fable-5-2", "effort": {"level": "high"},
+                     "tool_name": "Bash", "tool_input": {"command": "secret-payload"}}
+            for record in (event, event, dict(event, agent_id="other", model="other"),
+                           dict(event, model="claude-opus-5-6", effort={"level": "xhigh"})):
+                cage.record_lead(record, session)
+            rows = (session / "lead-events.jsonl").read_text()
+            self.assertNotIn("secret-payload", rows)
+            self.assertEqual([json.loads(line)["effort"] for line in rows.splitlines()], ["high", "xhigh"])
+            self.assertEqual(json.loads((session / "lead.json").read_text())["model"], "claude-opus-5-6")
+            directory = Path(tmp) / ".local/share/omc-build/jobs/a/runner"
+            directory.mkdir(parents=True)
+            (directory.parent / "job.json").write_text(json.dumps({"session": str(session)}))
+            (directory / "launch.json").write_text('{"lead_checkpoints":{"interval":300}}')
+            def blocked(command, background=False):
+                return cage.blocking_supervision_wait(dict(event, tool_input={
+                    "command": command, "run_in_background": background}), session)
+            for command in ("sleep 420", "sleep 300 && echo done", "date; sleep 540", "while true; do sleep 1; done"):
+                self.assertTrue(blocked(command))
+            self.assertFalse(blocked("echo sleep 300"))
+            self.assertFalse(blocked("sleep 2"))
+            self.assertFalse(blocked("sleep 420", True))
+            (directory / "result.json").write_text("{}")
+            self.assertFalse(blocked("sleep 420"))
+
     def test_attachment_isolates_terminal_flags_and_closes_its_descriptor(self):
         import pty
         master, shell = pty.openpty()
@@ -61,7 +89,8 @@ class LauncherTests(unittest.TestCase):
     def test_observe_cli_uses_frozen_build_transport_without_model_preflight(self):
         argv = ["observe", "--input", "-"]
         manifest = {"root": "/frozen/candidate"}
-        with mock.patch.object(launcher.sys, "argv", ["omc", "build", *argv]), \
+        with mock.patch.dict(os.environ), \
+             mock.patch.object(launcher.sys, "argv", ["omc", "build", *argv]), \
              mock.patch.object(launcher.release, "object_at", return_value=manifest), \
              mock.patch.object(launcher, "verify_candidate") as verify, \
              mock.patch.object(launcher.os, "execv") as execute, \
@@ -315,7 +344,11 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(launcher.main(), 0)
                 start.assert_called_once_with(["fix the parser"], lead_model_override="claude-opus-5-5[1m]",
                                              worker_model_override="gpt-6.1-sol")
-        for options in (["--worker-model", "opus"], ["--worker-model", "sol", "--worker-model", "astra"]):
+        with mock.patch.object(launcher.sys, "argv", ["omc", "--worker-model", "opus", "--lead-effort", "medium"]), \
+             mock.patch.object(launcher, "launch_b", return_value=0) as start:
+            self.assertEqual(launcher.main(), 0)
+            start.assert_called_once_with([], worker_model_override="claude-opus-5-6", lead_effort="medium")
+        for options in (["--worker-model", "fable"], ["--lead-effort", "extra"], ["--worker-model", "sol", "--worker-model", "astra"]):
             with mock.patch.object(launcher.sys, "argv", ["omc", *options]), \
                  mock.patch.object(launcher, "launch_b") as start:
                 self.assertEqual(launcher.main(), 1)
@@ -517,20 +550,23 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(lead.stdout.strip(), "0", "inert lead must remain alive, not just its throttle window")
                     current[0] = projects[1]
                     launcher.os.environ["OMC_EXECUTION_MODE"] = "build"
-                    self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-5[1m]", "gpt-6.1-sol", "gpt-6.3-astra"), 0)
+                    self.assertEqual(launcher.launch_b(["fixture two"], "deep-first", "claude-opus-5-6[1m]", "gpt-6.1-sol", "gpt-6.3-astra", lead_effort="medium"), 0)
                     second = attached[-1]
                     record = json.loads((root / "state/sessions" / (second + ".json")).read_text())
                     self.assertEqual(record["effective_effort"], "xhigh")
                     self.assertEqual(record["review_model"], "gpt-6.3-astra")
-                    self.assertEqual(record["lead_model"], "claude-opus-5-5[1m]")
+                    self.assertEqual(record["lead_model"], "claude-opus-5-6[1m]")
+                    self.assertEqual(record["lead_effort"], "medium")
+                    self.assertEqual(record["worker_effort"], "xhigh")
                     self.assertEqual(record["worker_model"], "gpt-6.1-sol")
                     self.assertEqual(record["build_routing"], "fixed")
                     second_launch = (root / "state/sessions" / (second + ".sh")).read_text()
                     second_argv = shlex.split(second_launch.partition("\n")[2])
-                    self.assertEqual(second_argv[second_argv.index("--model") + 1], "claude-opus-5-5[1m]")
+                    self.assertEqual(second_argv[second_argv.index("--model") + 1], "claude-opus-5-6[1m]")
                     second_resume = (root / "state/sessions" / (second + ".resume.sh")).read_text()
                     for command in (second_argv, shlex.split(second_resume.partition("\n")[2])):
                         self.assertEqual(command[command.index("--disallowedTools") + 1], "Agent")
+                        self.assertEqual(command[command.index("--effort") + 1], "medium")
                         self.assertIn("OMC_BUILD_ROUTING=fixed", command)
                         self.assertIn("OMC_BUILD_SUPERVISION=1", command)
                     role_env = next(arg for arg in second_argv if arg.startswith("OMC_TEAM_ROLE_OVERRIDES="))

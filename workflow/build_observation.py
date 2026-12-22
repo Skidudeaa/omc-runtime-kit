@@ -9,10 +9,12 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import selectors
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -47,7 +49,8 @@ def summaries(root: Path) -> list[dict]:
                                + ("; process cleanup incomplete" if not stopped else ""))
             runner._write(path, value)
         keys = ("id", "outcome", "finding", "observed", "source", "runtime", "source_unchanged",
-                "status", "error", "elapsed_seconds", "started_at", "timeout_seconds", "job_id", "attempt")
+                "status", "error", "elapsed_seconds", "started_at", "timeout_seconds", "job_id", "attempt",
+                "recipe_sha256", "inputs_sha256", "artifacts")
         rows.append({key: value[key] for key in keys if key in value} | {"receipt": str(path)})
     return rows
 
@@ -176,6 +179,57 @@ def _result(directory: Path) -> tuple[dict, list[dict]]:
             "runtime": {key: runtime[key] for key in ("target", "build_id", "source_tree") if key in runtime}}, artifacts
 
 
+def checked_artifacts(receipt: dict, directory: Path) -> list[Path]:
+    """Reopen only bounded, unchanged artifacts under the original observation directory."""
+    paths: list[Path] = []
+    total = 0
+    for item in receipt.get("artifacts", []):
+        path = Path(item["path"])
+        relative = path.relative_to(directory)
+        if (".." in relative.parts or path.resolve() != directory.resolve() / relative
+                or not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1):
+            raise ValueError("Observation artifact unavailable or outside its receipt")
+        total += path.stat().st_size
+        if total > MAX_ARTIFACT_BYTES or _file(path) != item:
+            raise ValueError("Observation artifact changed")
+        paths.append(path)
+    return paths
+
+
+def reusable(root: Path, workspace: Path, job: dict | None, request: dict) -> dict | None:
+    """Reuse only the latest matching observation when the caller identifies all external inputs."""
+    import build_worker as build
+    candidates = [row for row in summaries(root) if row.get("outcome") == request["outcome"]
+                  and row.get("source", {}).get("workspace") == str(workspace)]
+    if not candidates:
+        return None
+    path = Path(max(candidates, key=lambda row: row["started_at"])["receipt"])
+    receipt = build.read(path)
+    runtime = receipt.get("runtime", {})
+    if (receipt.get("status") != "complete" or receipt.get("finding") not in {"supported", "contradicted"}
+            or receipt.get("exit_code") != 0 or receipt.get("error") or receipt.get("source_unchanged") is not True
+            or receipt.get("argv") != request["argv"] or runtime.get("binding") != "reported"
+            or receipt.get("inputs_sha256") != request["inputs_sha256"]
+            or runtime.get("target") != request["runtime_target"] or runtime.get("build_id") != request["build_id"]):
+        return None
+    try:
+        checked_artifacts(receipt, path.parent)
+    except (ValueError, OSError, KeyError):
+        return None
+    with tempfile.TemporaryDirectory(dir=root) as scratch:
+        context = ()
+        if job:
+            seed = job["seed"]
+        else:
+            repository, seed, mode = build.seed_repository(workspace, Path(scratch), None)
+            if mode == "folder":
+                context = ("--git-dir=" + str(repository), "--work-tree=" + str(workspace))
+        tree = build.indexed_tree(workspace, seed, Path(scratch), context)
+    if tree == receipt["source"]["tree"] == runtime.get("source_tree"):
+        return {**receipt, "reused": True, "reused_at": time.time()}
+    return None
+
+
 def observe(request: dict, session: Path | None = None) -> dict:
     # Delayed import shares existing worktree ownership and content snapshots.
     import build_worker as build
@@ -190,6 +244,12 @@ def observe(request: dict, session: Path | None = None) -> dict:
         raise ValueError("timeout_seconds must be an integer from 1 to 300")
     if request.get("id") and request.get("workspace"):
         raise ValueError("observe takes a job id or a lead workspace, not both")
+    if "inputs_sha256" in request and not re.fullmatch("[a-f0-9]{64}", str(request["inputs_sha256"])):
+        raise ValueError("inputs_sha256 must be a lowercase SHA-256 of the relevant external inputs")
+    if type(request.get("reuse", False)) is not bool or (request.get("reuse") and not all(
+            isinstance(request.get(key), str) and request[key].strip()
+            for key in ("runtime_target", "build_id", "inputs_sha256"))):
+        raise ValueError("reuse requires runtime_target, build_id and inputs_sha256")
     job_folder = build.job_path(request["id"]) if request.get("id") else None
     root = job_folder or session or (build.jobs_root().parent / "lead")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -200,13 +260,16 @@ def observe(request: dict, session: Path | None = None) -> dict:
         if job:
             build.require_worktree(job_folder, job)
             build.require_stopped(job_folder, job)
+        workspace = build.project_directory(job["workspace"] if job else request["workspace"])
+        if root.resolve().is_relative_to(workspace):
+            raise ValueError("Observation receipts must be stored outside the source workspace")
+        if request.get("reuse") and (hit := reusable(root, workspace, job, request)):
+            return hit
+        if job:
             remaining = build.budget(job_folder, job)["seconds_remaining"]
             if remaining < 1:
                 raise ValueError("Job allowance exhausted; observation does not reset it")
             timeout = min(timeout, remaining)
-        workspace = build.project_directory(job["workspace"] if job else request["workspace"])
-        if root.resolve().is_relative_to(workspace):
-            raise ValueError("Observation receipts must be stored outside the source workspace")
         identifier = uuid.uuid4().hex
         directory = root / "observations" / identifier
         directory.mkdir(parents=True, mode=0o700)
@@ -223,6 +286,7 @@ def observe(request: dict, session: Path | None = None) -> dict:
         receipt_path = directory / "receipt.json"
         candidate = os.environ.get("OMC_CAGE_RUNTIME")
         receipt = {"version": 1, "id": identifier, "outcome": outcome, "argv": argv,
+                   "inputs_sha256": request.get("inputs_sha256"),
                    "recipe_sha256": hashlib.sha256(json.dumps({"argv": argv, "outcome": outcome,
                                                                "source_tree": source["tree"]}, sort_keys=True).encode()).hexdigest(),
                    "source": source, "source_unchanged": None, "runtime": {"binding": "unknown"},
@@ -269,6 +333,11 @@ def observe(request: dict, session: Path | None = None) -> dict:
             receipt.setdefault("reported_finding", receipt["finding"])
             receipt["finding"] = "inconclusive"
             receipt["limits"].append("The runtime reports different source; its result cannot establish this change's behavior.")
+        if request.get("reuse") and (receipt["runtime"].get("target") != request["runtime_target"]
+                                     or receipt["runtime"].get("build_id") != request["build_id"]):
+            receipt.setdefault("reported_finding", receipt["finding"])
+            receipt["finding"] = "inconclusive"
+            receipt["limits"].append("The recipe did not confirm the requested runtime target and build.")
         receipt["logs"] = [_file(directory / name) for name in ("stdout.log", "stderr.log") if (directory / name).is_file()]
         receipt["recipe_elapsed_seconds"] = execution["elapsed_seconds"]
         receipt["elapsed_seconds"] = round(time.time() - started, 3)
